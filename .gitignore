@@ -1,0 +1,14 @@
+# Virtual environments
+.venv/
+
+# Environment files and secrets
+.env
+.env.*
+!.env.example
+
+# Bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
