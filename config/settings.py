@@ -1,0 +1,181 @@
+from functools import lru_cache
+from typing import Annotated, Literal, Self
+from urllib.parse import urlsplit
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class AppConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    environment: Literal["local", "staging", "production"] = "local"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    service_name: Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{2,62}$")] = "leadgen"
+
+class PostgresConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    dsn: Annotated[SecretStr, Field(min_length=1)]
+    pool_size: Annotated[int, Field(ge=1, le=50)] = 10
+    max_overflow: Annotated[int, Field(ge=0, le=50)] = 10
+    pool_timeout_s: Annotated[float, Field(ge=1.0, le=60.0)] = 30.0
+    echo: bool = False
+
+    @field_validator("dsn")
+    @classmethod
+    def require_async_driver(cls, value: SecretStr) -> SecretStr:
+        parts = urlsplit(value.get_secret_value()) 
+        if parts.scheme != "postgresql+asyncpg" or not parts.hostname:
+            raise ValueError("dsn must be a postgresql+asyncpg:// URL with a host")
+        return value
+
+class RedisConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    url: Annotated[SecretStr, Field(min_length=1)]
+    result_ttl_s: Annotated[int, Field(ge=60, le=604800)] = 86400 
+
+    @field_validator("url")
+    @classmethod
+    def require_redis_scheme(cls, value: SecretStr) -> SecretStr:
+        parts = urlsplit(value.get_secret_value())
+        if parts.scheme not in ("redis", "rediss") or not parts.hostname:
+            raise ValueError("url must be a redis:// or rediss:// URL with a host")
+        return value
+
+class TavilyConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    api_key: Annotated[SecretStr, Field(min_length=1)]
+    search_depth: Literal["advanced"] = "advanced"
+    include_raw_content: Literal["markdown"] = "markdown"
+    max_results: Annotated[int, Field(ge=1, le=5)] = 5
+    chunks_per_source: Annotated[int, Field(ge=1, le=3)] = 3
+    max_concurrency: Annotated[int, Field(ge=1, le=20)] = 5
+    timeout_s: Annotated[float, Field(ge=5.0, le=120.0)] = 60.0
+    max_chars_per_source: Annotated[int, Field(ge=1000, le=20000)] = 8000
+
+class LLMConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    model: Annotated[str, Field(pattern=r"^[a-z0-9-]+:[A-Za-z0-9._-]+$")] = "openai:gpt-4o-mini"
+    api_key: Annotated[SecretStr, Field(min_length=1)]
+    base_url: HttpUrl | None = None
+    temperature: Annotated[float, Field(ge=0.0, le=1.0)] = 0.0
+    agent_retries: Annotated[int, Field(ge=0, le=5)] = 2
+    max_concurrency: Annotated[int, Field(ge=1, le=50)] = 5
+    request_timeout_s: Annotated[float, Field(ge=5.0, le=300.0)] = 120.0
+
+class EmbeddingConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    api_key: Annotated[SecretStr, Field(min_length=1)]
+    base_url: HttpUrl | None = None
+    model: Annotated[str, Field(min_length=1, max_length=100)] = "text-embedding-3-small"
+    dimension: Annotated[int, Field(ge=64, le=4096)] = 1536
+    batch_size: Annotated[int, Field(ge=1, le=256)] = 32
+
+class QdrantConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    url: HttpUrl
+    api_key: Annotated[SecretStr, Field(min_length=1)]
+    collection_name: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{2,62}$")] = "qualified_leads"
+    distance: Literal["Cosine", "Euclid", "Dot"] = "Cosine"
+    timeout_s: Annotated[float, Field(ge=1.0, le=60.0)] = 10.0
+
+class QualificationConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    min_ai_readiness_score: Annotated[int, Field(ge=1, le=10)] = 7
+    require_needs_automation: bool = True
+    min_source_quotes: Annotated[int, Field(ge=1, le=10)] = 1
+    prompt_version: Annotated[str, Field(pattern=r"^v\d+(\.\d+){0,2}$")] = "v1"
+
+class WorkerConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    max_retries: Annotated[int, Field(ge=0, le=10)] = 5
+    retry_base_delay_s: Annotated[float, Field(ge=0.5, le=60.0)] = 2.0
+    retry_max_delay_s: Annotated[float, Field(ge=1.0, le=900.0)] = 120.0
+    retry_jitter: bool = True
+    max_async_tasks: Annotated[int, Field(ge=1, le=200)] = 20
+
+    @model_validator(mode="after")
+    def check_delay_order(self) -> Self:
+        if self.retry_max_delay_s < self.retry_base_delay_s:
+            raise ValueError("retry_max_delay_s must be >= retry_base_delay_s")
+        return self
+
+class TelemetryConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    logfire_token: SecretStr | None = None
+    send_to_logfire: Literal["if-token-present"] | bool = "if-token-present"
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="LEADGEN_",
+        env_nested_delimiter="__",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="forbid",
+        frozen=True,
+        case_sensitive=False,
+        validate_default=True,
+        hide_input_in_errors=True,
+    )
+
+    app: AppConfig = Field(default_factory=AppConfig)
+    postgres: PostgresConfig
+    redis: RedisConfig
+    tavily: TavilyConfig
+    llm: LLMConfig
+    embedding: EmbeddingConfig
+    qdrant: QdrantConfig
+    qualification: QualificationConfig = Field(default_factory=QualificationConfig)
+    worker: WorkerConfig = Field(default_factory=WorkerConfig)
+    telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
+
+    @model_validator(mode="after")
+    def check_production_telemetry(self) -> Self:
+        if self.app.environment == "production":
+            if self.telemetry.logfire_token is None:
+                raise ValueError("telemetry.logfire_token is required in production")
+            if self.telemetry.send_to_logfire is False:
+                raise ValueError("telemetry.send_to_logfire must not be False in production")
+        return self
+
+    @model_validator(mode="after")
+    def check_production_database(self) -> Self:
+        if self.app.environment == "production" and self.postgres.echo:
+            raise ValueError("postgres.echo must be False in production")
+        return self
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings() # type: ignore[call-arg]
+
+__all__ = [
+    "AppConfig",
+    "EmbeddingConfig",
+    "LLMConfig",
+    "PostgresConfig",
+    "QdrantConfig",
+    "QualificationConfig",
+    "RedisConfig",
+    "Settings",
+    "TavilyConfig",
+    "TelemetryConfig",
+    "WorkerConfig",
+    "get_settings"
+]
