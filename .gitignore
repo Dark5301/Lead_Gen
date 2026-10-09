@@ -12,3 +12,7 @@ __pycache__/
 *$py.class
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+
+# Test specific files
+tests/ 
