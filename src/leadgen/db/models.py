@@ -1,4 +1,5 @@
 import datetime
+import enum
 import uuid
 from typing import Any, ClassVar
 
@@ -22,6 +23,11 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from leadgen.domain.enums import LeadStatus, RunStatus
 
 __all__ = ["Base", "Lead", "Run"]
+
+
+def _enum_check(column: str, enum_cls: type[enum.StrEnum]) -> str:
+    vals = ", ".join(f"'{m.value}'" for m in enum_cls)
+    return f"{column} IN ({vals})"
 
 
 class Base(DeclarativeBase):
@@ -55,7 +61,7 @@ class Run(Base):
             name="run_status",
             native_enum=False,
             length=32,
-            create_constraint=True,
+            create_constraint=False,
             validate_strings=True,
             values_callable=lambda e: [m.value for m in e],
         ),
@@ -91,6 +97,7 @@ class Run(Base):
             "finished_at IS NULL OR started_at IS NULL OR finished_at >= started_at",
             name="finished_after_started",
         ),
+        CheckConstraint(_enum_check("status", RunStatus), name="status_valid"),
     )
 
 
@@ -113,7 +120,7 @@ class Lead(Base):
             name="lead_status",
             native_enum=False,
             length=32,
-            create_constraint=True,
+            create_constraint=False,
             validate_strings=True,
             values_callable=lambda e: [m.value for m in e],
         ),
@@ -130,7 +137,7 @@ class Lead(Base):
 
     model_name: Mapped[str | None] = mapped_column(String(100))
 
-    context_sha265: Mapped[str | None] = mapped_column(String(64))
+    context_sha256: Mapped[str | None] = mapped_column(String(64))
 
     qdrant_point_id: Mapped[uuid.UUID | None] = mapped_column()
 
@@ -166,6 +173,7 @@ class Lead(Base):
 
     __table_args__ = (
         UniqueConstraint("domain"),
+        CheckConstraint(_enum_check("status", LeadStatus), name="status_valid"),
         CheckConstraint(
             "domain = lower(domain) AND domain ~ "
             r"'^(?=.{1,253}$)"
