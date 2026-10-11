@@ -28,6 +28,7 @@ class PostgresConfig(BaseModel):
     pool_size: Annotated[int, Field(ge=1, le=50)] = 10
     max_overflow: Annotated[int, Field(ge=0, le=50)] = 10
     pool_timeout_s: Annotated[float, Field(ge=1.0, le=60.0)] = 30.0
+    pool_recycle_s: Annotated[int, Field(ge=0, le=3600)] = 1800 
     echo: bool = False
 
     @field_validator("dsn")
