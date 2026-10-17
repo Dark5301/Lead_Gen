@@ -1,5 +1,4 @@
-from __future__ import annotations
-
+import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -13,6 +12,11 @@ from sqlalchemy.ext.asyncio import (
 from config.settings import PostgresConfig
 
 
+def prepared_statement_name_func() -> str:
+    """Generate a globally unique name for Postgres prepared statements."""
+    return f"__asyncpg_{uuid.uuid4()}__"
+
+
 def build_engine(config: PostgresConfig) -> AsyncEngine:
     return create_async_engine(
         config.dsn.get_secret_value(),
@@ -20,13 +24,16 @@ def build_engine(config: PostgresConfig) -> AsyncEngine:
         max_overflow=config.max_overflow,
         pool_timeout=config.pool_timeout_s,
         echo=config.echo,
+        hide_parameters=True,
         pool_recycle=config.pool_recycle_s,
         pool_pre_ping=True,
-        # Neon's `-pooler` host runs through PgBouncer
-        # and so asyncpg must not cache prepared statements.
+        # Neon's `-pooler` host runs through PgBouncer, so asyncpg must not
+        # cache prepared statements, and every statement gets a unique name
+        # so two connections sharing one real connection cannot clash.
         connect_args={
             "statement_cache_size": 0,
             "prepared_statement_cache_size": 0,
+            "prepared_statement_name_func": prepared_statement_name_func,
         },
     )
 
@@ -41,7 +48,7 @@ def build_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSessio
 @asynccontextmanager
 async def session_scope(
     session_factory: async_sessionmaker[AsyncSession],
-) -> AsyncGenerator[AsyncSession, None]:
+) -> AsyncGenerator[AsyncSession]:
     """Commit if the block finishes cleanly, roll back and re-raise on any error."""
     async with session_factory() as session:
         try:
