@@ -16,6 +16,7 @@ dev = [
     "pytest>=9.1.1",
     "pytest-asyncio>=1.4.0",
     "ruff>=0.16.10",
+    "testcontainers[postgres]>=4.15.0",
 ]
 
 [build-system]
@@ -36,3 +37,19 @@ plugins = [
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+
+[[tool.mypy.overrides]]
+module = ["testcontainers.*"]
+ignore_missing_imports = true
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "S", "RUF", "PT", "SIM", "TID"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"requests".msg = "Use an async HTTP client."
+"psycopg2".msg = "Use asyncpg."
+"sqlalchemy.orm.scoped_session".msg = "One session per task; no scoped sessions."
