@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from config.settings import PostgresConfig
+from leadgen.config.settings import PostgresConfig
 
 
 def prepared_statement_name_func() -> str:
