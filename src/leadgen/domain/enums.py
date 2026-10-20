@@ -33,7 +33,7 @@ LEAD_TRANSITIONS: Final[Mapping[LeadStatus, frozenset[LeadStatus]]] = MappingPro
     }
 )
 
-assert set(LEAD_TRANSITIONS) == set(LeadStatus), (
+assert set(LEAD_TRANSITIONS) == set(LeadStatus), (  # noqa: S101
     "LEAD_TRANSITIONS must have an entry for every LeadStatus."
 )
 

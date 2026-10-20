@@ -1,0 +1,65 @@
+import asyncio
+import uuid
+from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
+
+import pytest
+import pytest_asyncio
+from alembic import command
+from alembic.config import Config
+from pydantic import SecretStr
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from testcontainers.postgres import PostgresContainer
+
+from leadgen.config.settings import PostgresConfig
+from leadgen.db.engine import build_engine, build_session_factory, session_scope
+from leadgen.db.models import Run
+
+_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _upgrade_to_head() -> None:
+    cfg = Config(str(_ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(_ROOT / "migrations"))
+    command.upgrade(cfg, "head")
+
+
+@pytest.fixture(scope="session")
+def postgres_url() -> Iterator[str]:
+    with PostgresContainer("postgres:17-alpine", driver="asyncpg") as pg:
+        yield pg.get_connection_url()
+
+
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
+async def engine(postgres_url: str) -> AsyncIterator[AsyncEngine]:
+    # Build the schema with the real migration, not Base.metadata.create_all.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("ALEMBIC_DATABASE_URL", postgres_url)
+        # Alembic's async env.py starts its own event loop, so run it in a thread.
+        await asyncio.to_thread(_upgrade_to_head)
+    config = PostgresConfig(dsn=SecretStr(postgres_url), pool_size=5, max_overflow=5)
+    eng = build_engine(config, application_name="leadgen-tests")
+    yield eng
+    await eng.dispose()
+
+
+@pytest.fixture(scope="session")
+def session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
+    return build_session_factory(engine)
+
+
+@pytest_asyncio.fixture(loop_scope="session", autouse=True)
+async def _truncate(engine: AsyncEngine) -> AsyncIterator[None]:
+    yield
+    async with engine.begin() as conn:
+        await conn.execute(text("TRUNCATE TABLE leads, runs CASCADE"))
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def run_id(session_factory: async_sessionmaker[AsyncSession]) -> uuid.UUID:
+    async with session_scope(session_factory) as s:
+        run = Run(input_params={"seed_domains": ["example.com"]})
+        s.add(run)
+        await s.flush()
+        return run.id

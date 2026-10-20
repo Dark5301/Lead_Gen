@@ -17,7 +17,7 @@ def prepared_statement_name_func() -> str:
     return f"__asyncpg_{uuid.uuid4()}__"
 
 
-def build_engine(config: PostgresConfig) -> AsyncEngine:
+def build_engine(config: PostgresConfig, *, application_name: str) -> AsyncEngine:
     return create_async_engine(
         config.dsn.get_secret_value(),
         pool_size=config.pool_size,
@@ -34,6 +34,7 @@ def build_engine(config: PostgresConfig) -> AsyncEngine:
             "statement_cache_size": 0,
             "prepared_statement_cache_size": 0,
             "prepared_statement_name_func": prepared_statement_name_func,
+            "server_settings": {"application_name": application_name},
         },
     )
 
@@ -42,6 +43,7 @@ def build_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSessio
     return async_sessionmaker(
         bind=engine,
         expire_on_commit=False,
+        autoflush=False,
     )
 
 
