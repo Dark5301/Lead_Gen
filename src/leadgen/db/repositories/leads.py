@@ -2,7 +2,7 @@ import uuid
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any, Final
 
-from sqlalchemy import func, literal, select, update
+from sqlalchemy import ColumnElement, func, literal, select, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,9 +13,15 @@ from leadgen.domain.errors import (
     LeadNotFoundError,
     StaleStateError,
 )
+from leadgen.domain.schemas import ErrorLogEntry, QualificationResult
 
 _INSERT_CHUNK_SIZE: Final = 1000
 _NON_TERMINAL: Final = frozenset(LeadStatus) - TERMINAL_LEAD_STATES
+
+
+def _append_error_expr(entry: ErrorLogEntry) -> ColumnElement[Any]:
+    payload = literal([entry.model_dump(mode="json")], type_=JSONB)
+    return Lead.error_logs.op("||")(payload)
 
 
 class LeadRepository:
@@ -152,33 +158,25 @@ class LeadRepository:
     async def record_qualification(
         self,
         lead_id: uuid.UUID,
-        *,
-        qualified: bool,
-        qualification: Mapping[str, Any],
-        ai_readiness_score: int,
-        prompt_version: str,
-        model_name: str,
-        context_sha256: str,
+        result: QualificationResult,
     ) -> Lead:
         """
-        Save the AI verdict; move ENRICHING to QUALIFIED or DISQUALIFIED.
+        Save the AI verdict; move ENRICHING to the result's outcome.
 
         Raises:
             LeadNotFoundError: if no lead has this id.
             StaleStateError: if the lead is not ENRICHING.
         """
-        new_status = LeadStatus.QUALIFIED if qualified else LeadStatus.DISQUALIFIED
-
         return await self._cas(
             lead_id,
             expected={LeadStatus.ENRICHING},
-            new=new_status,
+            new=result.outcome,
             values={
-                "qualification": dict(qualification),
-                "ai_readiness_score": ai_readiness_score,
-                "prompt_version": prompt_version,
-                "model_name": model_name,
-                "context_sha256": context_sha256,
+                "qualification": result.qualification.model_dump(mode="json"),
+                "ai_readiness_score": result.qualification.ai_readiness_score,
+                "prompt_version": result.prompt_version,
+                "model_name": result.model_name,
+                "context_sha256": result.context_sha256,
             },
         )
 
@@ -219,9 +217,9 @@ class LeadRepository:
                 return lead
             raise
 
-    async def mark_failed(self, lead_id: uuid.UUID) -> Lead:
+    async def mark_failed(self, lead_id: uuid.UUID, entry: ErrorLogEntry) -> Lead:
         """
-        Move a lead to FAILED from any status that is not yet final.
+        Move a lead to FAILED and record why, in one statement.
 
         Raises:
             LeadNotFoundError: if no lead has this id.
@@ -231,35 +229,25 @@ class LeadRepository:
             lead_id,
             expected=_NON_TERMINAL,
             new=LeadStatus.FAILED,
+            values={"error_logs": _append_error_expr(entry)},
         )
 
-    async def append_error(
-        self,
-        lead_id: uuid.UUID,
-        entry: Mapping[str, Any],
-    ) -> None:
+    async def append_error(self, lead_id: uuid.UUID, entry: ErrorLogEntry) -> None:
         """
         Append one error entry to a lead's error_logs.
-
-        The entry must contain only JSON-friendly values (strings, numbers,
-        booleans), so write "at" as an ISO-8601 string, not a datetime.
 
         Raises:
             LeadNotFoundError: if no lead has this id.
         """
-        new_payload = literal([dict(entry)], type_=JSONB)
-
         stmt = (
             update(Lead)
             .where(Lead.id == lead_id)
             .values(
-                error_logs=Lead.error_logs.op("||")(new_payload),
+                error_logs=_append_error_expr(entry),
                 updated_at=func.now(),
             )
             .returning(Lead.id)
         )
-
         result = await self._session.execute(stmt)
-
         if not result.scalars().all():
             raise LeadNotFoundError(lead_id)

@@ -33,9 +33,8 @@ LEAD_TRANSITIONS: Final[Mapping[LeadStatus, frozenset[LeadStatus]]] = MappingPro
     }
 )
 
-assert set(LEAD_TRANSITIONS) == set(LeadStatus), (  # noqa: S101
-    "LEAD_TRANSITIONS must have an entry for every LeadStatus."
-)
+if set(LEAD_TRANSITIONS) != set(LeadStatus):
+    raise RuntimeError("LEAD_TRANSITIONS must cover every LeadStatus")
 
 TERMINAL_LEAD_STATES: Final[frozenset[LeadStatus]] = frozenset(
     status for status, targets in LEAD_TRANSITIONS.items() if not targets

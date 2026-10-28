@@ -59,7 +59,7 @@ async def _truncate(engine: AsyncEngine) -> AsyncIterator[None]:
 @pytest_asyncio.fixture(loop_scope="session")
 async def run_id(session_factory: async_sessionmaker[AsyncSession]) -> uuid.UUID:
     async with session_scope(session_factory) as s:
-        run = Run(input_params={"seed_domains": ["example.com"]})
+        run = Run(input_params={"mode": "seed", "seed_domains": ["example.com"]})
         s.add(run)
         await s.flush()
         return run.id

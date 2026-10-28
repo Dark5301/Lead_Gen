@@ -1,0 +1,883 @@
+import uuid
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Final, Literal, Self
+
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    StringConstraints,
+    TypeAdapter,
+    field_validator,
+    model_validator,
+)
+
+from leadgen.domain.enums import LeadStatus, RunStatus
+
+MAX_DISCOVERY_QUERIES: Final[int] = 5
+MAX_SEED_DOMAINS: Final[int] = 500
+MAX_RUN_DOMAINS: Final[int] = 500
+MAX_QUOTES: Final[int] = 10
+MAX_PAIN_POINTS: Final[int] = 10
+
+MAX_QUOTE_CHARS: Final[int] = 500
+MAX_ERROR_MESSAGE_CHARS: Final[int] = 2000
+MAX_PAGE_SIZE: Final[int] = 100
+MAX_SEARCH_LIMIT: Final[int] = 50
+
+MIN_NON_EMPTY_CHARS: Final[int] = 1
+MIN_LIST_ITEMS: Final[int] = 1
+
+SHORT_TEXT_MAX: Final[int] = 200
+MEDIUM_TEXT_MAX: Final[int] = 1000
+LONG_TEXT_MAX: Final[int] = 2000
+
+DOMAIN_MIN_CHARS: Final[int] = 4
+DOMAIN_MAX_CHARS: Final[int] = 253
+QUERY_MIN_CHARS: Final[int] = 8
+QUERY_MAX_CHARS: Final[int] = 400
+MAX_EXCLUDE_DOMAINS: Final[int] = 20
+MAX_RAW_DOMAIN_CHARS: Final[int] = 2048
+
+PARAM_MIN_CHARS: Final[int] = 2
+PARAM_MAX_CHARS: Final[int] = 100
+MAX_KEYWORDS: Final[int] = 10
+KEYWORD_MIN_CHARS: Final[int] = 2
+KEYWORD_MAX_CHARS: Final[int] = 50
+SEARCH_Q_MIN: Final[int] = 3
+SEARCH_Q_MAX: Final[int] = 500
+MAX_CURSOR_CHARS: Final[int] = 200
+
+MAX_ERROR_TYPE_CHARS: Final[int] = 200
+MAX_ATTEMPT: Final[int] = 1000
+MAX_DETAIL_ERRORS: Final[int] = 100
+
+SCORE_MIN: Final[int] = 1
+SCORE_MAX: Final[int] = 10
+PROMPT_VERSION_MIN: Final[int] = 2
+PROMPT_VERSION_MAX: Final[int] = 32
+MODEL_NAME_MIN: Final[int] = 3
+MODEL_NAME_MAX: Final[int] = 100
+SHA256_HEX_CHARS: Final[int] = 64
+
+DEFAULT_RUN_DOMAINS: Final[int] = 50
+DEFAULT_PAGE_SIZE: Final[int] = 25
+DEFAULT_SEARCH_LIMIT: Final[int] = 10
+MIN_RUN_DOMAINS: Final[int] = 1
+MIN_SEARCH_LIMIT: Final[int] = 1
+MIN_PAGE_SIZE: Final[int] = 1
+
+DOMAIN_PATTERN: Final[str] = (
+    r"^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$"
+)
+SHA256_PATTERN: Final[str] = r"^[0-9a-f]{64}$"
+PROMPT_VERSION_PATTERN: Final[str] = r"^v\d+(\.\d+){0,2}$"
+MODEL_NAME_PATTERN: Final[str] = r"^[a-z0-9-]+:[A-Za-z0-9._-]+$"
+
+NormalizedDomain = Annotated[
+    str,
+    StringConstraints(
+        min_length=DOMAIN_MIN_CHARS,
+        max_length=DOMAIN_MAX_CHARS,
+        pattern=DOMAIN_PATTERN,
+    ),
+]
+
+ShortText = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        min_length=MIN_NON_EMPTY_CHARS,
+        max_length=SHORT_TEXT_MAX,
+    ),
+]
+
+QuoteText = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        min_length=MIN_NON_EMPTY_CHARS,
+        max_length=MAX_QUOTE_CHARS,
+    ),
+]
+
+MediumText = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        min_length=MIN_NON_EMPTY_CHARS,
+        max_length=MEDIUM_TEXT_MAX,
+    ),
+]
+
+LongText = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        min_length=MIN_NON_EMPTY_CHARS,
+        max_length=LONG_TEXT_MAX,
+    ),
+]
+
+Sha256Hex = Annotated[
+    str,
+    StringConstraints(
+        min_length=SHA256_HEX_CHARS,
+        max_length=SHA256_HEX_CHARS,
+        pattern=SHA256_PATTERN,
+    ),
+]
+
+PromptVersion = Annotated[
+    str,
+    StringConstraints(
+        min_length=PROMPT_VERSION_MIN,
+        max_length=PROMPT_VERSION_MAX,
+        pattern=PROMPT_VERSION_PATTERN,
+    ),
+]
+
+ModelName = Annotated[
+    str,
+    StringConstraints(
+        min_length=MODEL_NAME_MIN,
+        max_length=MODEL_NAME_MAX,
+        pattern=MODEL_NAME_PATTERN,
+    ),
+]
+
+
+class LLMContract(BaseModel):
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid",
+        frozen=True,
+    )
+
+
+class InternalContract(BaseModel):
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid",
+        frozen=True,
+    )
+
+
+class ApiRequest(BaseModel):
+    model_config = ConfigDict(
+        strict=False,
+        extra="forbid",
+        frozen=True,
+    )
+
+
+class ApiResponse(BaseModel):
+    model_config = ConfigDict(
+        strict=False,
+        extra="forbid",
+        frozen=True,
+        from_attributes=True,
+    )
+
+
+class CompanyQualification(LLMContract):
+    """
+    Evaluates a company's suitability for AI automation services.
+    """
+
+    company_name: Annotated[
+        ShortText,
+        Field(
+            description=(
+                "The clean, official name of the company without legal "
+                "suffixes like LLC or Inc."
+            ),
+        ),
+    ]
+
+    estimated_tech_maturity: Annotated[
+        Literal["Legacy", "Modern", "AI-Native"],
+        Field(
+            description=(
+                "Categorize the company's tech stack. 'Legacy' means outdated "
+                "web presence, 'Modern' means standard cloud/SaaS usage, and "
+                "'AI-Native' means they actively build or use AI."
+            ),
+        ),
+    ]
+
+    ai_readiness_score: Annotated[
+        int,
+        Field(
+            ge=SCORE_MIN,
+            le=SCORE_MAX,
+            description=(
+                "A score from 1 (completely manual/analog operations) to 10 "
+                "(highly optimized, data-ready architecture) indicating how "
+                "easily AI can be integrated."
+            ),
+        ),
+    ]
+
+    needs_automation: Annotated[
+        bool,
+        Field(
+            description=(
+                "Set to true if the company exhibits repetitive, manual processes "
+                "or pain points that AI automation can solve. Otherwise, false."
+            ),
+        ),
+    ]
+
+    pain_points_detected: Annotated[
+        list[QuoteText],
+        Field(
+            max_length=MAX_PAIN_POINTS,
+            description=(
+                "A list of specific operational struggles or inefficiencies "
+                "discovered during the evaluation."
+            ),
+        ),
+    ]
+
+    source_quotes: Annotated[
+        list[QuoteText],
+        Field(
+            min_length=MIN_LIST_ITEMS,
+            max_length=MAX_QUOTES,
+            description=(
+                "Direct quotes from the company's website or materials that "
+                "justify the evaluation. At least one quote is required."
+            ),
+        ),
+    ]
+
+    personalized_pitch_angle: Annotated[
+        MediumText,
+        Field(
+            description=(
+                "A customized, persuasive angle on how to pitch our AI services "
+                "to this specific company based on their profile."
+            ),
+        ),
+    ]
+
+    reasoning: Annotated[
+        LongText,
+        Field(
+            description=(
+                "A detailed explanation of why this company received its "
+                "scores and classifications, outlining the logic used."
+            ),
+        ),
+    ]
+
+    @field_validator("pain_points_detected")
+    @classmethod
+    def reject_duplicate_pain_points(cls, v: list[str]) -> list[str]:
+        seen: set[str] = set()
+        for point in v:
+            key = point.casefold()
+            if key in seen:
+                raise ValueError(
+                    "pain_points_detected must not contain duplicates. "
+                    "Items must be unique, ignoring case."
+                )
+            seen.add(key)
+        return v
+
+    @field_validator("source_quotes")
+    @classmethod
+    def reject_duplicate_quotes(cls, v: list[str]) -> list[str]:
+        seen: set[str] = set()
+        for quote in v:
+            key = " ".join(quote.split())
+            if key in seen:
+                raise ValueError(
+                    "Validation failed for 'source_quotes': Duplicate item found. "
+                    "Quotes must be unique, ignoring spacing and line breaks."
+                )
+            seen.add(key)
+        return v
+
+    @model_validator(mode="after")
+    def require_pain_points_if_automation_needed(self) -> Self:
+        if self.needs_automation and not self.pain_points_detected:
+            raise ValueError(
+                "Validation failed: 'pain_points_detected' must contain at least "
+                "one item when 'needs_automation' is True."
+            )
+        return self
+
+
+class DiscoveryQuery(LLMContract):
+    """
+    A single search query proposed by the AI to find potential company leads.
+    """
+
+    query: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=QUERY_MIN_CHARS,
+            max_length=QUERY_MAX_CHARS,
+        ),
+        Field(
+            description=(
+                "The exact search string to run on a search engine to find "
+                "relevant companies."
+            ),
+        ),
+    ]
+
+    topic: Annotated[
+        Literal["general", "news"],
+        Field(
+            description=(
+                "The category of the search. Use 'general' for standard web "
+                "results and 'news' for recent press releases or articles."
+            ),
+        ),
+    ]
+
+    time_range: Annotated[
+        Literal["day", "week", "month", "year"] | None,
+        Field(
+            description=(
+                "The time restriction for the search results. Set to null if "
+                "there should be no time limit on the results."
+            ),
+        ),
+    ]
+
+    exclude_domains: Annotated[
+        list[NormalizedDomain],
+        Field(
+            max_length=MAX_EXCLUDE_DOMAINS,
+            description=(
+                "A list of specific website domains to ignore in the search "
+                "results (e.g., competitors, aggregators). An empty list "
+                "means exclude nothing."
+            ),
+        ),
+    ]
+
+    rationale: Annotated[
+        ShortText,
+        Field(
+            description=(
+                "A brief explanation of why this specific search query will "
+                "help find high-quality leads."
+            ),
+        ),
+    ]
+
+
+class DiscoveryPlan(LLMContract):
+    """
+    A batch of search queries proposed by the AI to find new company leads.
+    """
+
+    queries: Annotated[
+        list[DiscoveryQuery],
+        Field(
+            min_length=MIN_LIST_ITEMS,
+            max_length=MAX_DISCOVERY_QUERIES,
+            description=(
+                "A list of unique search queries to execute. Must contain at "
+                "least one query to form a valid plan."
+            ),
+        ),
+    ]
+
+    @field_validator("queries")
+    @classmethod
+    def reject_duplicate_queries(cls, v: list[DiscoveryQuery]) -> list[DiscoveryQuery]:
+        seen: set[str] = set()
+        for q in v:
+            key = q.query.casefold()
+            if key in seen:
+                raise ValueError(
+                    "Validation failed for 'queries': Duplicate search query found. "
+                    "All queries in the plan must be entirely unique, ignoring case."
+                )
+            seen.add(key)
+        return v
+
+
+class DomainCandidate(InternalContract):
+    """
+    A discovered company domain and the origin of how it was found.
+    """
+
+    domain: NormalizedDomain
+    origin: Literal["seed", "search"]
+    source_url: HttpUrl | None = None
+    source_query: (
+        Annotated[
+            str,
+            StringConstraints(min_length=QUERY_MIN_CHARS, max_length=QUERY_MAX_CHARS),
+        ]
+        | None
+    ) = None
+
+    @model_validator(mode="after")
+    def check_origin_fields(self) -> Self:
+        has_url = self.source_url is not None
+        has_query = self.source_query is not None
+        if self.origin == "search" and not (has_url and has_query):
+            raise ValueError(
+                "source_url and source_query are required when origin is 'search'"
+            )
+        if self.origin == "seed" and (has_url or has_query):
+            raise ValueError(
+                "source_url and source_query must be absent when origin is 'seed'"
+            )
+        return self
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, DomainCandidate):
+            return NotImplemented
+        return self.domain == other.domain
+
+    def __hash__(self) -> int:
+        return hash(self.domain)
+
+
+class QualificationResult(InternalContract):
+    """
+    The final output, decision, and audit metadata of an AI qualification run.
+    """
+
+    qualification: CompanyQualification
+    outcome: Literal[LeadStatus.QUALIFIED, LeadStatus.DISQUALIFIED]
+    prompt_version: PromptVersion
+    model_name: ModelName
+    context_sha256: Sha256Hex
+
+
+class ErrorLogEntry(InternalContract):
+    """
+    An incident report logging a failure during any stage of the pipeline.
+    """
+
+    at: Annotated[AwareDatetime, Field(strict=False)]
+
+    stage: Literal["discovery", "enrichment", "qualification", "indexing"]
+
+    error_type: Annotated[
+        str,
+        StringConstraints(
+            min_length=MIN_NON_EMPTY_CHARS,
+            max_length=MAX_ERROR_TYPE_CHARS,
+        ),
+    ]
+
+    message: Annotated[
+        str,
+        StringConstraints(max_length=MAX_ERROR_MESSAGE_CHARS),
+    ]
+
+    retryable: bool
+
+    attempt: Annotated[
+        int,
+        Field(ge=0, le=MAX_ATTEMPT),
+    ]
+
+    @field_validator("at")
+    @classmethod
+    def require_utc(cls, v: datetime) -> datetime:
+        if v.utcoffset() != timedelta(0):
+            raise ValueError(
+                "Validator failed for 'at': Timestamp must be in UTC timezone."
+            )
+        return v
+
+    @classmethod
+    def from_exception(
+        cls,
+        *,
+        stage: Literal["discovery", "enrichment", "qualification", "indexing"],
+        exc: BaseException,
+        retryable: bool,
+        attempt: int,
+    ) -> Self:
+        at = datetime.now(UTC)
+
+        error_type = type(exc).__qualname__[:MAX_ERROR_TYPE_CHARS]
+
+        try:
+            raw_msg = str(exc)
+        except Exception:
+            raw_msg = "<unrepresentable exception>"
+
+        message = raw_msg[:MAX_ERROR_MESSAGE_CHARS]
+
+        attempt = min(max(attempt, 0), MAX_ATTEMPT)
+
+        return cls(
+            at=at,
+            stage=stage,
+            error_type=error_type,
+            message=message,
+            retryable=retryable,
+            attempt=attempt,
+        )
+
+
+class SeedRunRequest(ApiRequest):
+    """
+    A user request to process a specific list of provided company domains.
+    """
+
+    mode: Literal["seed"]
+
+    seed_domains: Annotated[
+        list[
+            Annotated[
+                str,
+                StringConstraints(
+                    strip_whitespace=True,
+                    min_length=MIN_NON_EMPTY_CHARS,
+                    max_length=MAX_RAW_DOMAIN_CHARS,
+                ),
+            ]
+        ],
+        Field(
+            min_length=MIN_LIST_ITEMS,
+            max_length=MAX_SEED_DOMAINS,
+        ),
+    ]
+
+    max_domains: Annotated[
+        int,
+        Field(
+            ge=MIN_RUN_DOMAINS,
+            le=MAX_RUN_DOMAINS,
+        ),
+    ] = DEFAULT_RUN_DOMAINS
+
+
+class SectorRunRequest(ApiRequest):
+    """
+    A user request to discover companies based on sector, region, and keywords.
+    """
+
+    mode: Literal["sector"]
+
+    sector: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=PARAM_MIN_CHARS,
+            max_length=PARAM_MAX_CHARS,
+        ),
+    ]
+
+    region: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=PARAM_MIN_CHARS,
+            max_length=PARAM_MAX_CHARS,
+        ),
+    ]
+
+    keywords: Annotated[
+        list[
+            Annotated[
+                str,
+                StringConstraints(
+                    strip_whitespace=True,
+                    min_length=KEYWORD_MIN_CHARS,
+                    max_length=KEYWORD_MAX_CHARS,
+                ),
+            ]
+        ],
+        Field(
+            max_length=MAX_KEYWORDS,
+            default_factory=list,
+        ),
+    ]
+
+    company_size: Literal["smb", "mid_market", "enterprise"] | None = None
+
+    max_domains: Annotated[
+        int,
+        Field(
+            ge=MIN_RUN_DOMAINS,
+            le=MAX_RUN_DOMAINS,
+        ),
+    ] = DEFAULT_RUN_DOMAINS
+
+
+RunCreateRequest = Annotated[
+    SeedRunRequest | SectorRunRequest,
+    Field(discriminator="mode"),
+]
+
+RUN_CREATE_ADAPTER: Final[TypeAdapter[SeedRunRequest | SectorRunRequest]] = TypeAdapter(
+    RunCreateRequest
+)
+
+
+class LeadSearchParams(ApiRequest):
+    """
+    Parameters for querying and filtering the discovered company leads.
+    """
+
+    q: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=SEARCH_Q_MIN,
+            max_length=SEARCH_Q_MAX,
+        ),
+    ]
+
+    limit: Annotated[
+        int,
+        Field(
+            ge=MIN_SEARCH_LIMIT,
+            le=MAX_SEARCH_LIMIT,
+        ),
+    ] = DEFAULT_SEARCH_LIMIT
+
+    min_score: (
+        Annotated[
+            int,
+            Field(
+                ge=SCORE_MIN,
+                le=SCORE_MAX,
+            ),
+        ]
+        | None
+    ) = None
+
+
+class LeadListParams(ApiRequest):
+    """
+    Parameters for browsing through leads using cursor-based pagination.
+    """
+
+    status: LeadStatus | None = None
+
+    min_score: (
+        Annotated[
+            int,
+            Field(
+                ge=SCORE_MIN,
+                le=SCORE_MAX,
+            ),
+        ]
+        | None
+    ) = None
+
+    limit: Annotated[
+        int,
+        Field(
+            ge=MIN_PAGE_SIZE,
+            le=MAX_PAGE_SIZE,
+        ),
+    ] = DEFAULT_PAGE_SIZE
+
+    cursor: (
+        Annotated[
+            str,
+            StringConstraints(
+                max_length=MAX_CURSOR_CHARS,
+            ),
+        ]
+        | None
+    ) = None
+
+
+class RunSummary(ApiResponse):
+    """
+    A high-level receipt summarizing a single execution run of the engine.
+    """
+
+    id: uuid.UUID
+    status: RunStatus
+    input_params: RunCreateRequest
+    error: ErrorLogEntry | None
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
+    started_at: AwareDatetime | None
+    finished_at: AwareDatetime | None
+
+
+class LeadCounts(ApiResponse):
+    """
+    A tally board representing the current count of leads in each status stage.
+    """
+
+    discovered: Annotated[int, Field(ge=0)]
+    enriching: Annotated[int, Field(ge=0)]
+    qualified: Annotated[int, Field(ge=0)]
+    disqualified: Annotated[int, Field(ge=0)]
+    indexed: Annotated[int, Field(ge=0)]
+    failed: Annotated[int, Field(ge=0)]
+
+    @classmethod
+    def from_mapping(cls, counts: Mapping[LeadStatus, int]) -> Self:
+        return cls(**{s.value.lower(): counts.get(s, 0) for s in LeadStatus})
+
+
+class RunRead(ApiResponse):
+    """
+    A bundled view of a run's summary and its current lead counts.
+    """
+
+    run: RunSummary
+    lead_counts: LeadCounts
+
+
+class RunCreateResponse(ApiResponse):
+    """
+    The immediate receipt returned when a new run is successfully created.
+    """
+
+    run_id: uuid.UUID
+    status: RunStatus
+    accepted_count: Annotated[int, Field(ge=0, le=MAX_SEED_DOMAINS)]
+    rejected_inputs: Annotated[list[str], Field(max_length=MAX_SEED_DOMAINS)]
+
+
+class LeadRead(ApiResponse):
+    """
+    A standardized business card summarizing a single company lead.
+    """
+
+    id: uuid.UUID
+    run_id: uuid.UUID | None
+    domain: NormalizedDomain
+    status: LeadStatus
+    ai_readiness_score: Annotated[int, Field(ge=SCORE_MIN, le=SCORE_MAX)] | None
+    qualification: CompanyQualification | None
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
+    indexed_at: AwareDatetime | None
+
+
+def _keep_last_errors(v: object) -> object:
+    if isinstance(v, list):
+        return v[-MAX_DETAIL_ERRORS:]
+    return v
+
+
+class LeadDetail(LeadRead):
+    """
+    A full dossier for a single lead, including attempt history and recent errors.
+    """
+
+    attempt_count: Annotated[int, Field(ge=0)]
+    prompt_version: PromptVersion | None
+    model_name: ModelName | None
+    error_logs: Annotated[
+        list[ErrorLogEntry],
+        BeforeValidator(_keep_last_errors),
+    ]
+
+
+class Page[T](ApiResponse):
+    """
+    A paginated envelope wrapping a list of results and a cursor bookmark.
+    """
+
+    items: Annotated[list[T], Field(max_length=MAX_PAGE_SIZE)]
+    next_cursor: (
+        Annotated[
+            str,
+            StringConstraints(max_length=MAX_CURSOR_CHARS),
+        ]
+        | None
+    )
+
+
+__all__ = [
+    "DEFAULT_PAGE_SIZE",
+    "DEFAULT_RUN_DOMAINS",
+    "DEFAULT_SEARCH_LIMIT",
+    "DOMAIN_MAX_CHARS",
+    "DOMAIN_MIN_CHARS",
+    "DOMAIN_PATTERN",
+    "KEYWORD_MAX_CHARS",
+    "KEYWORD_MIN_CHARS",
+    "LONG_TEXT_MAX",
+    "MAX_ATTEMPT",
+    "MAX_CURSOR_CHARS",
+    "MAX_DETAIL_ERRORS",
+    "MAX_DISCOVERY_QUERIES",
+    "MAX_ERROR_MESSAGE_CHARS",
+    "MAX_ERROR_TYPE_CHARS",
+    "MAX_EXCLUDE_DOMAINS",
+    "MAX_KEYWORDS",
+    "MAX_PAGE_SIZE",
+    "MAX_PAIN_POINTS",
+    "MAX_QUOTES",
+    "MAX_QUOTE_CHARS",
+    "MAX_RAW_DOMAIN_CHARS",
+    "MAX_RUN_DOMAINS",
+    "MAX_SEARCH_LIMIT",
+    "MAX_SEED_DOMAINS",
+    "MEDIUM_TEXT_MAX",
+    "MIN_LIST_ITEMS",
+    "MIN_NON_EMPTY_CHARS",
+    "MIN_PAGE_SIZE",
+    "MIN_RUN_DOMAINS",
+    "MIN_SEARCH_LIMIT",
+    "MODEL_NAME_MAX",
+    "MODEL_NAME_MIN",
+    "MODEL_NAME_PATTERN",
+    "PARAM_MAX_CHARS",
+    "PARAM_MIN_CHARS",
+    "PROMPT_VERSION_MAX",
+    "PROMPT_VERSION_MIN",
+    "PROMPT_VERSION_PATTERN",
+    "QUERY_MAX_CHARS",
+    "QUERY_MIN_CHARS",
+    "RUN_CREATE_ADAPTER",
+    "SCORE_MAX",
+    "SCORE_MIN",
+    "SEARCH_Q_MAX",
+    "SEARCH_Q_MIN",
+    "SHA256_HEX_CHARS",
+    "SHA256_PATTERN",
+    "SHORT_TEXT_MAX",
+    "ApiRequest",
+    "ApiResponse",
+    "CompanyQualification",
+    "DiscoveryPlan",
+    "DiscoveryQuery",
+    "DomainCandidate",
+    "ErrorLogEntry",
+    "InternalContract",
+    "LLMContract",
+    "LeadCounts",
+    "LeadDetail",
+    "LeadListParams",
+    "LeadRead",
+    "LeadSearchParams",
+    "LongText",
+    "MediumText",
+    "ModelName",
+    "NormalizedDomain",
+    "Page",
+    "PromptVersion",
+    "QualificationResult",
+    "QuoteText",
+    "RunCreateRequest",
+    "RunCreateResponse",
+    "RunRead",
+    "RunSummary",
+    "SectorRunRequest",
+    "SeedRunRequest",
+    "Sha256Hex",
+    "ShortText",
+]

@@ -1,6 +1,7 @@
 import asyncio
 import uuid
-from typing import Any, Final
+from datetime import UTC, datetime
+from typing import Final
 
 import pytest
 from sqlalchemy import select, text
@@ -16,11 +17,32 @@ from leadgen.domain.errors import (
     LeadNotFoundError,
     StaleStateError,
 )
+from leadgen.domain.schemas import (
+    CompanyQualification,
+    ErrorLogEntry,
+    QualificationResult,
+)
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 Factory = async_sessionmaker[AsyncSession]
-_QUAL: Final[dict[str, Any]] = {"company_name": "Acme", "ai_readiness_score": 8}
+_QUAL: Final = CompanyQualification(
+    company_name="Acme",
+    estimated_tech_maturity="Modern",
+    ai_readiness_score=8,
+    needs_automation=True,
+    pain_points_detected=["Manual invoicing"],
+    source_quotes=["We still invoice by hand."],
+    personalized_pitch_angle="Automate the invoicing workflow.",
+    reasoning="Manual processes are visible on the website.",
+)
+_RESULT: Final = QualificationResult(
+    qualification=_QUAL,
+    outcome=LeadStatus.QUALIFIED,
+    prompt_version="v1",
+    model_name="openai:gpt-4o-mini",
+    context_sha256="a" * 64,
+)
 
 
 async def _seed(
@@ -38,15 +60,7 @@ async def _claim(factory: Factory, lead_id: uuid.UUID) -> Lead:
 
 async def _qualify(factory: Factory, lead_id: uuid.UUID) -> Lead:
     async with session_scope(factory) as s:
-        return await LeadRepository(s).record_qualification(
-            lead_id,
-            qualified=True,
-            qualification=_QUAL,
-            ai_readiness_score=8,
-            prompt_version="v1",
-            model_name="openai:gpt-4o-mini",
-            context_sha256="a" * 64,
-        )
+        return await LeadRepository(s).record_qualification(lead_id, _RESULT)
 
 
 async def _index(factory: Factory, lead_id: uuid.UUID, point_id: uuid.UUID) -> Lead:
@@ -54,15 +68,15 @@ async def _index(factory: Factory, lead_id: uuid.UUID, point_id: uuid.UUID) -> L
         return await LeadRepository(s).mark_indexed(lead_id, qdrant_point_id=point_id)
 
 
-def _entry(n: int) -> dict[str, Any]:
-    return {
-        "at": "2026-10-18T10:00:00Z",
-        "stage": "enrichment",
-        "error_type": "Timeout",
-        "message": f"try {n}",
-        "retryable": True,
-        "attempt": n,
-    }
+def _entry(n: int) -> ErrorLogEntry:
+    return ErrorLogEntry(
+        at=datetime(2026, 10, 18, 10, 0, tzinfo=UTC),
+        stage="enrichment",
+        error_type="Timeout",
+        message=f"try {n}",
+        retryable=True,
+        attempt=n,
+    )
 
 
 async def _fail_inside_scope(factory: Factory, run_id: uuid.UUID) -> None:
@@ -169,11 +183,11 @@ async def test_mark_failed_and_terminal_is_stale(
 ) -> None:
     lead_id = await _seed(session_factory, run_id)
     async with session_scope(session_factory) as s:
-        lead = await LeadRepository(s).mark_failed(lead_id)
+        lead = await LeadRepository(s).mark_failed(lead_id, _entry(1))
     assert lead.status is LeadStatus.FAILED
     with pytest.raises(StaleStateError):
         async with session_scope(session_factory) as s:
-            await LeadRepository(s).mark_failed(lead_id)
+            await LeadRepository(s).mark_failed(lead_id, _entry(1))
 
 
 async def test_append_error_stores_objects_in_order(
