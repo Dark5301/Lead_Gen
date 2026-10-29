@@ -156,6 +156,7 @@ class LLMContract(BaseModel):
         strict=True,
         extra="forbid",
         frozen=True,
+        hide_input_in_errors=True,
     )
 
 
@@ -164,6 +165,7 @@ class InternalContract(BaseModel):
         strict=True,
         extra="forbid",
         frozen=True,
+        hide_input_in_errors=True,
     )
 
 
@@ -172,6 +174,7 @@ class ApiRequest(BaseModel):
         strict=False,
         extra="forbid",
         frozen=True,
+        hide_input_in_errors=True,
     )
 
 
@@ -181,6 +184,7 @@ class ApiResponse(BaseModel):
         extra="forbid",
         frozen=True,
         from_attributes=True,
+        hide_input_in_errors=True,
     )
 
 

@@ -1,3 +1,4 @@
+import json
 import re
 import subprocess
 import sys
@@ -26,17 +27,24 @@ from leadgen.domain.schemas import (
     SCORE_MAX,
     SCORE_MIN,
     SHA256_HEX_CHARS,
+    ApiRequest,
+    ApiResponse,
     CompanyQualification,
     DiscoveryPlan,
     DiscoveryQuery,
     DomainCandidate,
     ErrorLogEntry,
+    InternalContract,
     LeadCounts,
     LeadDetail,
+    LeadListParams,
     LeadRead,
+    LeadSearchParams,
+    LLMContract,
     NormalizedDomain,
     Page,
     QualificationResult,
+    RunRead,
     RunSummary,
     SectorRunRequest,
     SeedRunRequest,
@@ -83,6 +91,31 @@ def _error(**overrides: Any) -> ErrorLogEntry:
     return ErrorLogEntry(**data)
 
 
+def _result_kwargs(**overrides: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "qualification": CompanyQualification.model_validate(_qual()),
+        "outcome": LeadStatus.QUALIFIED,
+        "prompt_version": "v1.2",
+        "model_name": "openai:gpt-4o",
+        "context_sha256": "a" * 64,
+    }
+    data.update(overrides)
+    return data
+
+
+def _walk_keys(node: object) -> set[str]:
+    """Collect every dict key found anywhere inside a nested dict/list."""
+    keys: set[str] = set()
+    if isinstance(node, dict):
+        for key, value in node.items():
+            keys.add(str(key))
+            keys |= _walk_keys(value)
+    elif isinstance(node, list):
+        for item in node:
+            keys |= _walk_keys(item)
+    return keys
+
+
 class _BadStr(Exception):
     def __str__(self) -> str:
         raise RuntimeError("cannot stringify")
@@ -113,6 +146,10 @@ def test_no_model_copy_update_in_src() -> None:
         if "model_copy(update" in p.read_text(encoding="utf-8")
     ]
     assert offenders == []
+
+
+def test_scratch_package_is_gone() -> None:
+    assert not (_SRC / "leadgen" / "scratch").exists()
 
 
 def test_constants_are_positive_and_pairs_ordered() -> None:
@@ -153,22 +190,78 @@ def test_all_exports_exist_and_cover_constants_and_models() -> None:
     assert (constants | models) <= exported
 
 
+# --- input hiding (hide_input_in_errors) ----------------------------------
+
+_LEAK_MARKER = "SECRET-INPUT-VALUE"
+
+
+@pytest.mark.parametrize(
+    "tier", [LLMContract, InternalContract, ApiRequest, ApiResponse]
+)
+def test_every_tier_hides_input_in_errors(tier: type[BaseModel]) -> None:
+    assert tier.model_config.get("hide_input_in_errors") is True
+
+
+def test_validation_errors_never_contain_input_value() -> None:
+    attempts: list[tuple[type[BaseModel], dict[str, Any]]] = [
+        (CompanyQualification, _qual(ai_readiness_score=_LEAK_MARKER)),
+        (ErrorLogEntry, {**_error().model_dump(), "retryable": _LEAK_MARKER}),
+        (LeadSearchParams, {"q": _LEAK_MARKER[:2]}),
+        (schemas.RunCreateResponse, {"run_id": _LEAK_MARKER}),
+    ]
+    for model, data in attempts:
+        with pytest.raises(ValidationError) as info:
+            model.model_validate(data)
+        text = str(info.value)
+        assert "input_value" not in text, model.__name__
+        assert _LEAK_MARKER not in text, model.__name__
+        assert _LEAK_MARKER[:2] not in text.replace("Value error", ""), model.__name__
+
+
 # --- CompanyQualification -------------------------------------------------
 
 
 def test_company_qualification_schema_is_openai_strict_friendly() -> None:
     schema = CompanyQualification.model_json_schema()
     props = schema["properties"]
+    assert schema["additionalProperties"] is False
+    assert len(schema["required"]) == 8
     assert set(schema["required"]) == set(props)
     for prop in props.values():
-        assert "default" not in prop
-        assert "prefixItems" not in prop
         assert prop.get("description")
+    keys = _walk_keys(schema)
+    assert "default" not in keys
+    assert "prefixItems" not in keys
 
 
 def test_company_qualification_is_strict() -> None:
     with pytest.raises(ValidationError):
         CompanyQualification.model_validate(_qual(ai_readiness_score="7"))
+
+
+def test_company_qualification_accepts_json_input() -> None:
+    q = CompanyQualification.model_validate_json(
+        json.dumps(_qual(ai_readiness_score=8))
+    )
+    assert q.ai_readiness_score == 8
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"ai_readiness_score": 0},
+        {"ai_readiness_score": SCORE_MAX + 1},
+        {"estimated_tech_maturity": "modern"},
+        {"source_quotes": []},
+        {"source_quotes": [f"quote {i}" for i in range(11)]},
+        {"pain_points_detected": ["x" * 501]},
+        {"company_name": "   "},
+        {"extra_field": 1},
+    ],
+)
+def test_company_qualification_rejects_bad_values(overrides: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        CompanyQualification.model_validate(_qual(**overrides))
 
 
 def test_needs_automation_requires_pain_points() -> None:
@@ -193,39 +286,36 @@ def test_duplicate_pain_points_and_quotes_rejected() -> None:
 
 def test_company_qualification_round_trip_and_frozen() -> None:
     q = CompanyQualification.model_validate(_qual())
-    assert CompanyQualification.model_validate(q.model_dump(mode="json")) == q
+    again = CompanyQualification.model_validate(json.loads(q.model_dump_json()))
+    assert again == q
     with pytest.raises(ValidationError):
         q.company_name = "Other"  # type: ignore[misc]
-
-
-def test_company_qualification_rejects_extra_and_bad_score() -> None:
-    with pytest.raises(ValidationError):
-        CompanyQualification.model_validate(_qual(extra_field=1))
-    with pytest.raises(ValidationError):
-        CompanyQualification.model_validate(_qual(ai_readiness_score=11))
-
-
-def test_validator_errors_do_not_echo_input() -> None:
-    secret = "SECRET-PAIN-POINT"
-    with pytest.raises(ValidationError) as info:
-        CompanyQualification.model_validate(
-            _qual(pain_points_detected=[secret, secret.lower()])
-        )
-    messages = [e["msg"] for e in info.value.errors()]
-    assert messages
-    assert all(secret.casefold() not in m.casefold() for m in messages)
 
 
 # --- NormalizedDomain / discovery ----------------------------------------
 
 
-@pytest.mark.parametrize("value", ["acme.com", "acme.co.in", "a-b.example.org"])
+@pytest.mark.parametrize(
+    "value",
+    ["acme.com", "acme.co.in", "a-b.example.org", "xn--bcher-kva.de", "co1.example"],
+)
 def test_normalized_domain_accepts(value: str) -> None:
     assert TypeAdapter(NormalizedDomain).validate_python(value) == value
 
 
 @pytest.mark.parametrize(
-    "value", ["acme", "-acme.com", " acme.com", "ACME.com", "https://acme.com"]
+    "value",
+    [
+        "acme",
+        "-acme.com",
+        " acme.com",
+        "ACME.com",
+        "https://acme.com",
+        "example.com/x",
+        "example.com:443",
+        "a..com",
+        "a" * 250 + ".com",
+    ],
 )
 def test_normalized_domain_rejects(value: str) -> None:
     with pytest.raises(ValidationError):
@@ -233,14 +323,28 @@ def test_normalized_domain_rejects(value: str) -> None:
 
 
 def test_discovery_query_time_range_required_but_nullable() -> None:
-    DiscoveryQuery.model_validate(_query())
+    assert DiscoveryQuery.model_validate(_query()).time_range is None
     data = _query()
     del data["time_range"]
     with pytest.raises(ValidationError):
         DiscoveryQuery.model_validate(data)
 
 
-def test_discovery_plan_rejects_duplicate_queries() -> None:
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"query": "a" * 7},
+        {"query": "a" * 401},
+        {"exclude_domains": ["Acme.com"]},
+        {"exclude_domains": [f"d{i}.com" for i in range(21)]},
+    ],
+)
+def test_discovery_query_rejects_bad_values(overrides: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        DiscoveryQuery.model_validate({**_query(), **overrides})
+
+
+def test_discovery_plan_rules_and_schema() -> None:
     with pytest.raises(ValidationError):
         DiscoveryPlan.model_validate(
             {
@@ -252,6 +356,15 @@ def test_discovery_plan_rejects_duplicate_queries() -> None:
         )
     with pytest.raises(ValidationError):
         DiscoveryPlan.model_validate({"queries": []})
+    with pytest.raises(ValidationError):
+        DiscoveryPlan.model_validate(
+            {"queries": [_query(f"search number {i}") for i in range(6)]}
+        )
+    schema = DiscoveryPlan.model_json_schema()
+    assert schema["additionalProperties"] is False
+    assert schema["required"] == ["queries"]
+    assert "time_range" in schema["$defs"]["DiscoveryQuery"]["required"]
+    assert "default" not in _walk_keys(schema)
 
 
 # --- internal contracts ---------------------------------------------------
@@ -286,23 +399,29 @@ def test_domain_candidate_equality_and_hash_use_domain_only() -> None:
     assert a.__eq__("acme.com") is NotImplemented
 
 
-def test_qualification_result_valid_and_bad_outcome() -> None:
-    base: dict[str, Any] = {
-        "qualification": CompanyQualification.model_validate(_qual()),
-        "prompt_version": "v1.2",
-        "model_name": "openai:gpt-4o",
-        "context_sha256": "a" * 64,
-    }
-    QualificationResult(outcome=LeadStatus.QUALIFIED, **base)
+def test_qualification_result_valid() -> None:
+    result = QualificationResult(**_result_kwargs())
+    assert result.outcome is LeadStatus.QUALIFIED
+    assert (
+        QualificationResult(**_result_kwargs(outcome=LeadStatus.DISQUALIFIED)).outcome
+        is LeadStatus.DISQUALIFIED
+    )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"outcome": LeadStatus.INDEXED},
+        {"outcome": LeadStatus.FAILED},
+        {"context_sha256": "A" * 64},
+        {"context_sha256": "a" * 63},
+        {"model_name": "gpt-4o-mini"},
+        {"prompt_version": "1"},
+    ],
+)
+def test_qualification_result_rejects_bad_values(overrides: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
-        QualificationResult(
-            outcome=LeadStatus.FAILED,  # type: ignore[arg-type]
-            **base,
-        )
-    with pytest.raises(ValidationError):
-        QualificationResult(
-            outcome=LeadStatus.QUALIFIED, **{**base, "context_sha256": "xyz"}
-        )
+        QualificationResult(**_result_kwargs(**overrides))
 
 
 def test_error_log_entry_requires_utc_and_parses_iso() -> None:
@@ -312,6 +431,11 @@ def test_error_log_entry_requires_utc_and_parses_iso() -> None:
         _error(at="2026-10-18T10:00:00+05:30")
     with pytest.raises(ValidationError):
         _error(at="2026-10-18T10:00:00")
+
+
+def test_error_log_entry_dumps_at_as_iso_string() -> None:
+    entry = _error()
+    assert isinstance(entry.model_dump(mode="json")["at"], str)
 
 
 def test_from_exception_clamps_and_truncates() -> None:
@@ -337,7 +461,7 @@ def test_from_exception_survives_unrepresentable_str() -> None:
     assert entry.message == "<unrepresentable exception>"
 
 
-# --- API DTOs -------------------------------------------------------------
+# --- API request DTOs -----------------------------------------------------
 
 
 def test_run_create_adapter_discriminates_on_mode() -> None:
@@ -358,11 +482,115 @@ def test_run_create_adapter_discriminates_on_mode() -> None:
         RUN_CREATE_ADAPTER.validate_python({"mode": "seed", "seed_domains": []})
 
 
-def test_lead_counts_from_mapping_zero_fills() -> None:
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"mode": "seed", "seed_domains": ["acme.com"], "unknown": 1},
+        {"mode": "sector", "sector": "logistics", "region": "India", "unknown": 1},
+        {"mode": "seed", "seed_domains": [f"d{i}.com" for i in range(501)]},
+        {"mode": "seed", "seed_domains": ["acme.com"], "max_domains": 501},
+        {
+            "mode": "sector",
+            "sector": "logistics",
+            "region": "India",
+            "max_domains": 501,
+        },
+    ],
+)
+def test_run_create_request_rejects_bad_payloads(payload: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        RUN_CREATE_ADAPTER.validate_python(payload)
+
+
+def test_run_create_request_coerces_and_round_trips() -> None:
+    req = RUN_CREATE_ADAPTER.validate_python(
+        {"mode": "seed", "seed_domains": ["acme.com"], "max_domains": "10"}
+    )
+    assert isinstance(req, SeedRunRequest)
+    assert req.max_domains == 10
+    sector = RUN_CREATE_ADAPTER.validate_python(
+        {
+            "mode": "sector",
+            "sector": "logistics",
+            "region": "India",
+            "keywords": ["freight"],
+            "company_size": "smb",
+        }
+    )
+    for original in (req, sector):
+        dumped = RUN_CREATE_ADAPTER.dump_python(original, mode="json")
+        assert RUN_CREATE_ADAPTER.validate_python(dumped) == original
+
+
+def test_lead_search_params_rules() -> None:
+    with pytest.raises(ValidationError):
+        LeadSearchParams.model_validate({"q": "ab"})
+    with pytest.raises(ValidationError):
+        LeadSearchParams.model_validate({"q": "automation", "limit": 51})
+    assert LeadSearchParams.model_validate({"q": "automation"}).limit == 10
+
+
+def test_lead_list_params_rules() -> None:
+    assert LeadListParams.model_validate({}).limit == 25
+    with pytest.raises(ValidationError):
+        LeadListParams.model_validate({"limit": 101})
+    with pytest.raises(ValidationError):
+        LeadListParams.model_validate({"unknown": 1})
+    with pytest.raises(ValidationError):
+        LeadListParams.model_validate({"cursor": "x" * 201})
+
+
+# --- API response DTOs ----------------------------------------------------
+
+
+def test_lead_counts_fields_match_lead_status_and_zero_fill() -> None:
+    assert set(LeadCounts.model_fields) == {s.value.lower() for s in LeadStatus}
+    zeros = LeadCounts.from_mapping({})
+    assert all(getattr(zeros, name) == 0 for name in LeadCounts.model_fields)
     counts = LeadCounts.from_mapping({LeadStatus.QUALIFIED: 3})
     assert counts.qualified == 3
     assert counts.discovered == 0
-    assert counts.failed == 0
+
+
+def test_lead_read_and_detail_from_transient_orm_lead() -> None:
+    now = datetime.now(UTC)
+    q = CompanyQualification.model_validate(_qual())
+    lead = Lead(
+        id=uuid.uuid4(),
+        run_id=None,
+        domain="acme.com",
+        status=LeadStatus.QUALIFIED,
+        ai_readiness_score=8,
+        qualification=q.model_dump(mode="json"),
+        created_at=now,
+        updated_at=now,
+        indexed_at=None,
+    )
+    read = LeadRead.model_validate(lead)
+    assert read.qualification == q
+    assert read.status is LeadStatus.QUALIFIED
+
+    detailed = Lead(
+        id=uuid.uuid4(),
+        run_id=None,
+        domain="acme.com",
+        status=LeadStatus.QUALIFIED,
+        ai_readiness_score=8,
+        qualification=q.model_dump(mode="json"),
+        created_at=now,
+        updated_at=now,
+        indexed_at=None,
+        attempt_count=3,
+        error_logs=[
+            _error(attempt=i, message=f"e{i}").model_dump(mode="json")
+            for i in range(150)
+        ],
+    )
+    detail = LeadDetail.model_validate(detailed)
+    assert detail.attempt_count == 3
+    assert len(detail.error_logs) == MAX_DETAIL_ERRORS
+    assert detail.error_logs[0].message == "e50"
+    assert detail.error_logs[-1].message == "e149"
 
 
 def test_lead_detail_keeps_only_last_errors() -> None:
@@ -389,6 +617,25 @@ def test_lead_detail_keeps_only_last_errors() -> None:
     assert detail.error_logs[-1].message == "e149"
 
 
+def test_run_summary_and_run_read_from_transient_orm_run() -> None:
+    now = datetime.now(UTC)
+    seed_req = SeedRunRequest(mode="seed", seed_domains=["acme.com"])
+    run = Run(
+        id=uuid.uuid4(),
+        status=RunStatus.PENDING,
+        input_params=RUN_CREATE_ADAPTER.dump_python(seed_req, mode="json"),
+        error=None,
+        created_at=now,
+        updated_at=now,
+        started_at=None,
+        finished_at=None,
+    )
+    summary = RunSummary.model_validate(run)
+    assert summary.input_params.mode == "seed"
+    read = RunRead(run=summary, lead_counts=LeadCounts.from_mapping({}))
+    assert read.lead_counts.failed == 0
+
+
 def test_page_generic_limits_and_required_cursor() -> None:
     page = Page[int](items=[1, 2], next_cursor=None)
     assert page.items == [1, 2]
@@ -396,6 +643,8 @@ def test_page_generic_limits_and_required_cursor() -> None:
         Page[int](items=list(range(MAX_PAGE_SIZE + 1)), next_cursor=None)
     with pytest.raises(ValidationError):
         Page[int].model_validate({"items": []})
+    with pytest.raises(ValidationError):
+        Page[int].model_validate({"items": ["x"], "next_cursor": None})
 
 
 def test_run_status_enum_round_trips_in_responses() -> None:
@@ -409,7 +658,6 @@ def test_run_status_enum_round_trips_in_responses() -> None:
 
 
 # --- DB drift guards ------------------------------------------------------
-
 
 _DB_LOOKAHEAD = f"(?=.{{1,{DOMAIN_MAX_CHARS}}}$)"
 

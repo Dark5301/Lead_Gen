@@ -10,11 +10,12 @@ from alembic.config import Config
 from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
-from testcontainers.postgres import PostgresContainer
+from testcontainers.community.postgres import PostgresContainer
 
 from leadgen.config.settings import PostgresConfig
 from leadgen.db.engine import build_engine, build_session_factory, session_scope
 from leadgen.db.models import Run
+from leadgen.domain.schemas import RUN_CREATE_ADAPTER, SeedRunRequest
 
 _ROOT = Path(__file__).resolve().parents[2]
 
@@ -59,7 +60,10 @@ async def _truncate(engine: AsyncEngine) -> AsyncIterator[None]:
 @pytest_asyncio.fixture(loop_scope="session")
 async def run_id(session_factory: async_sessionmaker[AsyncSession]) -> uuid.UUID:
     async with session_scope(session_factory) as s:
-        run = Run(input_params={"mode": "seed", "seed_domains": ["example.com"]})
+        seed_request = SeedRunRequest(mode="seed", seed_domains=["example.com"])
+        run = Run(
+            input_params=RUN_CREATE_ADAPTER.dump_python(seed_request, mode="json")
+        )
         s.add(run)
         await s.flush()
         return run.id
