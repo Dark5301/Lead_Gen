@@ -7,6 +7,10 @@ dependencies = [
     "pydantic>=2.13.5",
     "pydantic-settings>=2.15.0",
     "sqlalchemy[asyncio]>=2.1.4",
+    "tavily-python>=0.8.5",
+    "openai>=3.41.0",
+    "qdrant-client>=1.20.0",
+    "httpx>=0.28.1",
 ]
 
 [dependency-groups]
@@ -16,7 +20,7 @@ dev = [
     "pytest>=9.1.1",
     "pytest-asyncio>=1.4.0",
     "ruff>=0.16.10",
-    "testcontainers[postgres]>=4.15.0",
+    "testcontainers[postgres,qdrant]>=4.15.0",
 ]
 
 [build-system]
@@ -41,7 +45,7 @@ asyncio_default_fixture_loop_scope = "session"
 filterwarnings = ["error::DeprecationWarning"]
 
 [[tool.mypy.overrides]]
-module = ["testcontainers.*"]
+module = ["testcontainers.*", "tavily", "tavily.*"]
 ignore_missing_imports = true
 
 [tool.ruff]
