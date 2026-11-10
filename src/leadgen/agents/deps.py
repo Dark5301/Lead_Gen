@@ -1,0 +1,97 @@
+import html
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Final, Self
+
+from leadgen.clients.tavily import SourceDocument
+from leadgen.domain.schemas import (
+    MAX_DISCOVERY_QUERIES,
+    NormalizedDomain,
+    SectorRunRequest,
+    Sha256Hex,
+)
+from leadgen.utils.text import normalize_for_match, sha256_hex
+
+MAX_CONTEXT_CHARS: Final[int] = 60_000
+QUALIFICATION_MAX_OUTPUT_TOKENS: Final[int] = 2_000
+DISCOVERY_MAX_OUTPUT_TOKENS: Final[int] = 1_500
+QUALIFICATION_TOTAL_TOKENS: Final[int] = 80_000
+DISCOVERY_TOTAL_TOKENS: Final[int] = 20_000
+
+_TAG_RE: Final = re.compile(r"(?i)<\s*(/?(?:document|untrusted_web_content))")
+
+
+def _defang(text: str) -> str:
+    return _TAG_RE.sub(r"< \1", text)
+
+
+def render_context(documents: Sequence[SourceDocument]) -> str:
+    rendered: list[str] = []
+
+    for i, doc in enumerate(documents):
+        safe_url = html.escape(str(doc.url), quote=True)
+
+        safe_title = _defang(doc.title)
+
+        safe_text = _defang(doc.text)
+
+        block = (
+            f'<document index="{i}" url="{safe_url}">\n'
+            f"<title>{safe_title}</title>\n"
+            f"{safe_text}\n"
+            "</document>"
+        )
+
+        rendered.append(block)
+
+    joined_docs = "\n".join(rendered)
+
+    return f"<untrusted_web_content>\n{joined_docs}\n</untrusted_web_content>"
+
+
+@dataclass(frozen=True, slots=True)
+class QualificationDeps:
+    domain: NormalizedDomain
+    context: str
+    normalized_context: str
+    context_sha256: Sha256Hex
+    min_source_quotes: int
+
+    @classmethod
+    def from_documents(
+        cls,
+        *,
+        domain: NormalizedDomain,
+        documents: Sequence[SourceDocument],
+        min_source_quotes: int,
+    ) -> Self:
+        if not documents:
+            raise ValueError("Cannot build qualification deps with empty documents")
+
+        context = render_context(documents)
+
+        if len(context) > MAX_CONTEXT_CHARS:
+            raise ValueError(
+                f"Context exceeds maximum of {MAX_CONTEXT_CHARS} characters"
+            )
+
+        return cls(
+            domain=domain,
+            context=context,
+            normalized_context=normalize_for_match(context),
+            context_sha256=sha256_hex(context),
+            min_source_quotes=min_source_quotes,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class DiscoveryDeps:
+    request: SectorRunRequest
+    max_queries: int
+
+    def __post_init__(self) -> None:
+        if not (1 <= self.max_queries <= MAX_DISCOVERY_QUERIES):
+            raise ValueError(
+                f"max_queries must be between 1 and {MAX_DISCOVERY_QUERIES}"
+            )

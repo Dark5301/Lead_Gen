@@ -45,7 +45,7 @@ class UpstreamError(DomainError):
     def __init__(
         self,
         *,
-        service: Literal["tavily", "embeddings", "qdrant"],
+        service: Literal["tavily", "embeddings", "qdrant", "llm"],
         retryable: bool,
         status_code: int | None,
         error_type: str,

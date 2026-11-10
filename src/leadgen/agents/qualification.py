@@ -1,0 +1,74 @@
+from pydantic_ai import Agent, ModelRetry, RunContext, ToolOutput
+from pydantic_ai.models import Model
+
+from leadgen.agents.deps import (
+    QUALIFICATION_MAX_OUTPUT_TOKENS,
+    QUALIFICATION_TOTAL_TOKENS,
+    QualificationDeps,
+)
+from leadgen.agents.errors import translate_agent_errors
+from leadgen.agents.models import AgentRun, model_settings, usage_limits
+from leadgen.config.settings import LLMConfig
+from leadgen.domain.schemas import CompanyQualification
+from leadgen.utils.text import quote_in_context
+
+
+def build_qualification_agent(
+    cfg: LLMConfig, prompt: str
+) -> Agent[QualificationDeps, CompanyQualification]:
+    agent = Agent(
+        output_type=ToolOutput(CompanyQualification, name="submit_qualification"),
+        deps_type=QualificationDeps,
+        instructions=prompt,
+        retries=cfg.agent_retries,
+    )
+
+    @agent.output_validator
+    def check_quotes(
+        ctx: RunContext[QualificationDeps], out: CompanyQualification
+    ) -> CompanyQualification:
+        ungrounded = [
+            i
+            for i, quote in enumerate(out.source_quotes)
+            if not quote_in_context(quote, ctx.deps.normalized_context)
+        ]
+        if ungrounded:
+            raise ModelRetry(
+                f"source_quotes at indices {ungrounded} are not verbatim from "
+                "the provided content; copy exact text or remove them"
+            )
+        if len(out.source_quotes) < ctx.deps.min_source_quotes:
+            raise ModelRetry(
+                f"need at least {ctx.deps.min_source_quotes} verbatim "
+                "source_quotes from the provided content"
+            )
+        return out
+
+    return agent
+
+
+async def run_qualification(
+    agent: Agent[QualificationDeps, CompanyQualification],
+    *,
+    model: Model,
+    cfg: LLMConfig,
+    deps: QualificationDeps,
+) -> AgentRun[CompanyQualification]:
+    async with translate_agent_errors():
+        result = await agent.run(
+            f"Company domain: {deps.domain}\n\n{deps.context}",
+            model=model,
+            deps=deps,
+            model_settings=model_settings(
+                cfg, max_output_tokens=QUALIFICATION_MAX_OUTPUT_TOKENS
+            ),
+            usage_limits=usage_limits(cfg, total_tokens=QUALIFICATION_TOTAL_TOKENS),
+        )
+    usage = result.usage
+    return AgentRun(
+        output=result.output,
+        model_name=cfg.model,
+        requests=usage.requests,
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+    )

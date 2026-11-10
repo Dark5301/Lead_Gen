@@ -1,0 +1,86 @@
+import re
+from typing import Final
+
+from pydantic_ai import Agent, ModelRetry, RunContext, ToolOutput
+from pydantic_ai.models import Model
+
+from leadgen.agents.deps import (
+    DISCOVERY_MAX_OUTPUT_TOKENS,
+    DISCOVERY_TOTAL_TOKENS,
+    DiscoveryDeps,
+)
+from leadgen.agents.errors import translate_agent_errors
+from leadgen.agents.models import AgentRun, model_settings, usage_limits
+from leadgen.config.settings import LLMConfig
+from leadgen.domain.schemas import DiscoveryPlan
+
+_RUN_TAG_RE: Final = re.compile(r"(?i)<\s*(/?run_parameters)")
+
+
+def _defang(text: str) -> str:
+    return _RUN_TAG_RE.sub(r"< \1", text)
+
+
+def _render_run_parameters(deps: DiscoveryDeps) -> str:
+    keywords = ", ".join(_defang(k) for k in deps.request.keywords)
+    return "\n".join(
+        [
+            "<run_parameters>",
+            f"sector: {_defang(deps.request.sector)}",
+            f"region: {_defang(deps.request.region)}",
+            f"keywords: {keywords}",
+            f"company_size: {deps.request.company_size or 'any'}",
+            f"max_queries: {deps.max_queries}",
+            "</run_parameters>",
+        ]
+    )
+
+
+def build_discovery_agent(
+    cfg: LLMConfig,
+    prompt: str,
+) -> Agent[DiscoveryDeps, DiscoveryPlan]:
+    agent = Agent(
+        output_type=ToolOutput(DiscoveryPlan, name="submit_plan"),
+        deps_type=DiscoveryDeps,
+        instructions=prompt,
+        retries=cfg.agent_retries,
+    )
+
+    @agent.output_validator
+    def _check_budget(
+        ctx: RunContext[DiscoveryDeps],
+        out: DiscoveryPlan,
+    ) -> DiscoveryPlan:
+        if len(out.queries) > ctx.deps.max_queries:
+            raise ModelRetry(f"return at most {ctx.deps.max_queries} queries")
+        return out
+
+    return agent
+
+
+async def run_discovery(
+    agent: Agent[DiscoveryDeps, DiscoveryPlan],
+    *,
+    model: Model,
+    cfg: LLMConfig,
+    deps: DiscoveryDeps,
+) -> AgentRun[DiscoveryPlan]:
+    async with translate_agent_errors():
+        result = await agent.run(
+            _render_run_parameters(deps),
+            model=model,
+            deps=deps,
+            model_settings=model_settings(
+                cfg, max_output_tokens=DISCOVERY_MAX_OUTPUT_TOKENS
+            ),
+            usage_limits=usage_limits(cfg, total_tokens=DISCOVERY_TOTAL_TOKENS),
+        )
+    usage = result.usage
+    return AgentRun(
+        output=result.output,
+        model_name=cfg.model,
+        requests=usage.requests,
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+    )
