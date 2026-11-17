@@ -139,6 +139,14 @@ class TelemetryConfig(BaseModel):
     send_to_logfire: Literal["if-token-present"] | bool = "if-token-present"
 
 
+class PipelineConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    discovery_max_queries: Annotated[int, Field(ge=1, le=5)] = 3
+    enrichment_queries_per_domain: Annotated[int, Field(ge=1, le=3)] = 2
+    enrichment_max_documents: Annotated[int, Field(ge=1, le=15)] = 8
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="LEADGEN_",
@@ -162,6 +170,7 @@ class Settings(BaseSettings):
     qualification: QualificationConfig = Field(default_factory=QualificationConfig)
     worker: WorkerConfig = Field(default_factory=WorkerConfig)
     telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
+    pipeline: PipelineConfig = Field(default_factory=PipelineConfig)
 
     @model_validator(mode="after")
     def check_production_telemetry(self) -> Self:
@@ -190,6 +199,7 @@ __all__ = [
     "AppConfig",
     "EmbeddingConfig",
     "LLMConfig",
+    "PipelineConfig",
     "PostgresConfig",
     "QdrantConfig",
     "QualificationConfig",

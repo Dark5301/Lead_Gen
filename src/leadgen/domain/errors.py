@@ -1,7 +1,8 @@
 import uuid
+from collections.abc import Sequence
 from typing import Final, Literal
 
-from leadgen.domain.enums import LeadStatus
+from leadgen.domain.enums import LeadStatus, RunStatus
 
 RETRYABLE_HTTP_STATUS: Final[frozenset[int]] = frozenset({429, 500, 502, 503, 504})
 
@@ -37,6 +38,39 @@ class StaleStateError(DomainError):
         self.lead_id = lead_id
         self.expected = expected
         self.actual = actual
+
+
+class RunNotFoundError(DomainError):
+    """Raised when no run exists with the given id."""
+
+    def __init__(self, run_id: uuid.UUID) -> None:
+        super().__init__(f"run {run_id} not found")
+        self.run_id = run_id
+
+
+class RunStaleStateError(DomainError):
+    """Raised when a run's status changed before our update could apply."""
+
+    def __init__(
+        self,
+        run_id: uuid.UUID,
+        expected: frozenset[RunStatus],
+        actual: RunStatus,
+    ) -> None:
+        super().__init__(
+            f"run {run_id} is {actual}, expected one of {sorted(expected)}"
+        )
+        self.run_id = run_id
+        self.expected = expected
+        self.actual = actual
+
+
+class NoValidDomainsError(DomainError):
+    """Raised when none of the given seed domains are valid."""
+
+    def __init__(self, rejected: Sequence[str]) -> None:
+        super().__init__("no valid seed domains provided")
+        self.rejected = list(rejected)
 
 
 class UpstreamError(DomainError):

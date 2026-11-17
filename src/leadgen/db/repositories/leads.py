@@ -251,3 +251,31 @@ class LeadRepository:
         result = await self._session.execute(stmt)
         if not result.scalars().all():
             raise LeadNotFoundError(lead_id)
+
+    async def get_many(self, ids: Sequence[uuid.UUID]) -> list[Lead]:
+        """
+        Fetch leads by id in one query.
+
+        Ids that don't exist are left out of the result; no error is raised.
+        """
+        if not ids:
+            return []
+
+        stmt = select(Lead).where(Lead.id.in_(list(ids)))
+
+        result = (await self._session.scalars(stmt)).all()
+
+        return list(result)
+
+    async def pending_ids_for_run(self, run_id: uuid.UUID) -> list[uuid.UUID]:
+        """
+        Return ids of DISCOVERED leads in this run, oldest first.
+
+        The order is stable: ties on created_at are broken by id.
+        """
+        stmt = (
+            select(Lead.id)
+            .where(Lead.run_id == run_id, Lead.status == LeadStatus.DISCOVERED)
+            .order_by(Lead.created_at.asc(), Lead.id.asc())
+        )
+        return list((await self._session.scalars(stmt)).all())
