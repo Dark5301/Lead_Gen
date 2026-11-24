@@ -248,10 +248,17 @@ async def test_sweeper_claims_stale_records_and_respects_caps(
         assert leads[0].error_logs[-1]["error_type"] == "LeaseExhausted"
 
     assert "qualified leads exceeded max_index_errors" in caplog.text
-    assert "runs_claimed=1" in caplog.text
-    assert "runs_kicked=0" in caplog.text
-    assert "discovered_kicked=1" in caplog.text
-    assert "qualified_kicked=1" in caplog.text
+    completed = [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("sweeper completed")
+    ]
+    assert len(completed) == 1
+    summary = completed[0]
+    assert "runs_claimed=1 runs_kicked=0" in summary
+    assert "discovered_claimed=1 discovered_kicked=1" in summary
+    assert "enriching_retried=1 enriching_failed=1" in summary
+    assert "qualified_claimed=1 qualified_kicked=1" in summary
 
 
 async def test_claim_stale_skips_locked_rows(
