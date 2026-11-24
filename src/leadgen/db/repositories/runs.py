@@ -2,11 +2,16 @@ import uuid
 from collections.abc import Collection, Mapping
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from leadgen.db.models import Lead, Run
-from leadgen.domain.enums import LeadStatus, RunStatus, can_transition_run
+from leadgen.domain.enums import (
+    TERMINAL_RUN_STATES,
+    LeadStatus,
+    RunStatus,
+    can_transition_run,
+)
 from leadgen.domain.errors import (
     InvalidTransitionError,
     RunNotFoundError,
@@ -188,3 +193,48 @@ class RunRepository:
         result = await self._session.execute(stmt)
         counts: dict[LeadStatus, int] = {row[0]: row[1] for row in result.all()}
         return LeadCounts.from_mapping(counts)
+
+    async def claim_stale(
+        self,
+        statuses: frozenset[RunStatus],
+        *,
+        older_than_s: int,
+        limit: int,
+    ) -> list[uuid.UUID]:
+        """
+        Claim stale non-terminal runs in the given statuses by bumping updated_at.
+
+        Uses FOR UPDATE SKIP LOCKED so concurrent claims skip locked rows.
+        Status is not changed.
+
+        Raises:
+            ValueError: if statuses is empty or contains any terminal run state.
+        """
+        if not statuses or statuses & TERMINAL_RUN_STATES:
+            raise ValueError(
+                "statuses must be non-empty and contain only non-terminal run states"
+            )
+
+        cte = (
+            select(Run.id)
+            .where(
+                Run.status.in_(list(statuses)),
+                text(
+                    "runs.updated_at < now() - make_interval(secs => :older_than_s)"
+                ).bindparams(older_than_s=older_than_s),
+            )
+            .order_by(Run.updated_at.asc(), Run.id.asc())
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+            .cte("cte")
+        )
+
+        stmt = (
+            update(Run)
+            .where(Run.id.in_(select(cte.c.id)))
+            .values(updated_at=func.now())
+            .returning(Run.id)
+            .execution_options(synchronize_session=False)
+        )
+
+        return list((await self._session.scalars(stmt)).all())

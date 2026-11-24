@@ -2,7 +2,16 @@ import uuid
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any, Final
 
-from sqlalchemy import ColumnElement, func, literal, select, update
+from sqlalchemy import (
+    ColumnElement,
+    Integer,
+    func,
+    literal,
+    literal_column,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,6 +31,14 @@ _NON_TERMINAL: Final = frozenset(LeadStatus) - TERMINAL_LEAD_STATES
 def _append_error_expr(entry: ErrorLogEntry) -> ColumnElement[Any]:
     payload = literal([entry.model_dump(mode="json")], type_=JSONB)
     return Lead.error_logs.op("||")(payload)
+
+
+def _index_error_count_sql() -> ColumnElement[int]:
+    return literal_column(
+        "(SELECT count(*) FROM jsonb_array_elements(leads.error_logs) e "
+        "WHERE e->>'stage' = 'indexing')",
+        type_=Integer,
+    )
 
 
 class LeadRepository:
@@ -279,3 +296,64 @@ class LeadRepository:
             .order_by(Lead.created_at.asc(), Lead.id.asc())
         )
         return list((await self._session.scalars(stmt)).all())
+
+    async def claim_stale(
+        self,
+        status: LeadStatus,
+        *,
+        older_than_s: int,
+        limit: int,
+        max_index_errors: int | None = None,
+    ) -> list[tuple[uuid.UUID, int]]:
+        """
+        Claim stale non-terminal leads in a given status by bumping updated_at.
+
+        Uses FOR UPDATE SKIP LOCKED so concurrent claims skip locked rows.
+        Status is not changed.
+
+        Raises:
+            ValueError: if status is a terminal lead state.
+        """
+        if status in TERMINAL_LEAD_STATES:
+            raise ValueError(f"cannot claim stale leads in terminal status {status}")
+
+        query = select(Lead.id, Lead.attempt_count).where(
+            Lead.status == status,
+            text(
+                "leads.updated_at < now() - make_interval(secs => :older_than_s)"
+            ).bindparams(older_than_s=older_than_s),
+        )
+        if max_index_errors is not None:
+            query = query.where(_index_error_count_sql() < max_index_errors)
+        cte = (
+            query.order_by(Lead.updated_at.asc(), Lead.id.asc())
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+            .cte("cte")
+        )
+
+        stmt = (
+            update(Lead)
+            .where(Lead.id.in_(select(cte.c.id)))
+            .values(updated_at=func.now())
+            .returning(Lead.id, Lead.attempt_count)
+            .execution_options(synchronize_session=False)
+        )
+
+        result = await self._session.execute(stmt)
+
+        return [(lead_id, attempt_count) for lead_id, attempt_count in result.all()]
+
+    async def count_index_capped(self, *, max_index_errors: int) -> int:
+        """
+        Count QUALIFIED leads that have reached the indexing error cap.
+        """
+        stmt = (
+            select(func.count())
+            .select_from(Lead)
+            .where(
+                Lead.status == LeadStatus.QUALIFIED,
+                _index_error_count_sql() >= max_index_errors,
+            )
+        )
+        return await self._session.scalar(stmt) or 0

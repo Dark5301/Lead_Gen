@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -7,15 +8,31 @@ import pytest
 import pytest_asyncio
 from alembic import command
 from alembic.config import Config
-from pydantic import SecretStr
+from pydantic import HttpUrl, SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from taskiq import InMemoryBroker
 from testcontainers.community.postgres import PostgresContainer
+from testcontainers.community.redis import RedisContainer
 
-from leadgen.config.settings import PostgresConfig
+from leadgen.config.settings import (
+    EmbeddingConfig,
+    LLMConfig,
+    PostgresConfig,
+    QdrantConfig,
+    RedisConfig,
+    Settings,
+    TavilyConfig,
+)
 from leadgen.db.engine import build_engine, build_session_factory, session_scope
 from leadgen.db.models import Run
 from leadgen.domain.schemas import RUN_CREATE_ADAPTER, SeedRunRequest
+from leadgen.workers.broker import register_tasks
+from leadgen.workers.middleware import (
+    ClassifiedRetryMiddleware,
+    TaskLabelsMiddleware,
+    TraceContextMiddleware,
+)
 
 _ROOT = Path(__file__).resolve().parents[2]
 
@@ -24,6 +41,9 @@ def _upgrade_to_head() -> None:
     cfg = Config(str(_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(_ROOT / "migrations"))
     command.upgrade(cfg, "head")
+    for logger in logging.root.manager.loggerDict.values():
+        if isinstance(logger, logging.Logger):
+            logger.disabled = False
 
 
 @pytest.fixture(scope="session")
@@ -67,3 +87,39 @@ async def run_id(session_factory: async_sessionmaker[AsyncSession]) -> uuid.UUID
         s.add(run)
         await s.flush()
         return run.id
+
+
+@pytest.fixture(scope="session")
+def redis_url() -> Iterator[str]:
+    with RedisContainer("redis:7.4.2-alpine") as redis:
+        host = redis.get_container_host_ip()
+        port = redis.get_exposed_port(6379)
+        yield f"redis://{host}:{port}/0"
+
+
+@pytest.fixture
+def worker_settings(postgres_url: str, redis_url: str) -> Settings:
+    return Settings(
+        _env_file=None,
+        postgres=PostgresConfig(dsn=SecretStr(postgres_url)),
+        redis=RedisConfig(url=SecretStr(redis_url)),
+        tavily=TavilyConfig(api_key=SecretStr("tvly-test")),
+        llm=LLMConfig(api_key=SecretStr("sk-test")),
+        embedding=EmbeddingConfig(api_key=SecretStr("sk-test")),
+        qdrant=QdrantConfig(
+            url=HttpUrl("http://localhost:6333"),
+            api_key=SecretStr("qdrant-test"),
+        ),
+    )
+
+
+@pytest.fixture
+def worker_broker(worker_settings: Settings) -> InMemoryBroker:
+    broker = InMemoryBroker(await_inplace=True, propagate_exceptions=False)
+    broker.with_middlewares(
+        TaskLabelsMiddleware(),
+        TraceContextMiddleware(),
+        ClassifiedRetryMiddleware(worker_settings.worker),
+    )
+    register_tasks(broker, worker_settings)
+    return broker

@@ -1,0 +1,123 @@
+"""
+Taskiq broker wiring and task registration.
+
+Run worker:
+    taskiq worker leadgen.workers.broker:broker --ack-type when_executed --max-async-tasks ${LEADGEN_WORKER__MAX_ASYNC_TASKS} --workers 1
+
+Run scheduler (exactly one instance):
+    taskiq scheduler leadgen.workers.scheduler:scheduler
+"""  # noqa: E501
+
+from typing import TYPE_CHECKING, Any
+
+from taskiq import AsyncBroker
+from taskiq_redis import (
+    ListRedisScheduleSource,
+    RedisAsyncResultBackend,
+    RedisStreamBroker,
+)
+
+from leadgen.config.settings import Settings, get_settings
+from leadgen.workers.lifecycle import register_lifecycle
+from leadgen.workers.middleware import (
+    ClassifiedRetryMiddleware,
+    TaskLabelsMiddleware,
+    TraceContextMiddleware,
+)
+from leadgen.workers.names import (
+    DISCOVER_TIMEOUT_S,
+    INDEX_TIMEOUT_S,
+    QUALIFY_TIMEOUT_S,
+    SWEEP_TIMEOUT_S,
+    TASK_DISCOVER,
+    TASK_INDEX,
+    TASK_QUALIFY,
+    TASK_SWEEP,
+)
+from leadgen.workers.tasks.discovery import discover_run_task
+from leadgen.workers.tasks.indexing import index_lead_task
+from leadgen.workers.tasks.qualification import enrich_and_qualify_task
+from leadgen.workers.tasks.sweeper import sweep_stale
+
+
+def build_broker(settings: Settings) -> AsyncBroker:
+    redis_url = settings.redis.url.get_secret_value()
+    schedule_source = ListRedisScheduleSource(
+        url=redis_url,
+        prefix="leadgen:schedules",
+    )
+
+    new_broker = (
+        RedisStreamBroker(
+            url=redis_url,
+            queue_name=settings.worker.queue_name,
+            consumer_group_name=settings.worker.consumer_group,
+            idle_timeout=settings.worker.stream_idle_timeout_s * 1000,
+        )
+        .with_result_backend(
+            RedisAsyncResultBackend(
+                redis_url=redis_url,
+                result_ex_time=settings.redis.result_ttl_s,
+            )
+        )
+        .with_middlewares(
+            TaskLabelsMiddleware(),
+            TraceContextMiddleware(),
+            ClassifiedRetryMiddleware(
+                settings.worker,
+                schedule_source=schedule_source,
+            ),
+        )
+    )
+    new_broker.state.schedule_source = schedule_source
+    return new_broker
+
+
+def register_tasks(broker: AsyncBroker, settings: Settings | None = None) -> None:
+    cfg = settings if settings is not None else get_settings()
+
+    broker.register_task(
+        discover_run_task,
+        task_name=TASK_DISCOVER,
+        retry_on_error=True,
+        max_retries=cfg.worker.max_retries,
+        timeout=DISCOVER_TIMEOUT_S,
+    )
+    broker.register_task(
+        enrich_and_qualify_task,
+        task_name=TASK_QUALIFY,
+        retry_on_error=True,
+        max_retries=cfg.worker.max_retries,
+        timeout=QUALIFY_TIMEOUT_S,
+    )
+    broker.register_task(
+        index_lead_task,
+        task_name=TASK_INDEX,
+        retry_on_error=True,
+        max_retries=cfg.worker.max_retries,
+        timeout=INDEX_TIMEOUT_S,
+    )
+    broker.register_task(
+        sweep_stale,
+        task_name=TASK_SWEEP,
+        retry_on_error=False,
+        max_retries=cfg.worker.max_retries,
+        timeout=SWEEP_TIMEOUT_S,
+        schedule=[{"cron": f"*/{cfg.sweeper.interval_minutes} * * * *"}],
+    )
+
+    register_lifecycle(broker)
+
+
+if TYPE_CHECKING:
+    broker: AsyncBroker
+
+
+def __getattr__(name: str) -> Any:
+    if name == "broker":
+        settings = get_settings()
+        built = build_broker(settings)
+        register_tasks(built, settings)
+        globals()["broker"] = built
+        return built
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

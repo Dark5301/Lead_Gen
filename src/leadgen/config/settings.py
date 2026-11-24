@@ -1,5 +1,5 @@
 from functools import lru_cache
-from typing import Annotated, Literal, Self
+from typing import Annotated, Final, Literal, Self
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -12,6 +12,8 @@ from pydantic import (
     model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_QUALIFY_TIMEOUT_S: Final[int] = 600
 
 
 class AppConfig(BaseModel):
@@ -124,6 +126,11 @@ class WorkerConfig(BaseModel):
     retry_max_delay_s: Annotated[float, Field(ge=1.0, le=900.0)] = 120.0
     retry_jitter: bool = True
     max_async_tasks: Annotated[int, Field(ge=1, le=200)] = 20
+    queue_name: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{2,62}$")] = "leadgen"
+    consumer_group: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{2,62}$")] = (
+        "leadgen-workers"
+    )
+    stream_idle_timeout_s: Annotated[int, Field(ge=60, le=7200)] = 900
 
     @model_validator(mode="after")
     def check_delay_order(self) -> Self:
@@ -145,6 +152,19 @@ class PipelineConfig(BaseModel):
     discovery_max_queries: Annotated[int, Field(ge=1, le=5)] = 3
     enrichment_queries_per_domain: Annotated[int, Field(ge=1, le=3)] = 2
     enrichment_max_documents: Annotated[int, Field(ge=1, le=15)] = 8
+
+
+class SweeperConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    interval_minutes: Literal[1, 2, 5, 10, 15, 30] = 5
+    batch_size: Annotated[int, Field(ge=1, le=1000)] = 200
+    run_stale_s: Annotated[int, Field(ge=300, le=86400)] = 1800
+    discovered_stale_s: Annotated[int, Field(ge=300, le=86400)] = 1800
+    enriching_stale_s: Annotated[int, Field(ge=600, le=86400)] = 1800
+    qualified_stale_s: Annotated[int, Field(ge=300, le=86400)] = 1800
+    max_enrich_attempts: Annotated[int, Field(ge=1, le=20)] = 5
+    max_index_errors: Annotated[int, Field(ge=1, le=50)] = 5
 
 
 class Settings(BaseSettings):
@@ -171,6 +191,7 @@ class Settings(BaseSettings):
     worker: WorkerConfig = Field(default_factory=WorkerConfig)
     telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
     pipeline: PipelineConfig = Field(default_factory=PipelineConfig)
+    sweeper: SweeperConfig = Field(default_factory=SweeperConfig)
 
     @model_validator(mode="after")
     def check_production_telemetry(self) -> Self:
@@ -189,6 +210,34 @@ class Settings(BaseSettings):
             raise ValueError("postgres.echo must be False in production")
         return self
 
+    @model_validator(mode="after")
+    def check_worker_pool_fit(self) -> Self:
+        if (
+            self.worker.max_async_tasks
+            > self.postgres.pool_size + self.postgres.max_overflow
+        ):
+            raise ValueError(
+                "worker.max_async_tasks must be <= "
+                "postgres.pool_size + postgres.max_overflow"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def check_stream_idle_timeout(self) -> Self:
+        if self.worker.stream_idle_timeout_s <= _QUALIFY_TIMEOUT_S:
+            raise ValueError(
+                f"worker.stream_idle_timeout_s must be > {_QUALIFY_TIMEOUT_S}"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def check_sweeper_lease(self) -> Self:
+        if self.sweeper.enriching_stale_s < 2 * _QUALIFY_TIMEOUT_S:
+            raise ValueError(
+                f"sweeper.enriching_stale_s must be >= {2 * _QUALIFY_TIMEOUT_S}"
+            )
+        return self
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
@@ -205,6 +254,7 @@ __all__ = [
     "QualificationConfig",
     "RedisConfig",
     "Settings",
+    "SweeperConfig",
     "TavilyConfig",
     "TelemetryConfig",
     "WorkerConfig",
