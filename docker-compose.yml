@@ -1,0 +1,86 @@
+x-app: &app
+  build: .
+  image: leadgen-app:local
+  env_file: .env
+
+x-app-depends: &app-depends
+  migrate:
+    condition: service_completed_successfully
+  redis:
+    condition: service_healthy
+  qdrant:
+    condition: service_started
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    # Dev override: uncomment to reach Postgres from your own machine.
+    # ports:
+    #   - "127.0.0.1:5432:5432"
+
+  redis:
+    image: redis:7.4.2-alpine
+    command: redis-server --appendonly yes --maxmemory-policy noeviction
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  qdrant:
+    image: qdrant/qdrant:v1.20.0
+    environment:
+      QDRANT__SERVICE__API_KEY: ${LEADGEN_QDRANT__API_KEY}
+    volumes:
+      - qdrant_data:/qdrant/storage
+
+  migrate:
+    <<: *app
+    command: alembic upgrade head
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    command: uvicorn leadgen.main:create_app --factory --host 0.0.0.0 --port 8000 --proxy-headers --no-server-header
+    ports:
+      - "8000:8000"
+    depends_on: *app-depends
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  worker:
+    <<: *app
+    command: taskiq worker leadgen.workers.broker:broker --ack-type when_executed --max-async-tasks ${LEADGEN_WORKER__MAX_ASYNC_TASKS:-20} --workers 1
+    depends_on: *app-depends
+    stop_grace_period: 60s
+
+  scheduler:
+    <<: *app
+    command: taskiq scheduler leadgen.workers.scheduler:scheduler
+    deploy:
+      replicas: 1
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
+  qdrant_data:

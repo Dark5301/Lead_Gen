@@ -8,7 +8,7 @@ from typing import Any, Protocol
 
 from pydantic_ai import Agent
 from pydantic_ai.models import Model
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from leadgen.agents.deps import DiscoveryDeps, QualificationDeps
 from leadgen.agents.discovery import build_discovery_agent
@@ -85,7 +85,9 @@ class PipelineDeps:
     _closer: AsyncExitStack = field(default_factory=AsyncExitStack, repr=False)
 
 
-async def build_pipeline_deps(settings: Settings) -> PipelineDeps:
+async def build_pipeline_deps(
+    settings: Settings, *, on_engine: Callable[[AsyncEngine], None] | None = None
+) -> PipelineDeps:
     warm_psl()
 
     discovery_prompt = load_prompt("discovery", settings.qualification.prompt_version)
@@ -98,6 +100,10 @@ async def build_pipeline_deps(settings: Settings) -> PipelineDeps:
             settings.postgres, application_name=settings.app.service_name
         )
         stack.push_async_callback(_safe_close, "engine", engine.dispose)
+
+        if on_engine is not None:
+            on_engine(engine)
+
         session_factory = build_session_factory(engine)
 
         search_client = build_tavily_client(settings.tavily)

@@ -207,4 +207,5 @@ class Lead(Base):
             "ai_readiness_score",
             postgresql_where=text("status IN ('QUALIFIED', 'INDEXED')"),
         ),
+        Index("ix_leads_created_at_id", "created_at", "id"),
     )

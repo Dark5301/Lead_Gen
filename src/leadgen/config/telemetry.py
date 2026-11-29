@@ -1,0 +1,58 @@
+from typing import Literal
+
+import logfire
+from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from leadgen.config.settings import Settings
+
+_configured: set[str] = set()
+_instrumented_engines: set[int] = set()
+
+
+def configure_telemetry(
+    settings: Settings,
+    *,
+    process: Literal["api", "worker", "scheduler"],
+) -> None:
+    if process in _configured:
+        return
+
+    if settings.telemetry.logfire_token is None:
+        token = None
+    else:
+        token = settings.telemetry.logfire_token.get_secret_value()
+
+    logfire.configure(
+        token=token,
+        send_to_logfire=settings.telemetry.send_to_logfire,
+        service_name=f"{settings.app.service_name}-{process}",
+        environment=settings.app.environment,
+        console=False,
+    )
+    logfire.instrument_pydantic_ai(
+        include_content=settings.telemetry.capture_llm_content
+    )
+    logfire.instrument_openai()
+    logfire.instrument_httpx()
+    logfire.instrument_redis()
+
+    _configured.add(process)
+
+
+def instrument_engine(engine: AsyncEngine) -> None:
+    key = id(engine)
+
+    if key in _instrumented_engines:
+        return
+
+    logfire.instrument_sqlalchemy(engine=engine.sync_engine)
+
+    _instrumented_engines.add(key)
+
+
+def instrument_app(app: FastAPI) -> None:
+    logfire.instrument_fastapi(
+        app,
+        excluded_urls="/healthz,/readyz",
+    )

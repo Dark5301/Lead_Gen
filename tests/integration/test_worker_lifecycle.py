@@ -1,11 +1,11 @@
 import asyncio
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from unittest.mock import AsyncMock
 
 import pytest
 from pydantic_ai.models.test import TestModel
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from taskiq import InMemoryBroker
 
 from leadgen.agents.discovery import build_discovery_agent
@@ -14,6 +14,7 @@ from leadgen.agents.qualification import build_qualification_agent
 from leadgen.clients.qdrant import LeadHit, LeadPointPayload, lead_point_id
 from leadgen.clients.tavily import SearchResult
 from leadgen.config.settings import Settings
+from leadgen.config.telemetry import instrument_engine
 from leadgen.domain.schemas import DiscoveryQuery, NormalizedDomain
 from leadgen.services.deps import PipelineDeps
 from leadgen.workers import lifecycle
@@ -99,25 +100,31 @@ async def test_worker_lifecycle_startup_and_shutdown(
         llm_semaphore=asyncio.Semaphore(1),
     )
 
-    telemetry_calls: list[Settings] = []
+    telemetry_calls: list[tuple[Settings, str]] = []
+    engine_hooks: list[object] = []
     close_mock = AsyncMock()
 
-    async def _fake_build(settings: Settings) -> PipelineDeps:
+    async def _fake_build(
+        settings: Settings,
+        *,
+        on_engine: Callable[[AsyncEngine], None] | None = None,
+    ) -> PipelineDeps:
+        engine_hooks.append(on_engine)
         return fake_deps
 
+    def _fake_configure(settings: Settings, *, process: str) -> None:
+        telemetry_calls.append((settings, process))
+
     monkeypatch.setattr(lifecycle, "get_settings", lambda: worker_settings)
-    monkeypatch.setattr(
-        lifecycle,
-        "configure_worker_telemetry",
-        lambda s: telemetry_calls.append(s),
-    )
+    monkeypatch.setattr(lifecycle, "configure_telemetry", _fake_configure)
     monkeypatch.setattr(lifecycle, "build_pipeline_deps", _fake_build)
     monkeypatch.setattr(lifecycle, "close_pipeline_deps", close_mock)
 
     lifecycle.register_lifecycle(broker)
 
     await broker.startup()
-    assert telemetry_calls == [worker_settings]
+    assert telemetry_calls == [(worker_settings, "worker")]
+    assert engine_hooks == [instrument_engine]
     assert lifecycle.get_pipeline(broker.state) is fake_deps
 
     await broker.shutdown()

@@ -98,3 +98,12 @@ class VectorStoreSchemaError(DomainError):
     Raised when the Qdrant collection's vector size or
     distance metric does not match the config.
     """
+
+
+class InvalidCursorError(DomainError):
+    """
+    Raised when a pagination cursor cannot be decoded.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("invalid cursor")

@@ -121,7 +121,14 @@ class QualificationConfig(BaseModel):
 class WorkerConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    max_retries: Annotated[int, Field(ge=0, le=10)] = 5
+    max_retries: Annotated[
+        int,
+        Field(
+            ge=0,
+            le=10,
+            description="total attempts including the first (Taskiq semantics)",
+        ),
+    ] = 5
     retry_base_delay_s: Annotated[float, Field(ge=0.5, le=60.0)] = 2.0
     retry_max_delay_s: Annotated[float, Field(ge=1.0, le=900.0)] = 120.0
     retry_jitter: bool = True
@@ -144,6 +151,7 @@ class TelemetryConfig(BaseModel):
 
     logfire_token: SecretStr | None = None
     send_to_logfire: Literal["if-token-present"] | bool = "if-token-present"
+    capture_llm_content: bool = False
 
 
 class PipelineConfig(BaseModel):
@@ -165,6 +173,14 @@ class SweeperConfig(BaseModel):
     qualified_stale_s: Annotated[int, Field(ge=300, le=86400)] = 1800
     max_enrich_attempts: Annotated[int, Field(ge=1, le=20)] = 5
     max_index_errors: Annotated[int, Field(ge=1, le=50)] = 5
+
+
+class ApiConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    api_key: Annotated[SecretStr, Field(min_length=32)] | None = None
+    max_body_bytes: Annotated[int, Field(ge=1024, le=10_485_760)] = 1_048_576
+    ready_timeout_s: Annotated[float, Field(ge=0.5, le=10.0)] = 2.0
 
 
 class Settings(BaseSettings):
@@ -192,6 +208,7 @@ class Settings(BaseSettings):
     telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
     pipeline: PipelineConfig = Field(default_factory=PipelineConfig)
     sweeper: SweeperConfig = Field(default_factory=SweeperConfig)
+    api: ApiConfig = Field(default_factory=ApiConfig)
 
     @model_validator(mode="after")
     def check_production_telemetry(self) -> Self:
@@ -201,6 +218,17 @@ class Settings(BaseSettings):
             if self.telemetry.send_to_logfire is False:
                 raise ValueError(
                     "telemetry.send_to_logfire must not be False in production"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def check_production_api(self) -> Self:
+        if self.app.environment == "production":
+            if self.api.api_key is None:
+                raise ValueError("api.api_key is required in production")
+            if self.telemetry.capture_llm_content:
+                raise ValueError(
+                    "telemetry.capture_llm_content must be False in production"
                 )
         return self
 
@@ -245,6 +273,7 @@ def get_settings() -> Settings:
 
 
 __all__ = [
+    "ApiConfig",
     "AppConfig",
     "EmbeddingConfig",
     "LLMConfig",

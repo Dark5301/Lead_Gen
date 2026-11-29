@@ -1,5 +1,6 @@
 import uuid
 from collections.abc import Collection, Mapping, Sequence
+from datetime import datetime
 from typing import Any, Final
 
 from sqlalchemy import (
@@ -10,6 +11,7 @@ from sqlalchemy import (
     literal_column,
     select,
     text,
+    tuple_,
     update,
 )
 from sqlalchemy.dialects.postgresql import JSONB, insert
@@ -295,6 +297,35 @@ class LeadRepository:
             .where(Lead.run_id == run_id, Lead.status == LeadStatus.DISCOVERED)
             .order_by(Lead.created_at.asc(), Lead.id.asc())
         )
+        return list((await self._session.scalars(stmt)).all())
+
+    async def list_page(
+        self,
+        *,
+        status: LeadStatus | None,
+        min_score: int | None,
+        limit: int,
+        after: tuple[datetime, uuid.UUID] | None,
+    ) -> list[Lead]:
+        """
+        Return leads newest first, up to limit + 1 rows.
+
+        The extra row tells the caller that another page exists.
+        When after is set, only leads strictly older than that
+        (created_at, id) pair are returned.
+        """
+        stmt = (
+            select(Lead)
+            .order_by(Lead.created_at.desc(), Lead.id.desc())
+            .limit(limit + 1)
+        )
+        if status is not None:
+            stmt = stmt.where(Lead.status == status)
+        if min_score is not None:
+            stmt = stmt.where(Lead.ai_readiness_score >= min_score)
+        if after is not None:
+            stmt = stmt.where(tuple_(Lead.created_at, Lead.id) < after)
+
         return list((await self._session.scalars(stmt)).all())
 
     async def claim_stale(
