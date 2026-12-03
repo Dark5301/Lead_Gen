@@ -25,15 +25,18 @@ from leadgen.workers.middleware import (
     TraceContextMiddleware,
 )
 from leadgen.workers.names import (
+    CONTACTS_TIMEOUT_S,
     DISCOVER_TIMEOUT_S,
     INDEX_TIMEOUT_S,
     QUALIFY_TIMEOUT_S,
     SWEEP_TIMEOUT_S,
+    TASK_CONTACTS,
     TASK_DISCOVER,
     TASK_INDEX,
     TASK_QUALIFY,
     TASK_SWEEP,
 )
+from leadgen.workers.tasks.contacts import enrich_contacts_task
 from leadgen.workers.tasks.discovery import discover_run_task
 from leadgen.workers.tasks.indexing import index_lead_task
 from leadgen.workers.tasks.qualification import enrich_and_qualify_task
@@ -96,6 +99,13 @@ def register_tasks(broker: AsyncBroker, settings: Settings | None = None) -> Non
         retry_on_error=True,
         max_retries=cfg.worker.max_retries,
         timeout=INDEX_TIMEOUT_S,
+    )
+    broker.register_task(
+        enrich_contacts_task,
+        task_name=TASK_CONTACTS,
+        retry_on_error=True,
+        max_retries=cfg.worker.max_retries,
+        timeout=CONTACTS_TIMEOUT_S,
     )
     broker.register_task(
         sweep_stale,

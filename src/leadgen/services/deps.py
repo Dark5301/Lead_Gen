@@ -15,6 +15,7 @@ from leadgen.agents.discovery import build_discovery_agent
 from leadgen.agents.models import build_chat_model
 from leadgen.agents.prompts import load_prompt
 from leadgen.agents.qualification import build_qualification_agent
+from leadgen.clients.contacts import build_contact_clients
 from leadgen.clients.embeddings import Embedder, build_embedder
 from leadgen.clients.qdrant import (
     LeadHit,
@@ -24,8 +25,11 @@ from leadgen.clients.qdrant import (
 from leadgen.clients.tavily import SearchResult, build_tavily_client
 from leadgen.config.settings import Settings
 from leadgen.db.engine import build_engine, build_session_factory
+from leadgen.domain.contacts import ContactVerificationStatus
+from leadgen.domain.personas import PersonaSpec
 from leadgen.domain.schemas import (
     CompanyQualification,
+    ContactCandidate,
     DiscoveryPlan,
     DiscoveryQuery,
     NormalizedDomain,
@@ -64,6 +68,23 @@ class VectorStore(Protocol):
     async def aclose(self) -> None: ...
 
 
+class ContactEnricher(Protocol):
+    async def find_candidates(
+        self,
+        domain: NormalizedDomain,
+        *,
+        persona: PersonaSpec,
+    ) -> list[ContactCandidate]: ...
+
+    async def aclose(self) -> None: ...
+
+
+class EmailVerifier(Protocol):
+    async def verify(self, email: str) -> ContactVerificationStatus: ...
+
+    async def aclose(self) -> None: ...
+
+
 async def _safe_close(name: str, fn: Callable[[], Awaitable[Any]]) -> None:
     try:
         await fn()
@@ -82,6 +103,8 @@ class PipelineDeps:
     discovery_agent: Agent[DiscoveryDeps, DiscoveryPlan]
     qualification_agent: Agent[QualificationDeps, CompanyQualification]
     llm_semaphore: asyncio.Semaphore
+    contact_enricher: ContactEnricher | None = None
+    email_verifier: EmailVerifier | None = None
     _closer: AsyncExitStack = field(default_factory=AsyncExitStack, repr=False)
 
 
@@ -113,6 +136,20 @@ async def build_pipeline_deps(
         vector_store = build_vector_store(settings.qdrant, settings.embedding.dimension)
         stack.push_async_callback(_safe_close, "vector_store", vector_store.aclose)
 
+        contact_enricher: ContactEnricher | None = None
+        email_verifier: EmailVerifier | None = None
+        contact_clients = build_contact_clients(settings.contacts)
+        if contact_clients is not None:
+            contact_enricher = contact_clients.enricher
+            stack.push_async_callback(
+                _safe_close, "contact_enricher", contact_enricher.aclose
+            )
+            if contact_clients.verifier is not None:
+                email_verifier = contact_clients.verifier
+                stack.push_async_callback(
+                    _safe_close, "email_verifier", email_verifier.aclose
+                )
+
         await vector_store.ensure_collection()
 
         model = build_chat_model(settings.llm)
@@ -134,6 +171,8 @@ async def build_pipeline_deps(
             discovery_agent=discovery_agent,
             qualification_agent=qualification_agent,
             llm_semaphore=llm_semaphore,
+            contact_enricher=contact_enricher,
+            email_verifier=email_verifier,
             _closer=closer,
         )
 

@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from leadgen.agents.deps import QualificationDeps
 from leadgen.agents.qualification import run_qualification
 from leadgen.db.engine import session_scope
+from leadgen.db.repositories.contacts import ContactRepository
 from leadgen.db.repositories.leads import LeadRepository
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import StaleStateError
@@ -21,6 +22,7 @@ class QualifyOutcome:
     index_required: bool
     skipped: bool
     agent_requests: int
+    contacts_required: bool = False
 
 
 async def enrich_and_qualify(
@@ -108,6 +110,7 @@ async def enrich_and_qualify(
         context_sha256=qdeps.context_sha256,
     )
 
+    contacts_required = False
     async with session_scope(deps.session_factory) as session:
         try:
             await LeadRepository(session).record_qualification(lead_id, result)
@@ -119,6 +122,8 @@ async def enrich_and_qualify(
                 skipped=True,
                 agent_requests=run.requests,
             )
+        if outcome == LeadStatus.QUALIFIED and deps.contact_enricher is not None:
+            contacts_required = await ContactRepository(session).request(lead_id)
 
     return QualifyOutcome(
         lead_id=lead_id,
@@ -126,4 +131,5 @@ async def enrich_and_qualify(
         index_required=(outcome == LeadStatus.QUALIFIED),
         skipped=False,
         agent_requests=run.requests,
+        contacts_required=contacts_required,
     )

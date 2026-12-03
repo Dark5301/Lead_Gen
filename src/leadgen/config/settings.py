@@ -14,6 +14,7 @@ from pydantic import (
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _QUALIFY_TIMEOUT_S: Final[int] = 600
+_CONTACTS_TIMEOUT_S: Final[int] = 180
 
 
 class AppConfig(BaseModel):
@@ -175,6 +176,45 @@ class SweeperConfig(BaseModel):
     max_index_errors: Annotated[int, Field(ge=1, le=50)] = 5
 
 
+class ContactsConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    enabled: bool = False
+    provider: Literal["hunter"] = "hunter"
+    verifier: Literal["hunter", "none"] = "hunter"
+    hunter_api_key: SecretStr | None = None
+    base_url: HttpUrl = HttpUrl("https://api.hunter.io/v2")
+    timeout_s: Annotated[float, Field(ge=1.0, le=60.0)] = 20.0
+    max_concurrency: Annotated[int, Field(ge=1, le=10)] = 2
+    candidate_limit: Annotated[int, Field(ge=1, le=25)] = 10
+    max_contacts_per_lead: Annotated[int, Field(ge=1, le=5)] = 3
+    verify_top_n: Annotated[int, Field(ge=0, le=5)] = 3
+    min_provider_confidence: Annotated[int, Field(ge=0, le=100)] = 70
+    max_attempts: Annotated[int, Field(ge=1, le=10)] = 5
+    pending_stale_s: Annotated[int, Field(ge=300)] = 1800
+    searching_stale_s: Annotated[int, Field(ge=600)] = 1800
+
+    @model_validator(mode="after")
+    def check_key_when_enabled(self) -> Self:
+        if self.enabled and (
+            self.hunter_api_key is None or not self.hunter_api_key.get_secret_value()
+        ):
+            raise ValueError("hunter_api_key is required when enabled is True")
+        return self
+
+    @model_validator(mode="after")
+    def check_verify_top_n(self) -> Self:
+        if self.verify_top_n > self.max_contacts_per_lead:
+            raise ValueError("verify_top_n must be <= max_contacts_per_lead")
+        return self
+
+    @model_validator(mode="after")
+    def check_searching_lease(self) -> Self:
+        if self.searching_stale_s < 2 * _CONTACTS_TIMEOUT_S:
+            raise ValueError(f"searching_stale_s must be >= {2 * _CONTACTS_TIMEOUT_S}")
+        return self
+
+
 class ApiConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
@@ -208,6 +248,7 @@ class Settings(BaseSettings):
     telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
     pipeline: PipelineConfig = Field(default_factory=PipelineConfig)
     sweeper: SweeperConfig = Field(default_factory=SweeperConfig)
+    contacts: ContactsConfig = Field(default_factory=ContactsConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
 
     @model_validator(mode="after")
@@ -275,6 +316,7 @@ def get_settings() -> Settings:
 __all__ = [
     "ApiConfig",
     "AppConfig",
+    "ContactsConfig",
     "EmbeddingConfig",
     "LLMConfig",
     "PipelineConfig",

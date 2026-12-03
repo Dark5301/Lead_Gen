@@ -7,14 +7,16 @@ from taskiq import AsyncBroker, Context, TaskiqDepends
 from taskiq.kicker import AsyncKicker
 
 from leadgen.db.engine import session_scope
+from leadgen.db.repositories.contacts import ContactRepository
 from leadgen.db.repositories.leads import LeadRepository
 from leadgen.db.repositories.runs import RunRepository
+from leadgen.domain.contacts import ContactSearchStatus
 from leadgen.domain.enums import LeadStatus, RunStatus
 from leadgen.domain.schemas import ErrorLogEntry
 from leadgen.services.deps import PipelineDeps
-from leadgen.services.failures import fail_lead
+from leadgen.services.failures import fail_contacts, fail_lead
 from leadgen.workers.lifecycle import get_pipeline
-from leadgen.workers.names import TASK_DISCOVER, TASK_INDEX, TASK_QUALIFY
+from leadgen.workers.names import TASK_CONTACTS, TASK_DISCOVER, TASK_INDEX, TASK_QUALIFY
 
 _logger = logging.getLogger(__name__)
 
@@ -38,6 +40,66 @@ async def _safe_kick(
         )
         return False
     return True
+
+
+async def _sweep_contacts(
+    context: Context,
+    pipeline: PipelineDeps,
+) -> None:
+    sweeper = pipeline.settings.sweeper
+    cfg = pipeline.settings.contacts
+
+    async with session_scope(pipeline.session_factory) as session:
+        repo = ContactRepository(session)
+        stale_pending = await repo.claim_stale(
+            ContactSearchStatus.PENDING,
+            older_than_s=cfg.pending_stale_s,
+            limit=sweeper.batch_size,
+        )
+        stale_searching = await repo.claim_stale(
+            ContactSearchStatus.SEARCHING,
+            older_than_s=cfg.searching_stale_s,
+            limit=sweeper.batch_size,
+        )
+
+    pending_kicked = 0
+    for lead_id, _ in stale_pending:
+        if await _safe_kick(context.broker, TASK_CONTACTS, lead_id):
+            pending_kicked += 1
+
+    searching_kicked = 0
+    searching_failed = 0
+    for lead_id, attempts in stale_searching:
+        if attempts >= cfg.max_attempts:
+            entry = ErrorLogEntry(
+                stage="contacts",
+                error_type="LeaseExhausted",
+                message="max contacts attempts exhausted",
+                retryable=False,
+                attempt=attempts,
+                at=datetime.now(UTC),
+            )
+            try:
+                if await fail_contacts(pipeline, lead_id, entry):
+                    searching_failed += 1
+            except Exception as exc:
+                _logger.warning(
+                    "sweeper failed to mark contacts failed lead_id=%s error_type=%s",
+                    lead_id,
+                    type(exc).__name__,
+                )
+        elif await _safe_kick(context.broker, TASK_CONTACTS, lead_id):
+            searching_kicked += 1
+
+    _logger.info(
+        "sweeper contacts pending_claimed=%d pending_kicked=%d "
+        "searching_claimed=%d searching_kicked=%d searching_failed=%d",
+        len(stale_pending),
+        pending_kicked,
+        len(stale_searching),
+        searching_kicked,
+        searching_failed,
+    )
 
 
 async def sweep_stale(
@@ -134,3 +196,6 @@ async def sweep_stale(
         qualified_kicked,
         exceeded_count,
     )
+
+    if pipeline.contact_enricher is not None:
+        await _sweep_contacts(context, pipeline)

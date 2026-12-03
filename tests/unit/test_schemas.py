@@ -13,6 +13,7 @@ from sqlalchemy import CheckConstraint, String
 
 from leadgen.db.models import Lead, Run
 from leadgen.domain import schemas
+from leadgen.domain.contacts import ContactSearchStatus
 from leadgen.domain.enums import LeadStatus, RunStatus
 from leadgen.domain.schemas import (
     DOMAIN_MAX_CHARS,
@@ -581,6 +582,7 @@ def test_lead_read_and_detail_from_transient_orm_lead() -> None:
         updated_at=now,
         indexed_at=None,
         attempt_count=3,
+        contacts_status=ContactSearchStatus.NOT_REQUESTED,
         error_logs=[
             _error(attempt=i, message=f"e{i}").model_dump(mode="json")
             for i in range(150)
@@ -610,6 +612,7 @@ def test_lead_detail_keeps_only_last_errors() -> None:
             "attempt_count": 0,
             "prompt_version": None,
             "model_name": None,
+            "contacts_status": ContactSearchStatus.NOT_REQUESTED,
             "error_logs": errors,
         }
     )

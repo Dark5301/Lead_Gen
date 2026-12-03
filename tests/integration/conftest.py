@@ -74,7 +74,9 @@ def session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
 async def _truncate(engine: AsyncEngine) -> AsyncIterator[None]:
     yield
     async with engine.begin() as conn:
-        await conn.execute(text("TRUNCATE TABLE leads, runs CASCADE"))
+        await conn.execute(
+            text("TRUNCATE TABLE leads, runs, contact_suppressions CASCADE")
+        )
 
 
 @pytest_asyncio.fixture(loop_scope="session")

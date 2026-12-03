@@ -8,7 +8,7 @@ from taskiq.kicker import AsyncKicker
 from leadgen.services.deps import PipelineDeps
 from leadgen.services.qualification import enrich_and_qualify
 from leadgen.workers.lifecycle import get_pipeline
-from leadgen.workers.names import TASK_INDEX
+from leadgen.workers.names import TASK_CONTACTS, TASK_INDEX
 from leadgen.workers.stage import run_stage
 
 _logger = logging.getLogger(__name__)
@@ -45,6 +45,20 @@ async def enrich_and_qualify_task(
             broker=context.broker,
             labels={},
         ).kiq(str(lead_id))
+
+    if outcome.contacts_required:
+        try:
+            await AsyncKicker[Any, Any](
+                TASK_CONTACTS,
+                broker=context.broker,
+                labels={},
+            ).kiq(str(lead_id))
+        except Exception as exc:
+            _logger.warning(
+                "failed to kick contacts lead_id=%s error_type=%s",
+                lead_id,
+                type(exc).__name__,
+            )
 
     _logger.info(
         "qualification completed lead_id=%s status=%s index_required=%s",

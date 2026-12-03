@@ -16,6 +16,12 @@ from pydantic import (
     model_validator,
 )
 
+from leadgen.domain.contacts import (
+    ContactProvider,
+    ContactSearchStatus,
+    ContactSeniority,
+    ContactVerificationStatus,
+)
 from leadgen.domain.enums import LeadStatus, RunStatus
 
 MAX_DISCOVERY_QUERIES: Final[int] = 5
@@ -63,6 +69,10 @@ PROMPT_VERSION_MAX: Final[int] = 32
 MODEL_NAME_MIN: Final[int] = 3
 MODEL_NAME_MAX: Final[int] = 100
 SHA256_HEX_CHARS: Final[int] = 64
+MAX_CONTACTS_PER_LEAD: Final[int] = 5
+EMAIL_MAX_CHARS: Final[int] = 254
+PERSONA_TIERS: Final[int] = 3
+CONFIDENCE_MAX: Final[int] = 100
 
 DEFAULT_RUN_DOMAINS: Final[int] = 50
 DEFAULT_PAGE_SIZE: Final[int] = 25
@@ -77,6 +87,14 @@ DOMAIN_PATTERN: Final[str] = (
 SHA256_PATTERN: Final[str] = r"^[0-9a-f]{64}$"
 PROMPT_VERSION_PATTERN: Final[str] = r"^v\d+(\.\d+){0,2}$"
 MODEL_NAME_PATTERN: Final[str] = r"^[a-z0-9-]+:[A-Za-z0-9._-]+$"
+EMAIL_PATTERN: Final[str] = (
+    r"^[a-z0-9._%+-]{1,64}@"
+    r"([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$"
+)
+E164_PATTERN: Final[str] = r"^\+[1-9][0-9]{6,14}$"
+LINKEDIN_PATTERN: Final[str] = (
+    r"^https://([a-z]{2,3}\.)?linkedin\.com/in/[A-Za-z0-9_%-]{3,100}/?$"
+)
 
 NormalizedDomain = Annotated[
     str,
@@ -148,6 +166,24 @@ ModelName = Annotated[
         max_length=MODEL_NAME_MAX,
         pattern=MODEL_NAME_PATTERN,
     ),
+]
+
+WorkEmail = Annotated[
+    str,
+    StringConstraints(
+        max_length=EMAIL_MAX_CHARS,
+        pattern=EMAIL_PATTERN,
+    ),
+]
+
+E164Phone = Annotated[
+    str,
+    StringConstraints(pattern=E164_PATTERN),
+]
+
+LinkedInUrl = Annotated[
+    str,
+    StringConstraints(pattern=LINKEDIN_PATTERN),
 ]
 
 
@@ -471,7 +507,7 @@ class ErrorLogEntry(InternalContract):
 
     at: Annotated[AwareDatetime, Field(strict=False)]
 
-    stage: Literal["discovery", "enrichment", "qualification", "indexing"]
+    stage: Literal["discovery", "enrichment", "qualification", "indexing", "contacts"]
 
     error_type: Annotated[
         str,
@@ -506,7 +542,9 @@ class ErrorLogEntry(InternalContract):
     def from_exception(
         cls,
         *,
-        stage: Literal["discovery", "enrichment", "qualification", "indexing"],
+        stage: Literal[
+            "discovery", "enrichment", "qualification", "indexing", "contacts"
+        ],
         exc: BaseException,
         retryable: bool,
         attempt: int,
@@ -529,6 +567,26 @@ class ErrorLogEntry(InternalContract):
             stage=stage,
             error_type=error_type,
             message=message,
+            retryable=retryable,
+            attempt=attempt,
+        )
+
+    @classmethod
+    def redacted(
+        cls,
+        *,
+        stage: Literal[
+            "discovery", "enrichment", "qualification", "indexing", "contacts"
+        ],
+        exc: BaseException,
+        retryable: bool,
+        attempt: int,
+    ) -> Self:
+        return cls(
+            at=datetime.now(UTC),
+            stage=stage,
+            error_type=type(exc).__name__,
+            message="redacted",
             retryable=retryable,
             attempt=attempt,
         )
@@ -787,6 +845,71 @@ class LeadDetail(LeadRead):
         list[ErrorLogEntry],
         BeforeValidator(_keep_last_errors),
     ]
+    contacts_status: ContactSearchStatus
+
+
+class ContactCandidate(InternalContract):
+    """
+    A possible decision-maker returned by the contact provider, before filtering.
+    """
+
+    full_name: Annotated[ShortText, Field(repr=False)]
+    title: Annotated[ShortText, Field(repr=False)]
+    email: Annotated[WorkEmail, Field(repr=False)]
+    phone: Annotated[E164Phone | None, Field(repr=False)] = None
+    linkedin_url: Annotated[LinkedInUrl | None, Field(repr=False)] = None
+    provider_confidence: Annotated[int, Field(ge=0, le=CONFIDENCE_MAX)] | None = None
+
+
+class VerifiedContact(InternalContract):
+    """
+    A chosen decision-maker with persona tier and verification result, ready to save.
+    """
+
+    full_name: Annotated[ShortText, Field(repr=False)]
+    title: Annotated[ShortText, Field(repr=False)]
+    seniority: ContactSeniority
+    persona_tier: Annotated[int, Field(ge=1, le=PERSONA_TIERS)]
+    email: Annotated[WorkEmail, Field(repr=False)]
+    phone: Annotated[E164Phone | None, Field(repr=False)] = None
+    linkedin_url: Annotated[LinkedInUrl | None, Field(repr=False)] = None
+    verification_status: ContactVerificationStatus
+    source_provider: ContactProvider
+    provider_confidence: Annotated[int, Field(ge=0, le=CONFIDENCE_MAX)] | None = None
+    verified_at: AwareDatetime | None = None
+
+
+class ContactRead(ApiResponse):
+    """
+    One saved decision-maker contact for a lead, as returned by the API.
+    """
+
+    id: uuid.UUID
+    full_name: Annotated[ShortText, Field(repr=False)]
+    title: Annotated[ShortText, Field(repr=False)]
+    seniority: ContactSeniority
+    persona_tier: Annotated[int, Field(ge=1, le=PERSONA_TIERS)]
+    email: Annotated[WorkEmail, Field(repr=False)]
+    phone: Annotated[E164Phone | None, Field(repr=False)]
+    linkedin_url: Annotated[LinkedInUrl | None, Field(repr=False)]
+    verification_status: ContactVerificationStatus
+    source_provider: ContactProvider
+    provider_confidence: Annotated[int, Field(ge=0, le=CONFIDENCE_MAX)] | None
+    rank: Annotated[int, Field(ge=1, le=MAX_CONTACTS_PER_LEAD)]
+    verified_at: AwareDatetime | None
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
+
+
+class ContactList(ApiResponse):
+    """
+    The saved contacts of one lead, in rank order.
+    """
+
+    items: Annotated[
+        list[ContactRead],
+        Field(max_length=MAX_CONTACTS_PER_LEAD, repr=False),
+    ]
 
 
 class Page[T](ApiResponse):
@@ -805,16 +928,22 @@ class Page[T](ApiResponse):
 
 
 __all__ = [
+    "CONFIDENCE_MAX",
     "DEFAULT_PAGE_SIZE",
     "DEFAULT_RUN_DOMAINS",
     "DEFAULT_SEARCH_LIMIT",
     "DOMAIN_MAX_CHARS",
     "DOMAIN_MIN_CHARS",
     "DOMAIN_PATTERN",
+    "E164_PATTERN",
+    "EMAIL_MAX_CHARS",
+    "EMAIL_PATTERN",
     "KEYWORD_MAX_CHARS",
     "KEYWORD_MIN_CHARS",
+    "LINKEDIN_PATTERN",
     "LONG_TEXT_MAX",
     "MAX_ATTEMPT",
+    "MAX_CONTACTS_PER_LEAD",
     "MAX_CURSOR_CHARS",
     "MAX_DETAIL_ERRORS",
     "MAX_DISCOVERY_QUERIES",
@@ -841,6 +970,7 @@ __all__ = [
     "MODEL_NAME_PATTERN",
     "PARAM_MAX_CHARS",
     "PARAM_MIN_CHARS",
+    "PERSONA_TIERS",
     "PROMPT_VERSION_MAX",
     "PROMPT_VERSION_MIN",
     "PROMPT_VERSION_PATTERN",
@@ -857,9 +987,13 @@ __all__ = [
     "ApiRequest",
     "ApiResponse",
     "CompanyQualification",
+    "ContactCandidate",
+    "ContactList",
+    "ContactRead",
     "DiscoveryPlan",
     "DiscoveryQuery",
     "DomainCandidate",
+    "E164Phone",
     "ErrorLogEntry",
     "InternalContract",
     "LLMContract",
@@ -868,6 +1002,7 @@ __all__ = [
     "LeadListParams",
     "LeadRead",
     "LeadSearchParams",
+    "LinkedInUrl",
     "LongText",
     "MediumText",
     "ModelName",
@@ -884,4 +1019,6 @@ __all__ = [
     "SeedRunRequest",
     "Sha256Hex",
     "ShortText",
+    "VerifiedContact",
+    "WorkEmail",
 ]

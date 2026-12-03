@@ -20,9 +20,15 @@ from sqlalchemy import Enum as SAEnum
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from leadgen.domain.contacts import (
+    ContactProvider,
+    ContactSearchStatus,
+    ContactSeniority,
+    ContactVerificationStatus,
+)
 from leadgen.domain.enums import LeadStatus, RunStatus
 
-__all__ = ["Base", "Lead", "Run"]
+__all__ = ["Base", "Contact", "ContactSuppression", "Lead", "Run"]
 
 
 def _enum_check(column: str, enum_cls: type[enum.StrEnum]) -> str:
@@ -169,6 +175,29 @@ class Lead(Base):
 
     indexed_at: Mapped[datetime.datetime | None] = mapped_column()
 
+    contacts_status: Mapped[ContactSearchStatus] = mapped_column(
+        SAEnum(
+            ContactSearchStatus,
+            name="contact_search_status",
+            native_enum=False,
+            length=32,
+            create_constraint=False,
+            validate_strings=True,
+            values_callable=lambda e: [m.value for m in e],
+        ),
+        nullable=False,
+        default=ContactSearchStatus.NOT_REQUESTED,
+        server_default="NOT_REQUESTED",
+    )
+
+    contacts_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+
+    contacts_updated_at: Mapped[datetime.datetime] = mapped_column(
+        server_default=func.now(), nullable=False
+    )
+
     run: Mapped[Run | None] = relationship(back_populates="leads", lazy="raise")
 
     __table_args__ = (
@@ -208,4 +237,165 @@ class Lead(Base):
             postgresql_where=text("status IN ('QUALIFIED', 'INDEXED')"),
         ),
         Index("ix_leads_created_at_id", "created_at", "id"),
+        CheckConstraint(
+            _enum_check("contacts_status", ContactSearchStatus),
+            name="contacts_status_valid",
+        ),
+        CheckConstraint("contacts_attempts >= 0", name="contacts_attempts_nonneg"),
+        CheckConstraint(
+            "contacts_status = 'NOT_REQUESTED' OR qualification IS NOT NULL",
+            name="contacts_requires_qualification",
+        ),
+        Index(
+            "ix_leads_contacts_status_contacts_updated_at",
+            "contacts_status",
+            "contacts_updated_at",
+            postgresql_where=text("contacts_status IN ('PENDING','SEARCHING')"),
+        ),
+    )
+
+
+class Contact(Base):
+    __tablename__ = "contacts"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        primary_key=True, server_default=text("gen_random_uuid()")
+    )
+
+    lead_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("leads.id", ondelete="CASCADE"), nullable=False
+    )
+
+    full_name: Mapped[str] = mapped_column(String(200), nullable=False)
+
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+
+    seniority: Mapped[ContactSeniority] = mapped_column(
+        SAEnum(
+            ContactSeniority,
+            name="contact_seniority",
+            native_enum=False,
+            length=32,
+            create_constraint=False,
+            validate_strings=True,
+            values_callable=lambda e: [m.value for m in e],
+        ),
+        nullable=False,
+    )
+
+    persona_tier: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+
+    email: Mapped[str] = mapped_column(String(254), nullable=False)
+
+    phone: Mapped[str | None] = mapped_column(String(16))
+
+    linkedin_url: Mapped[str | None] = mapped_column(String(300))
+
+    verification_status: Mapped[ContactVerificationStatus] = mapped_column(
+        SAEnum(
+            ContactVerificationStatus,
+            name="contact_verification_status",
+            native_enum=False,
+            length=32,
+            create_constraint=False,
+            validate_strings=True,
+            values_callable=lambda e: [m.value for m in e],
+        ),
+        nullable=False,
+    )
+
+    source_provider: Mapped[ContactProvider] = mapped_column(
+        SAEnum(
+            ContactProvider,
+            name="contact_provider",
+            native_enum=False,
+            length=32,
+            create_constraint=False,
+            validate_strings=True,
+            values_callable=lambda e: [m.value for m in e],
+        ),
+        nullable=False,
+    )
+
+    provider_confidence: Mapped[int | None] = mapped_column(SmallInteger)
+
+    rank: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+
+    verified_at: Mapped[datetime.datetime | None] = mapped_column()
+
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        server_default=func.now(), nullable=False
+    )
+
+    # ORM onupdate fires only for ORM-flushed UPDATEs. Core UPDATE statements
+    # issued by repositories MUST set updated_at explicitly.
+    updated_at: Mapped[datetime.datetime] = mapped_column(
+        server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        UniqueConstraint("lead_id", "email"),
+        UniqueConstraint("lead_id", "rank"),
+        CheckConstraint(
+            _enum_check("seniority", ContactSeniority), name="seniority_valid"
+        ),
+        CheckConstraint(
+            _enum_check("verification_status", ContactVerificationStatus),
+            name="verification_status_valid",
+        ),
+        CheckConstraint(
+            _enum_check("source_provider", ContactProvider),
+            name="source_provider_valid",
+        ),
+        CheckConstraint(
+            "verification_status IN ('valid','catch_all','unknown','unverified')",
+            name="persistable_status",
+        ),
+        CheckConstraint(
+            "email = lower(email) AND email ~ "
+            r"'^(?=.{1,254}$)"
+            r"[a-z0-9._%+-]{1,64}@"
+            r"([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+            r"[a-z0-9-]{2,63}$'",
+            name="email_normalized",
+        ),
+        CheckConstraint(
+            r"phone IS NULL OR phone ~ '^\+[1-9][0-9]{6,14}$'",
+            name="phone_e164",
+        ),
+        CheckConstraint(
+            "linkedin_url IS NULL OR linkedin_url ~ "
+            r"'^https://([a-z]{2,3}\.)?linkedin\.com/in/[A-Za-z0-9_%-]{3,100}/?$'",
+            name="linkedin_shape",
+        ),
+        CheckConstraint(
+            "btrim(full_name) <> '' AND btrim(title) <> ''", name="name_nonblank"
+        ),
+        CheckConstraint("persona_tier BETWEEN 1 AND 3", name="tier_range"),
+        CheckConstraint("rank BETWEEN 1 AND 5", name="rank_range"),
+        CheckConstraint(
+            "provider_confidence IS NULL OR provider_confidence BETWEEN 0 AND 100",
+            name="confidence_range",
+        ),
+        CheckConstraint(
+            "(verification_status = 'unverified') = (verified_at IS NULL)",
+            name="verified_consistency",
+        ),
+    )
+
+    def __repr__(self) -> str:
+        return f"Contact(id={self.id!r}, lead_id={self.lead_id!r}, rank={self.rank!r})"
+
+
+class ContactSuppression(Base):
+    __tablename__ = "contact_suppressions"
+
+    email_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint("email_sha256 ~ '^[0-9a-f]{64}$'", name="sha256_hex"),
     )

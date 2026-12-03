@@ -47,6 +47,34 @@ def test_configure_sets_service_name_console_and_no_token(
     assert kwargs["service_name"] == f"{settings.app.service_name}-api"
     assert kwargs["console"] is False
     assert kwargs["token"] is None
+    assert kwargs["send_to_logfire"] == "if-token-present"
+    assert kwargs["environment"] == "local"
+
+
+def test_configure_passes_environment_and_send_flag(fake_logfire: MagicMock) -> None:
+    settings = _settings(
+        app={"environment": "staging"},
+        telemetry={"send_to_logfire": False},
+    )
+
+    telemetry_mod.configure_telemetry(settings, process="api")
+
+    kwargs = fake_logfire.configure.call_args.kwargs
+    assert kwargs["environment"] == "staging"
+    assert kwargs["send_to_logfire"] is False
+
+
+def test_configure_passes_pii_scrubbing_patterns(fake_logfire: MagicMock) -> None:
+    telemetry_mod.configure_telemetry(_settings(), process="api")
+
+    scrubbing = fake_logfire.configure.call_args.kwargs["scrubbing"]
+    assert scrubbing.extra_patterns == telemetry_mod.PII_SCRUB_PATTERNS
+    assert set(telemetry_mod.PII_SCRUB_PATTERNS) == {
+        "email",
+        "full_name",
+        "phone",
+        "linkedin",
+    }
 
 
 def test_configure_passes_the_token_value(fake_logfire: MagicMock) -> None:

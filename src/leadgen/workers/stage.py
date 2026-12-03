@@ -5,9 +5,15 @@ from typing import Literal
 
 from taskiq import TaskiqMessage
 
+from leadgen.domain.errors import UpstreamError
 from leadgen.domain.schemas import ErrorLogEntry
 from leadgen.services.deps import PipelineDeps
-from leadgen.services.failures import fail_lead, fail_run, note_lead_error
+from leadgen.services.failures import (
+    fail_contacts,
+    fail_lead,
+    fail_run,
+    note_lead_error,
+)
 from leadgen.workers.exceptions import TerminalTaskError, is_retryable
 from leadgen.workers.middleware import current_attempt, is_last_attempt
 
@@ -16,7 +22,7 @@ _logger = logging.getLogger(__name__)
 
 async def run_stage[T](
     *,
-    stage: Literal["discovery", "enrichment", "qualification", "indexing"],
+    stage: Literal["discovery", "enrichment", "qualification", "indexing", "contacts"],
     subject: Literal["lead", "run"],
     subject_id: uuid.UUID,
     pipeline: PipelineDeps,
@@ -30,6 +36,10 @@ async def run_stage[T](
     Error log stages: the TASK_QUALIFY worker records errors under
     stage="qualification", while sweeper lease exhaustion records
     stage="enrichment". Both end the lead in FAILED.
+
+    The "contacts" stage never touches the lead's own status: it only moves the
+    lead's contact search to FAILED. Its error text is always redacted, and the
+    exception raised to Taskiq never carries the original message.
     """
     try:
         return await call()
@@ -38,12 +48,20 @@ async def run_stage[T](
         attempt = current_attempt(message)
         last = is_last_attempt(message, max_retries)
         will_retry = retryable and not last
-        entry = ErrorLogEntry.from_exception(
-            stage=stage,
-            exc=exc,
-            retryable=will_retry,
-            attempt=attempt,
-        )
+        if stage == "contacts":
+            entry = ErrorLogEntry.redacted(
+                stage=stage,
+                exc=exc,
+                retryable=will_retry,
+                attempt=attempt,
+            )
+        else:
+            entry = ErrorLogEntry.from_exception(
+                stage=stage,
+                exc=exc,
+                retryable=will_retry,
+                attempt=attempt,
+            )
 
         level = logging.WARNING if will_retry else logging.ERROR
         _logger.log(
@@ -79,6 +97,19 @@ async def run_stage[T](
                     stage,
                     subject_id,
                 )
+        elif subject == "lead" and stage == "contacts":
+            recorded = (
+                await note_lead_error(pipeline, subject_id, entry)
+                if will_retry
+                else await fail_contacts(pipeline, subject_id, entry)
+            )
+            if not recorded:
+                _logger.warning(
+                    "failed to persist lead error task=%s stage=%s subject_id=%s",
+                    message.task_name,
+                    stage,
+                    subject_id,
+                )
         elif subject == "lead" and stage == "indexing":
             recorded = await note_lead_error(pipeline, subject_id, entry)
             if not recorded:
@@ -99,5 +130,14 @@ async def run_stage[T](
                 )
 
         if will_retry:
+            if stage == "contacts":
+                raise UpstreamError(
+                    service="contacts",
+                    retryable=True,
+                    status_code=None,
+                    error_type=entry.error_type,
+                ) from None
             raise
+        if stage == "contacts":
+            raise TerminalTaskError(stage, entry.error_type) from None
         raise TerminalTaskError(stage, entry.error_type) from exc

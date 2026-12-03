@@ -1,12 +1,19 @@
-from typing import Literal
+from typing import Final, Literal
 
 import logfire
 from fastapi import FastAPI
+from logfire import ScrubbingOptions
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from leadgen.config.settings import Settings
 
 _configured: set[str] = set()
+PII_SCRUB_PATTERNS: Final[tuple[str, ...]] = (
+    "email",
+    "full_name",
+    "phone",
+    "linkedin",
+)
 _instrumented_engines: set[int] = set()
 
 
@@ -29,6 +36,7 @@ def configure_telemetry(
         service_name=f"{settings.app.service_name}-{process}",
         environment=settings.app.environment,
         console=False,
+        scrubbing=ScrubbingOptions(extra_patterns=PII_SCRUB_PATTERNS),
     )
     logfire.instrument_pydantic_ai(
         include_content=settings.telemetry.capture_llm_content

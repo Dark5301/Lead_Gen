@@ -1,6 +1,7 @@
 import uuid
 
 from leadgen.db.engine import session_scope
+from leadgen.db.repositories.contacts import ContactRepository
 from leadgen.db.repositories.leads import LeadRepository
 from leadgen.db.repositories.runs import RunRepository
 from leadgen.domain.errors import (
@@ -24,6 +25,20 @@ async def fail_lead(
         except LeadNotFoundError, StaleStateError:
             return False
     return True
+
+
+async def fail_contacts(
+    deps: PipelineDeps,
+    lead_id: uuid.UUID,
+    entry: ErrorLogEntry,
+) -> bool:
+    """
+    Mark a lead's contact search FAILED. The lead's own status is not touched.
+
+    Returns False when the lead is missing or its search is not in flight.
+    """
+    async with session_scope(deps.session_factory) as session:
+        return await ContactRepository(session).fail(lead_id, entry)
 
 
 async def note_lead_error(

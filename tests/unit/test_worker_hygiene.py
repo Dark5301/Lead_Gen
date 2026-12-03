@@ -156,6 +156,7 @@ def test_register_tasks_registers_each_task_once_with_labels(
         names.TASK_DISCOVER: (names.DISCOVER_TIMEOUT_S, True),
         names.TASK_QUALIFY: (names.QUALIFY_TIMEOUT_S, True),
         names.TASK_INDEX: (names.INDEX_TIMEOUT_S, True),
+        names.TASK_CONTACTS: (names.CONTACTS_TIMEOUT_S, True),
         names.TASK_SWEEP: (names.SWEEP_TIMEOUT_S, False),
     }
     assert sorted(t for t in registered if t is not None) == sorted(expected)
