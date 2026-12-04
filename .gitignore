@@ -4,7 +4,8 @@
 # Environment files and secrets
 .env
 .env.*
-!.env.example
+.env.local
+compose.env
 
 # Bytecode and caches
 __pycache__/

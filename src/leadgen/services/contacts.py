@@ -1,14 +1,26 @@
 import asyncio
+import logging
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Final
+from typing import Final, Literal
+
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from leadgen.db.engine import session_scope
-from leadgen.db.repositories.contacts import ContactRepository, sha256_hex
+from leadgen.db.repositories.contacts import (
+    ContactRepository,
+    OperatorRequestResult,
+    sha256_hex,
+)
 from leadgen.db.repositories.leads import LeadRepository
 from leadgen.domain.contacts import (
+    HUNTER_QUOTA_EXHAUSTED,
+    ContactAccessAction,
+    ContactAccessActor,
     ContactProvider,
     ContactSearchStatus,
     ContactSeniority,
@@ -23,7 +35,8 @@ from leadgen.domain.schemas import (
     NormalizedDomain,
     VerifiedContact,
 )
-from leadgen.services.deps import EmailVerifier, PipelineDeps
+from leadgen.services.budget import BudgetGuard, Meter
+from leadgen.services.deps import ContactEnricher, EmailVerifier, PipelineDeps
 from leadgen.utils.domains import normalize_domain
 from leadgen.utils.emails import (
     WEBMAIL_DOMAINS,
@@ -31,6 +44,23 @@ from leadgen.utils.emails import (
     is_role_inbox,
     normalize_email,
 )
+
+# One search per lead at a time. Outlives the task timeout (180 s) by 30 s.
+CONTACTS_LOCK_TTL_S: Final[int] = 210
+PURGE_BATCH_SIZE: Final[int] = 1000
+ACCESS_EVENT_RETENTION_DAYS: Final[int] = 400
+
+# Delete the lock only if it still holds our token.
+_RELEASE_LOCK_LUA: Final[str] = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+"""
+
+type ContactRequestResult = OperatorRequestResult | Literal["disabled"]
+
+_logger = logging.getLogger(__name__)
 
 _STATUS_ORDER: Final[dict[ContactVerificationStatus, int]] = {
     ContactVerificationStatus.VALID: 0,
@@ -46,6 +76,15 @@ class ContactsOutcome:
     status: ContactSearchStatus | None
     skipped: bool
     saved_count: int
+    deferred: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class PurgeOutcome:
+    leads_purged: int
+    contacts_deleted: int
+    leads_reset: int
+    events_deleted: int
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -112,9 +151,19 @@ def select_candidates(
     return sorted(best.values(), key=_base_key)[:limit]
 
 
+async def _halt_quietly(budget: BudgetGuard, meter: Meter) -> None:
+    try:
+        await budget.halt(meter)
+    except RedisError as exc:
+        _logger.warning(
+            "failed to halt budget meter=%s error_type=%s", meter, type(exc).__name__
+        )
+
+
 async def _verify_all(
     verifier: EmailVerifier,
     items: Sequence[RankedCandidate],
+    budget: BudgetGuard | None,
 ) -> list[RankedCandidate]:
     results = await asyncio.gather(
         *(verifier.verify(item.candidate.email) for item in items),
@@ -122,15 +171,38 @@ async def _verify_all(
     )
     now = datetime.now(UTC)
     verified: list[RankedCandidate] = []
+    quota_exhausted = False
+    failure: BaseException | None = None
     for item, result in zip(items, results, strict=True):
         if isinstance(result, ContactVerificationStatus):
-            status = result
+            verified.append(replace(item, status=result, verified_at=now))
+        elif isinstance(result, UpstreamError) and (
+            result.error_type == HUNTER_QUOTA_EXHAUSTED
+        ):
+            quota_exhausted = True
+            verified.append(item)
         elif isinstance(result, UpstreamError) and not result.retryable:
-            status = ContactVerificationStatus.UNKNOWN
-        else:
-            raise result
-        verified.append(replace(item, status=status, verified_at=now))
+            unknown = ContactVerificationStatus.UNKNOWN
+            verified.append(replace(item, status=unknown, verified_at=now))
+        elif failure is None:
+            failure = result
+    if quota_exhausted and budget is not None:
+        await _halt_quietly(budget, "hunter_verify")
+    if failure is not None:
+        raise failure
     return verified
+
+
+async def _affordable(
+    budget: BudgetGuard, items: Sequence[RankedCandidate]
+) -> list[RankedCandidate]:
+    """Reserve one verification per candidate, in rank order, while allowed."""
+    reserved: list[RankedCandidate] = []
+    for item in items:
+        if not await budget.reserve("hunter_verify"):
+            break
+        reserved.append(item)
+    return reserved
 
 
 async def verify_candidates(
@@ -138,18 +210,27 @@ async def verify_candidates(
     ranked: Sequence[RankedCandidate],
     *,
     top_n: int,
+    budget: BudgetGuard | None = None,
 ) -> list[RankedCandidate]:
     """
     Verify the first ``top_n`` candidates at the same time.
 
-    A retryable provider error is re-raised. A terminal error on one
-    candidate gives that candidate UNKNOWN. Candidates that are not verified
-    stay UNVERIFIED with no verified_at. INVALID candidates are dropped and
-    the rest are re-ranked: valid, catch_all, unknown, unverified.
+    With a budget, only candidates that get a reservation are verified. A
+    retryable provider error is re-raised. An exhausted provider quota halts
+    the verify budget and leaves the candidate UNVERIFIED; any other terminal
+    error gives that candidate UNKNOWN. Candidates that are not verified stay
+    UNVERIFIED with no verified_at. INVALID candidates are dropped and the
+    rest are re-ranked: valid, catch_all, unknown, unverified.
     """
     head = list(ranked[:top_n]) if verifier is not None else []
+    if budget is not None and head:
+        head = await _affordable(budget, head)
     tail = list(ranked[len(head) :])
-    checked = await _verify_all(verifier, head) if verifier is not None and head else []
+    checked = (
+        await _verify_all(verifier, head, budget)
+        if verifier is not None and head
+        else []
+    )
     merged = [
         item
         for item in (*checked, *tail)
@@ -175,28 +256,97 @@ def _to_verified(item: RankedCandidate) -> VerifiedContact:
     )
 
 
-def _skipped(lead_id: uuid.UUID) -> ContactsOutcome:
-    return ContactsOutcome(lead_id=lead_id, status=None, skipped=True, saved_count=0)
+def _skipped(lead_id: uuid.UUID, *, deferred: bool = False) -> ContactsOutcome:
+    return ContactsOutcome(
+        lead_id=lead_id, status=None, skipped=True, saved_count=0, deferred=deferred
+    )
+
+
+def _lock_key(lead_id: uuid.UUID) -> str:
+    return f"leadgen:lock:contacts:{lead_id}"
+
+
+async def _release_lock(redis: Redis, key: str, token: str) -> None:
+    try:
+        await redis.eval(_RELEASE_LOCK_LUA, 1, key, token)
+    except RedisError as exc:
+        # The lock expires on its own; the search itself already finished.
+        _logger.warning(
+            "failed to release contacts lock error_type=%s", type(exc).__name__
+        )
 
 
 async def enrich_contacts(deps: PipelineDeps, lead_id: uuid.UUID) -> ContactsOutcome:
     """
     Find, filter, verify and save the decision-makers of one qualified lead.
 
-    The provider is only called outside of any database session.
+    The provider is only called outside of any database session. When the
+    budget or Redis does not allow the search, it is deferred without using an
+    attempt, and the sweeper picks it up later.
     """
     enricher = deps.contact_enricher
     if enricher is None:
         return _skipped(lead_id)
-    cfg = deps.settings.contacts
+    if await deps.budget.is_exhausted("hunter_search"):
+        return _skipped(lead_id, deferred=True)
 
-    async with session_scope(deps.session_factory) as session:
-        claim = await ContactRepository(session).claim(lead_id)
+    key = _lock_key(lead_id)
+    token = str(uuid.uuid4())
+    try:
+        held = await deps.redis.set(key, token, nx=True, ex=CONTACTS_LOCK_TTL_S)
+    except RedisError as exc:
+        _logger.warning(
+            "failed to take contacts lock lead_id=%s error_type=%s",
+            lead_id,
+            type(exc).__name__,
+        )
+        return _skipped(lead_id, deferred=True)
+    if not held:
+        return _skipped(lead_id)
+
+    try:
+        return await _search_contacts(deps, enricher, lead_id)
+    finally:
+        await _release_lock(deps.redis, key, token)
+
+
+async def _search_contacts(
+    deps: PipelineDeps,
+    enricher: ContactEnricher,
+    lead_id: uuid.UUID,
+) -> ContactsOutcome:
+    cfg = deps.settings.contacts
+    if not await deps.budget.reserve("hunter_search"):
+        return _skipped(lead_id, deferred=True)
+
+    try:
+        async with session_scope(deps.session_factory) as session:
+            claim = await ContactRepository(session).claim(lead_id)
+    except BaseException:
+        await deps.budget.release("hunter_search")
+        raise
     if claim is None:
+        await deps.budget.release("hunter_search")
         return _skipped(lead_id)
 
     persona = persona_for(claim.company_size)
-    found = await enricher.find_candidates(claim.domain, persona=persona)
+    try:
+        found = await enricher.find_candidates(claim.domain, persona=persona)
+    except UpstreamError as exc:
+        if exc.error_type != HUNTER_QUOTA_EXHAUSTED:
+            raise
+        await _halt_quietly(deps.budget, "hunter_search")
+        await deps.budget.release("hunter_search")
+        async with session_scope(deps.session_factory) as session:
+            await ContactRepository(session).refund_attempt(lead_id)
+        return ContactsOutcome(
+            lead_id=lead_id,
+            status=ContactSearchStatus.SEARCHING,
+            skipped=False,
+            saved_count=0,
+            deferred=True,
+        )
+
     ranked = select_candidates(
         found,
         domain=claim.domain,
@@ -204,10 +354,14 @@ async def enrich_contacts(deps: PipelineDeps, lead_id: uuid.UUID) -> ContactsOut
         min_confidence=cfg.min_provider_confidence,
         limit=cfg.max_contacts_per_lead,
     )
-    final = await verify_candidates(deps.email_verifier, ranked, top_n=cfg.verify_top_n)
+    final = await verify_candidates(
+        deps.email_verifier, ranked, top_n=cfg.verify_top_n, budget=deps.budget
+    )
 
     async with session_scope(deps.session_factory) as session:
         repo = ContactRepository(session)
+        # Before reading suppressions, so a concurrent delete cannot be undone.
+        await repo.lock_lead(lead_id)
         suppressed = await repo.suppressed_among(
             {sha256_hex(item.candidate.email) for item in final}
         )
@@ -228,17 +382,136 @@ async def enrich_contacts(deps: PipelineDeps, lead_id: uuid.UUID) -> ContactsOut
     )
 
 
+async def request_contacts(
+    deps: PipelineDeps,
+    lead_id: uuid.UUID,
+    *,
+    actor: ContactAccessActor,
+) -> ContactRequestResult:
+    """
+    Ask for a lead's contacts to be searched (again).
+
+    The caller kicks the worker task when the result is "requested" or "reset".
+    """
+    if deps.contact_enricher is None:
+        return "disabled"
+    async with session_scope(deps.session_factory) as session:
+        repo = ContactRepository(session)
+        result = await repo.request_operator(lead_id)
+        if result in ("requested", "reset"):
+            await repo.record_access(
+                lead_id, action=ContactAccessAction.REQUEST, actor=actor
+            )
+    return result
+
+
+async def find_backfill_candidates(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    run_id: uuid.UUID | None,
+    min_score: int | None,
+    limit: int,
+) -> list[uuid.UUID]:
+    async with session_scope(session_factory) as session:
+        return await ContactRepository(session).backfill_candidates(
+            run_id=run_id, min_score=min_score, limit=limit
+        )
+
+
+async def backfill_contacts(
+    session_factory: async_sessionmaker[AsyncSession],
+    lead_ids: Sequence[uuid.UUID],
+) -> list[uuid.UUID]:
+    """Request a search for leads that never had one. Returns the changed ids."""
+    async with session_scope(session_factory) as session:
+        repo = ContactRepository(session)
+        changed = await repo.request_many(lead_ids)
+        for lead_id in changed:
+            await repo.record_access(
+                lead_id,
+                action=ContactAccessAction.BACKFILL,
+                actor=ContactAccessActor.CLI,
+            )
+    return changed
+
+
+async def count_expired_contacts(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    retention_days: int,
+) -> tuple[int, int]:
+    """Return (leads, contacts) that a purge would touch."""
+    async with session_scope(session_factory) as session:
+        return await ContactRepository(session).count_expired(
+            retention_days=retention_days
+        )
+
+
+async def purge_expired(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    retention_days: int | None,
+    actor: ContactAccessActor,
+) -> PurgeOutcome:
+    """
+    Delete contacts older than the retention period, one lead per transaction.
+
+    Also drops audit rows older than 400 days. Suppressions are never purged.
+    Does nothing when ``retention_days`` is None.
+    """
+    if retention_days is None:
+        return PurgeOutcome(0, 0, 0, 0)
+
+    leads_purged = contacts_deleted = leads_reset = 0
+    while True:
+        async with session_scope(session_factory) as session:
+            batch = await ContactRepository(session).expired_lead_ids(
+                retention_days=retention_days, limit=PURGE_BATCH_SIZE
+            )
+        progressed = False
+        for lead_id in batch:
+            async with session_scope(session_factory) as session:
+                repo = ContactRepository(session)
+                await repo.lock_lead(lead_id)
+                deleted = await repo.delete_expired(
+                    lead_id, retention_days=retention_days
+                )
+                if deleted == 0:
+                    continue
+                reset = await repo.reset_if_emptied(lead_id)
+                await repo.record_access(
+                    lead_id, action=ContactAccessAction.PURGE, actor=actor
+                )
+            progressed = True
+            leads_purged += 1
+            contacts_deleted += deleted
+            leads_reset += int(reset)
+        if len(batch) < PURGE_BATCH_SIZE or not progressed:
+            break
+
+    async with session_scope(session_factory) as session:
+        events_deleted = await ContactRepository(
+            session
+        ).delete_access_events_older_than(ACCESS_EVENT_RETENTION_DAYS)
+
+    return PurgeOutcome(leads_purged, contacts_deleted, leads_reset, events_deleted)
+
+
 async def list_contacts(deps: PipelineDeps, lead_id: uuid.UUID) -> ContactList | None:
     """Return a lead's saved contacts in rank order, or None if no such lead."""
     async with session_scope(deps.session_factory) as session:
         leads = await LeadRepository(session).get_many([lead_id])
         if not leads:
             return None
-        rows = await ContactRepository(session).list_for_lead(lead_id)
+        repo = ContactRepository(session)
+        rows = await repo.list_for_lead(lead_id)
+        await repo.record_access(
+            lead_id, action=ContactAccessAction.LIST, actor=ContactAccessActor.API
+        )
         return ContactList(
             lead_id=lead_id,
             contacts_status=leads[0].contacts_status,
-            items=[ContactRead.model_validate(r) for r in rows],
+            items=[ContactRead.model_validate(row) for row in rows],
         )
 
 
@@ -250,19 +523,36 @@ async def delete_contact(
     """Delete one contact and suppress its email. False if it doesn't exist."""
     async with session_scope(deps.session_factory) as session:
         repo = ContactRepository(session)
+        await repo.lock_lead(lead_id)
         digest = await repo.delete_contact(lead_id, contact_id)
         if digest is None:
             return False
         await repo.suppress(digest)
+        await repo.record_access(
+            lead_id,
+            action=ContactAccessAction.DELETE,
+            actor=ContactAccessActor.API,
+            contact_id=contact_id,
+        )
     return True
 
 
 __all__ = [
+    "ACCESS_EVENT_RETENTION_DAYS",
+    "CONTACTS_LOCK_TTL_S",
+    "PURGE_BATCH_SIZE",
+    "ContactRequestResult",
     "ContactsOutcome",
+    "PurgeOutcome",
     "RankedCandidate",
+    "backfill_contacts",
+    "count_expired_contacts",
     "delete_contact",
     "enrich_contacts",
+    "find_backfill_candidates",
     "list_contacts",
+    "purge_expired",
+    "request_contacts",
     "select_candidates",
     "verify_candidates",
 ]

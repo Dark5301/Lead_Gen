@@ -6,7 +6,10 @@ from typing import Final, Literal
 
 from sqlalchemy import (
     ColumnElement,
+    Select,
+    TextClause,
     delete,
+    exists,
     func,
     insert,
     literal,
@@ -18,8 +21,21 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from leadgen.db.models import Contact, ContactSuppression, Lead, Run
-from leadgen.domain.contacts import ContactSearchStatus, can_transition_contact
+from leadgen.db.models import (
+    Contact,
+    ContactAccessEvent,
+    ContactSuppression,
+    Lead,
+    Run,
+)
+from leadgen.domain.contacts import (
+    OPERATOR_RESET_FROM,
+    PURGE_RESET_FROM,
+    ContactAccessAction,
+    ContactAccessActor,
+    ContactSearchStatus,
+    can_transition_contact,
+)
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import InvalidTransitionError
 from leadgen.domain.schemas import ErrorLogEntry, VerifiedContact
@@ -34,6 +50,10 @@ _IN_FLIGHT: Final[tuple[ContactSearchStatus, ...]] = (
 )
 _COMPANY_SIZES: Final[frozenset[str]] = frozenset({"smb", "mid_market", "enterprise"})
 
+type OperatorRequestResult = Literal[
+    "requested", "reset", "in_flight", "not_eligible", "missing"
+]
+
 
 def sha256_hex(value: str) -> str:
     """Return the lowercase SHA-256 hex digest of a string."""
@@ -43,6 +63,12 @@ def sha256_hex(value: str) -> str:
 def _append_error_expr(entry: ErrorLogEntry) -> ColumnElement[object]:
     payload = literal([entry.model_dump(mode="json")], type_=JSONB)
     return Lead.error_logs.op("||")(payload)
+
+
+def _expired_clause(retention_days: int) -> TextClause:
+    return text(
+        "contacts.created_at < now() - make_interval(days => :retention_days)"
+    ).bindparams(retention_days=retention_days)
 
 
 def _require_transition(current: ContactSearchStatus, new: ContactSearchStatus) -> None:
@@ -88,6 +114,7 @@ class ContactRepository:
             )
             .values(
                 contacts_status=ContactSearchStatus.PENDING,
+                contacts_kicks=0,
                 contacts_updated_at=func.now(),
                 updated_at=func.now(),
             )
@@ -95,6 +122,128 @@ class ContactRepository:
             .execution_options(synchronize_session=False)
         )
         return await self._session.scalar(stmt) is not None
+
+    async def lock_lead(self, lead_id: uuid.UUID) -> None:
+        """
+        Serialize contact writes for one lead until the transaction ends.
+
+        Call it before reading anything the following write depends on, so a
+        deletion or purge cannot slip between a read and a write.
+        """
+        await self._session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+            {"k": f"contacts:{lead_id}"},
+        )
+
+    async def request_operator(self, lead_id: uuid.UUID) -> OperatorRequestResult:
+        """
+        Open or reopen a lead's contact search on an operator's behalf.
+
+        NOT_REQUESTED moves to PENDING ("requested"). A finished search is
+        reopened ("reset"): this bypasses the transition graph on purpose, see
+        ``OPERATOR_RESET_FROM``. Both start with fresh attempt and kick counts.
+        """
+        await self.lock_lead(lead_id)
+        previous = (
+            select(Lead.id, Lead.contacts_status.label("previous"))
+            .where(Lead.id == lead_id)
+            .with_for_update()
+            .cte("previous")
+        )
+        stmt = (
+            update(Lead)
+            .where(
+                Lead.id == previous.c.id,
+                Lead.contacts_status.in_(
+                    (ContactSearchStatus.NOT_REQUESTED, *OPERATOR_RESET_FROM)
+                ),
+                Lead.status.in_(_ELIGIBLE_LEAD_STATUSES),
+            )
+            .values(
+                contacts_status=ContactSearchStatus.PENDING,
+                contacts_attempts=0,
+                contacts_kicks=0,
+                contacts_updated_at=func.now(),
+                updated_at=func.now(),
+            )
+            .returning(previous.c.previous)
+            .execution_options(synchronize_session=False)
+        )
+        before = (await self._session.execute(stmt)).scalar_one_or_none()
+        if before is not None:
+            if before == ContactSearchStatus.NOT_REQUESTED:
+                return "requested"
+            return "reset"
+
+        row = (
+            await self._session.execute(
+                select(Lead.status, Lead.contacts_status).where(Lead.id == lead_id)
+            )
+        ).one_or_none()
+        if row is None:
+            return "missing"
+        status, contacts_status = row
+        if status in _ELIGIBLE_LEAD_STATUSES and contacts_status in _IN_FLIGHT:
+            return "in_flight"
+        return "not_eligible"
+
+    async def request_many(self, ids: Sequence[uuid.UUID]) -> list[uuid.UUID]:
+        """
+        Move many NOT_REQUESTED leads to PENDING. Return the ids that changed.
+        """
+        if not ids:
+            return []
+        _require_transition(
+            ContactSearchStatus.NOT_REQUESTED, ContactSearchStatus.PENDING
+        )
+        stmt = (
+            update(Lead)
+            .where(
+                Lead.id.in_(list(ids)),
+                Lead.contacts_status == ContactSearchStatus.NOT_REQUESTED,
+                Lead.status.in_(_ELIGIBLE_LEAD_STATUSES),
+            )
+            .values(
+                contacts_status=ContactSearchStatus.PENDING,
+                contacts_attempts=0,
+                contacts_kicks=0,
+                contacts_updated_at=func.now(),
+                updated_at=func.now(),
+            )
+            .returning(Lead.id)
+            .execution_options(synchronize_session=False)
+        )
+        changed = set((await self._session.scalars(stmt)).all())
+        return [lead_id for lead_id in ids if lead_id in changed]
+
+    async def backfill_candidates(
+        self,
+        *,
+        run_id: uuid.UUID | None,
+        min_score: int | None,
+        limit: int,
+    ) -> list[uuid.UUID]:
+        """
+        Eligible leads that never had a contact search, best score first.
+        """
+        stmt: Select[uuid.UUID] = (
+            select(Lead.id)
+            .where(
+                Lead.contacts_status == ContactSearchStatus.NOT_REQUESTED,
+                Lead.status.in_(_ELIGIBLE_LEAD_STATUSES),
+            )
+            .order_by(
+                Lead.ai_readiness_score.desc(),
+                Lead.created_at.asc(),
+                Lead.id.asc(),
+            )
+            .limit(limit)
+        )
+        if run_id is not None:
+            stmt = stmt.where(Lead.run_id == run_id)
+        if min_score is not None:
+            stmt = stmt.where(Lead.ai_readiness_score >= min_score)
+        return list((await self._session.scalars(stmt)).all())
 
     async def claim(self, lead_id: uuid.UUID) -> ContactClaim | None:
         """
@@ -132,6 +281,28 @@ class ContactRepository:
         raw_size = params.get("company_size") if params is not None else None
         company_size = raw_size if raw_size in _COMPANY_SIZES else None
         return ContactClaim(domain=domain, company_size=company_size, attempt=attempt)
+
+    async def refund_attempt(self, lead_id: uuid.UUID) -> None:
+        """
+        Give back the attempt counted by ``claim``.
+
+        Used when the provider's quota ran out: that must not use up one of the
+        lead's attempts. The search stays SEARCHING for the sweeper.
+        """
+        await self._session.execute(
+            update(Lead)
+            .where(
+                Lead.id == lead_id,
+                Lead.contacts_status == ContactSearchStatus.SEARCHING,
+                Lead.contacts_attempts > 0,
+            )
+            .values(
+                contacts_attempts=Lead.contacts_attempts - 1,
+                contacts_updated_at=func.now(),
+                updated_at=func.now(),
+            )
+            .execution_options(synchronize_session=False)
+        )
 
     async def complete(
         self,
@@ -260,6 +431,133 @@ class ContactRepository:
         result = await self._session.execute(stmt)
         return [(lead_id, attempts) for lead_id, attempts in result.all()]
 
+    async def claim_stale_pending(
+        self,
+        *,
+        older_than_s: int,
+        limit: int,
+    ) -> list[tuple[uuid.UUID, int]]:
+        """
+        Claim stale PENDING leads and count one more kick for each.
+
+        Returns (lead_id, contacts_kicks) pairs, counting this claim.
+        """
+        cte = (
+            select(Lead.id)
+            .where(
+                Lead.contacts_status == ContactSearchStatus.PENDING,
+                Lead.status.in_(_ELIGIBLE_LEAD_STATUSES),
+                text(
+                    "leads.contacts_updated_at < "
+                    "now() - make_interval(secs => :older_than_s)"
+                ).bindparams(older_than_s=older_than_s),
+            )
+            .order_by(Lead.contacts_updated_at.asc(), Lead.id.asc())
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+            .cte("cte")
+        )
+        stmt = (
+            update(Lead)
+            .where(Lead.id.in_(select(cte.c.id)))
+            .values(
+                contacts_kicks=Lead.contacts_kicks + 1,
+                contacts_updated_at=func.now(),
+                updated_at=func.now(),
+            )
+            .returning(Lead.id, Lead.contacts_kicks)
+            .execution_options(synchronize_session=False)
+        )
+        result = await self._session.execute(stmt)
+        return [(lead_id, kicks) for lead_id, kicks in result.all()]
+
+    async def record_access(
+        self,
+        lead_id: uuid.UUID,
+        *,
+        action: ContactAccessAction,
+        actor: ContactAccessActor,
+        contact_id: uuid.UUID | None = None,
+    ) -> None:
+        """Append one audit row. Holds ids only, never contact data."""
+        await self._session.execute(
+            insert(ContactAccessEvent).values(
+                lead_id=lead_id,
+                contact_id=contact_id,
+                action=action,
+                actor=actor,
+            )
+        )
+
+    async def expired_lead_ids(
+        self, *, retention_days: int, limit: int
+    ) -> list[uuid.UUID]:
+        """Leads that hold at least one contact older than the retention."""
+        stmt = (
+            select(Contact.lead_id)
+            .where(_expired_clause(retention_days))
+            .distinct()
+            .order_by(Contact.lead_id)
+            .limit(limit)
+        )
+        return list((await self._session.scalars(stmt)).all())
+
+    async def count_expired(self, *, retention_days: int) -> tuple[int, int]:
+        """Return (leads, contacts) that a purge would touch right now."""
+        stmt = select(
+            func.count(Contact.lead_id.distinct()), func.count(Contact.id)
+        ).where(_expired_clause(retention_days))
+        leads, contacts = (await self._session.execute(stmt)).one()
+        return leads, contacts
+
+    async def delete_expired(self, lead_id: uuid.UUID, *, retention_days: int) -> int:
+        """Delete one lead's expired contacts and return how many went."""
+        stmt = (
+            delete(Contact)
+            .where(Contact.lead_id == lead_id, _expired_clause(retention_days))
+            .returning(Contact.id)
+            .execution_options(synchronize_session=False)
+        )
+        return len((await self._session.scalars(stmt)).all())
+
+    async def reset_if_emptied(self, lead_id: uuid.UUID) -> bool:
+        """
+        Reopen a FOUND lead that no longer holds any contact.
+
+        Bypasses the transition graph on purpose, see ``PURGE_RESET_FROM``.
+        """
+        stmt = (
+            update(Lead)
+            .where(
+                Lead.id == lead_id,
+                Lead.contacts_status.in_(PURGE_RESET_FROM),
+                ~exists().where(Contact.lead_id == lead_id),
+            )
+            .values(
+                contacts_status=ContactSearchStatus.NOT_REQUESTED,
+                contacts_attempts=0,
+                contacts_kicks=0,
+                contacts_updated_at=func.now(),
+                updated_at=func.now(),
+            )
+            .returning(Lead.id)
+            .execution_options(synchronize_session=False)
+        )
+        return await self._session.scalar(stmt) is not None
+
+    async def delete_access_events_older_than(self, days: int) -> int:
+        stmt = (
+            delete(ContactAccessEvent)
+            .where(
+                text(
+                    "contact_access_events.at < now() - make_interval(days => :days)"
+                ).bindparams(days=days)
+            )
+            .returning(ContactAccessEvent.id)
+            .execution_options(synchronize_session=False)
+        )
+        return len((await self._session.scalars(stmt)).all())
+
     async def list_for_lead(self, lead_id: uuid.UUID) -> list[Contact]:
         """Return a lead's contacts in rank order."""
         stmt = (
@@ -308,4 +606,4 @@ class ContactRepository:
         return set((await self._session.scalars(stmt)).all())
 
 
-__all__ = ["ContactClaim", "ContactRepository", "sha256_hex"]
+__all__ = ["ContactClaim", "ContactRepository", "OperatorRequestResult", "sha256_hex"]

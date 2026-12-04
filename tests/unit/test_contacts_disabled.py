@@ -47,12 +47,17 @@ def _settings(contacts: ContactsConfig) -> Settings:
 
 @pytest.fixture
 def fake_everything_else(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _accept_provenance(*_a: Any) -> None:
+        return None
+
     def _engine(*_a: Any, **_k: Any) -> Any:
         return create_async_engine("postgresql+asyncpg://u:p@localhost/db")
 
     monkeypatch.setattr(deps_module, "warm_psl", lambda: None)
     monkeypatch.setattr(deps_module, "load_prompt", lambda *_a, **_k: "prompt")
     monkeypatch.setattr(deps_module, "build_engine", _engine)
+    monkeypatch.setattr(deps_module, "build_redis_client", lambda *_a: _Closable())
+    monkeypatch.setattr(deps_module, "verify_provenance", _accept_provenance)
     monkeypatch.setattr(deps_module, "build_tavily_client", lambda *_a: _Closable())
     monkeypatch.setattr(deps_module, "build_embedder", lambda *_a: _Closable())
     monkeypatch.setattr(deps_module, "build_vector_store", lambda *_a: _Closable())

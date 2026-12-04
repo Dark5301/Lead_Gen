@@ -8,6 +8,7 @@ from typing import Any, Protocol
 
 from pydantic_ai import Agent
 from pydantic_ai.models import Model
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from leadgen.agents.deps import DiscoveryDeps, QualificationDeps
@@ -22,6 +23,7 @@ from leadgen.clients.qdrant import (
     LeadPointPayload,
     build_vector_store,
 )
+from leadgen.clients.redis import build_redis_client
 from leadgen.clients.tavily import SearchResult, build_tavily_client
 from leadgen.config.settings import Settings
 from leadgen.db.engine import build_engine, build_session_factory
@@ -34,6 +36,8 @@ from leadgen.domain.schemas import (
     DiscoveryQuery,
     NormalizedDomain,
 )
+from leadgen.services.budget import BudgetGuard
+from leadgen.services.vector_admin import expected_provenance, verify_provenance
 from leadgen.utils.domains import warm_psl
 
 
@@ -85,6 +89,27 @@ class EmailVerifier(Protocol):
     async def aclose(self) -> None: ...
 
 
+class MeteredSearchClient:
+    """Counts every search against the daily Tavily budget."""
+
+    def __init__(self, inner: SearchClient, budget: BudgetGuard) -> None:
+        self._inner = inner
+        self._budget = budget
+
+    async def search(
+        self,
+        query: DiscoveryQuery | str,
+        *,
+        include_domains: Sequence[NormalizedDomain] = (),
+    ) -> SearchResult:
+        # Counted before the call: a failed search may still be billed.
+        await self._budget.record("tavily", 1)
+        return await self._inner.search(query, include_domains=include_domains)
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
 async def _safe_close(name: str, fn: Callable[[], Awaitable[Any]]) -> None:
     try:
         await fn()
@@ -103,6 +128,8 @@ class PipelineDeps:
     discovery_agent: Agent[DiscoveryDeps, DiscoveryPlan]
     qualification_agent: Agent[QualificationDeps, CompanyQualification]
     llm_semaphore: asyncio.Semaphore
+    redis: Redis
+    budget: BudgetGuard
     contact_enricher: ContactEnricher | None = None
     email_verifier: EmailVerifier | None = None
     _closer: AsyncExitStack = field(default_factory=AsyncExitStack, repr=False)
@@ -129,7 +156,13 @@ async def build_pipeline_deps(
 
         session_factory = build_session_factory(engine)
 
-        search_client = build_tavily_client(settings.tavily)
+        redis = build_redis_client(settings.redis)
+        stack.push_async_callback(_safe_close, "redis", redis.aclose)
+        budget = BudgetGuard(redis, settings.budget)
+
+        search_client = MeteredSearchClient(
+            build_tavily_client(settings.tavily), budget
+        )
         stack.push_async_callback(_safe_close, "search_client", search_client.aclose)
         embedder = build_embedder(settings.embedding)
         stack.push_async_callback(_safe_close, "embedder", embedder.aclose)
@@ -151,6 +184,9 @@ async def build_pipeline_deps(
                 )
 
         await vector_store.ensure_collection()
+        await verify_provenance(
+            session_factory, vector_store, expected_provenance(settings)
+        )
 
         model = build_chat_model(settings.llm)
         discovery_agent = build_discovery_agent(settings.llm, discovery_prompt)
@@ -171,6 +207,8 @@ async def build_pipeline_deps(
             discovery_agent=discovery_agent,
             qualification_agent=qualification_agent,
             llm_semaphore=llm_semaphore,
+            redis=redis,
+            budget=budget,
             contact_enricher=contact_enricher,
             email_verifier=email_verifier,
             _closer=closer,

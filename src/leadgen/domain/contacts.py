@@ -3,6 +3,10 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Final
 
+# UpstreamError.error_type values the contact search reacts to.
+HUNTER_RATE_LIMITED: Final = "RateLimited"
+HUNTER_QUOTA_EXHAUSTED: Final = "QuotaExhausted"
+
 
 class ContactSearchStatus(StrEnum):
     NOT_REQUESTED = "NOT_REQUESTED"
@@ -32,6 +36,20 @@ class ContactVerificationStatus(StrEnum):
 
 class ContactProvider(StrEnum):
     HUNTER = "hunter"
+
+
+class ContactAccessAction(StrEnum):
+    LIST = "LIST"
+    DELETE = "DELETE"
+    REQUEST = "REQUEST"
+    PURGE = "PURGE"
+    BACKFILL = "BACKFILL"
+
+
+class ContactAccessActor(StrEnum):
+    API = "api"
+    CLI = "cli"
+    WORKER = "worker"
 
 
 CONTACT_TRANSITIONS: Final[
@@ -65,6 +83,21 @@ TERMINAL_CONTACT_STATES: Final[frozenset[ContactSearchStatus]] = frozenset(
 )
 
 
+# Resets that bypass CONTACT_TRANSITIONS, like the re-entrant SEARCHING claim.
+# An operator request may reopen a finished search (to PENDING).
+OPERATOR_RESET_FROM: Final[frozenset[ContactSearchStatus]] = frozenset(
+    {
+        ContactSearchStatus.FOUND,
+        ContactSearchStatus.NONE_FOUND,
+        ContactSearchStatus.FAILED,
+    }
+)
+# A retention purge that removes every contact reopens a lead (to NOT_REQUESTED).
+PURGE_RESET_FROM: Final[frozenset[ContactSearchStatus]] = frozenset(
+    {ContactSearchStatus.FOUND}
+)
+
+
 def can_transition_contact(
     current: ContactSearchStatus,
     new: ContactSearchStatus,
@@ -77,7 +110,13 @@ def can_transition_contact(
 
 __all__ = [
     "CONTACT_TRANSITIONS",
+    "HUNTER_QUOTA_EXHAUSTED",
+    "HUNTER_RATE_LIMITED",
+    "OPERATOR_RESET_FROM",
+    "PURGE_RESET_FROM",
     "TERMINAL_CONTACT_STATES",
+    "ContactAccessAction",
+    "ContactAccessActor",
     "ContactProvider",
     "ContactSearchStatus",
     "ContactSeniority",

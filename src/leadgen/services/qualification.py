@@ -11,6 +11,7 @@ from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import StaleStateError
 from leadgen.domain.policies import decide_outcome
 from leadgen.domain.schemas import ErrorLogEntry, QualificationResult
+from leadgen.services.compliance import match_disqualifiers
 from leadgen.services.deps import PipelineDeps
 from leadgen.services.enrichment import gather_documents, select_documents
 
@@ -23,23 +24,68 @@ class QualifyOutcome:
     skipped: bool
     agent_requests: int
     contacts_required: bool = False
+    deferred: bool = False
+
+
+def _skipped(
+    lead_id: uuid.UUID, *, agent_requests: int = 0, deferred: bool = False
+) -> QualifyOutcome:
+    return QualifyOutcome(
+        lead_id=lead_id,
+        status=None,
+        index_required=False,
+        skipped=True,
+        agent_requests=agent_requests,
+        deferred=deferred,
+    )
+
+
+async def _fail_before_agent(
+    deps: PipelineDeps,
+    lead_id: uuid.UUID,
+    *,
+    error_type: str,
+    message: str,
+    attempt: int,
+) -> QualifyOutcome:
+    """End a claimed lead as FAILED without ever calling the model."""
+    entry = ErrorLogEntry(
+        stage="enrichment",
+        error_type=error_type,
+        message=message,
+        retryable=False,
+        attempt=attempt,
+        at=datetime.now(UTC),
+    )
+    async with session_scope(deps.session_factory) as session:
+        try:
+            await LeadRepository(session).mark_failed(lead_id, entry)
+        except StaleStateError:
+            return _skipped(lead_id)
+    return QualifyOutcome(
+        lead_id=lead_id,
+        status=LeadStatus.FAILED,
+        index_required=False,
+        skipped=False,
+        agent_requests=0,
+    )
 
 
 async def enrich_and_qualify(
     deps: PipelineDeps,
     lead_id: uuid.UUID,
 ) -> QualifyOutcome:
+    # Checked before the claim, so a deferred lead does not use up an attempt.
+    if await deps.budget.is_exhausted("tavily") or await deps.budget.is_exhausted(
+        "llm"
+    ):
+        return _skipped(lead_id, deferred=True)
+
     async with session_scope(deps.session_factory) as session:
         try:
             lead = await LeadRepository(session).claim_for_enrichment(lead_id)
         except StaleStateError:
-            return QualifyOutcome(
-                lead_id=lead_id,
-                status=None,
-                index_required=False,
-                skipped=True,
-                agent_requests=0,
-            )
+            return _skipped(lead_id)
 
     documents, _ = await gather_documents(
         deps.search_client,
@@ -47,39 +93,33 @@ async def enrich_and_qualify(
         queries=deps.settings.pipeline.enrichment_queries_per_domain,
     )
 
+    pipeline_cfg = deps.settings.pipeline
+    if match_disqualifiers(
+        documents,
+        lead_domain=lead.domain,
+        tokens=pipeline_cfg.disqualifier_tokens,
+        min_matches=pipeline_cfg.disqualifier_min_matches,
+    ):
+        return await _fail_before_agent(
+            deps,
+            lead_id,
+            error_type="ComplianceExcluded",
+            message="lead matched a disqualifier",
+            attempt=lead.attempt_count,
+        )
+
     selected = select_documents(
         documents,
-        max_documents=deps.settings.pipeline.enrichment_max_documents,
+        max_documents=pipeline_cfg.enrichment_max_documents,
     )
 
     if not selected:
-        entry = ErrorLogEntry(
-            stage="enrichment",
+        return await _fail_before_agent(
+            deps,
+            lead_id,
             error_type="NoEvidence",
             message="no usable documents",
-            retryable=False,
             attempt=lead.attempt_count,
-            at=datetime.now(UTC),
-        )
-
-        async with session_scope(deps.session_factory) as session:
-            try:
-                await LeadRepository(session).mark_failed(lead_id, entry)
-            except StaleStateError:
-                return QualifyOutcome(
-                    lead_id=lead_id,
-                    status=None,
-                    index_required=False,
-                    skipped=True,
-                    agent_requests=0,
-                )
-
-        return QualifyOutcome(
-            lead_id=lead_id,
-            status=LeadStatus.FAILED,
-            index_required=False,
-            skipped=False,
-            agent_requests=0,
         )
 
     qdeps = QualificationDeps.from_documents(
@@ -95,6 +135,8 @@ async def enrich_and_qualify(
             cfg=deps.settings.llm,
             deps=qdeps,
         )
+
+    await deps.budget.record("llm", run.requests)
 
     outcome = decide_outcome(
         run.output,
@@ -115,13 +157,7 @@ async def enrich_and_qualify(
         try:
             await LeadRepository(session).record_qualification(lead_id, result)
         except StaleStateError:
-            return QualifyOutcome(
-                lead_id=lead_id,
-                status=None,
-                index_required=False,
-                skipped=True,
-                agent_requests=run.requests,
-            )
+            return _skipped(lead_id, agent_requests=run.requests)
         if outcome == LeadStatus.QUALIFIED and deps.contact_enricher is not None:
             contacts_required = await ContactRepository(session).request(lead_id)
 

@@ -9,12 +9,14 @@ import pytest_asyncio
 from alembic import command
 from alembic.config import Config
 from pydantic import HttpUrl, SecretStr
+from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from taskiq import InMemoryBroker
 from testcontainers.community.postgres import PostgresContainer
 from testcontainers.community.redis import RedisContainer
 
+from leadgen.clients.redis import build_redis_client
 from leadgen.config.settings import (
     EmbeddingConfig,
     LLMConfig,
@@ -75,7 +77,10 @@ async def _truncate(engine: AsyncEngine) -> AsyncIterator[None]:
     yield
     async with engine.begin() as conn:
         await conn.execute(
-            text("TRUNCATE TABLE leads, runs, contact_suppressions CASCADE")
+            text(
+                "TRUNCATE TABLE leads, runs, contact_suppressions, "
+                "contact_access_events, vector_collections CASCADE"
+            )
         )
 
 
@@ -97,6 +102,16 @@ def redis_url() -> Iterator[str]:
         host = redis.get_container_host_ip()
         port = redis.get_exposed_port(6379)
         yield f"redis://{host}:{port}/0"
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def redis_client(redis_url: str) -> AsyncIterator[Redis]:
+    """A real client on an emptied database."""
+    client = build_redis_client(RedisConfig(url=SecretStr(redis_url)))
+    await client.flushdb()
+    yield client
+    await client.flushdb()
+    await client.aclose()
 
 
 @pytest.fixture

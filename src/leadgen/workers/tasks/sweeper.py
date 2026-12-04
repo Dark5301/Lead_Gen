@@ -1,7 +1,7 @@
 import logging
 import uuid
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from taskiq import AsyncBroker, Context, TaskiqDepends
 from taskiq.kicker import AsyncKicker
@@ -12,7 +12,7 @@ from leadgen.db.repositories.leads import LeadRepository
 from leadgen.db.repositories.runs import RunRepository
 from leadgen.domain.contacts import ContactSearchStatus
 from leadgen.domain.enums import LeadStatus, RunStatus
-from leadgen.domain.schemas import ErrorLogEntry
+from leadgen.domain.schemas import MAX_ATTEMPT, ErrorLogEntry
 from leadgen.services.deps import PipelineDeps
 from leadgen.services.failures import fail_contacts, fail_lead
 from leadgen.workers.lifecycle import get_pipeline
@@ -42,6 +42,39 @@ async def _safe_kick(
     return True
 
 
+def _exhausted_entry(
+    *,
+    stage: Literal["enrichment", "contacts"],
+    error_type: str,
+    message: str,
+    attempt: int,
+) -> ErrorLogEntry:
+    return ErrorLogEntry(
+        stage=stage,
+        error_type=error_type,
+        message=message,
+        retryable=False,
+        attempt=min(attempt, MAX_ATTEMPT),
+        at=datetime.now(UTC),
+    )
+
+
+async def _fail_contacts_quietly(
+    pipeline: PipelineDeps,
+    lead_id: uuid.UUID,
+    entry: ErrorLogEntry,
+) -> bool:
+    try:
+        return await fail_contacts(pipeline, lead_id, entry)
+    except Exception as exc:
+        _logger.warning(
+            "sweeper failed to mark contacts failed lead_id=%s error_type=%s",
+            lead_id,
+            type(exc).__name__,
+        )
+        return False
+
+
 async def _sweep_contacts(
     context: Context,
     pipeline: PipelineDeps,
@@ -51,8 +84,7 @@ async def _sweep_contacts(
 
     async with session_scope(pipeline.session_factory) as session:
         repo = ContactRepository(session)
-        stale_pending = await repo.claim_stale(
-            ContactSearchStatus.PENDING,
+        stale_pending = await repo.claim_stale_pending(
             older_than_s=cfg.pending_stale_s,
             limit=sweeper.batch_size,
         )
@@ -63,39 +95,41 @@ async def _sweep_contacts(
         )
 
     pending_kicked = 0
-    for lead_id, _ in stale_pending:
-        if await _safe_kick(context.broker, TASK_CONTACTS, lead_id):
+    pending_failed = 0
+    for lead_id, kicks in stale_pending:
+        if kicks > cfg.max_pending_kicks:
+            entry = _exhausted_entry(
+                stage="contacts",
+                error_type="PendingExhausted",
+                message="max pending contact kicks exhausted",
+                attempt=kicks,
+            )
+            if await _fail_contacts_quietly(pipeline, lead_id, entry):
+                pending_failed += 1
+        elif await _safe_kick(context.broker, TASK_CONTACTS, lead_id):
             pending_kicked += 1
 
     searching_kicked = 0
     searching_failed = 0
     for lead_id, attempts in stale_searching:
         if attempts >= cfg.max_attempts:
-            entry = ErrorLogEntry(
+            entry = _exhausted_entry(
                 stage="contacts",
                 error_type="LeaseExhausted",
                 message="max contacts attempts exhausted",
-                retryable=False,
                 attempt=attempts,
-                at=datetime.now(UTC),
             )
-            try:
-                if await fail_contacts(pipeline, lead_id, entry):
-                    searching_failed += 1
-            except Exception as exc:
-                _logger.warning(
-                    "sweeper failed to mark contacts failed lead_id=%s error_type=%s",
-                    lead_id,
-                    type(exc).__name__,
-                )
+            if await _fail_contacts_quietly(pipeline, lead_id, entry):
+                searching_failed += 1
         elif await _safe_kick(context.broker, TASK_CONTACTS, lead_id):
             searching_kicked += 1
 
     _logger.info(
-        "sweeper contacts pending_claimed=%d pending_kicked=%d "
+        "sweeper contacts pending_claimed=%d pending_kicked=%d pending_failed=%d "
         "searching_claimed=%d searching_kicked=%d searching_failed=%d",
         len(stale_pending),
         pending_kicked,
+        pending_failed,
         len(stale_searching),
         searching_kicked,
         searching_failed,
@@ -107,6 +141,11 @@ async def sweep_stale(
     pipeline: Annotated[PipelineDeps, TaskiqDepends(get_pipeline)],
 ) -> None:
     sweeper = pipeline.settings.sweeper
+    deferred_phases: list[str] = []
+    # While the research budget is spent, re-kicking would only defer again.
+    research_blocked = await pipeline.budget.is_exhausted(
+        "tavily"
+    ) or await pipeline.budget.is_exhausted("llm")
 
     async with session_scope(pipeline.session_factory) as session:
         stale_runs = await RunRepository(session).claim_stale(
@@ -119,34 +158,41 @@ async def sweep_stale(
         if await _safe_kick(context.broker, TASK_DISCOVER, run_id):
             runs_kicked += 1
 
-    async with session_scope(pipeline.session_factory) as session:
-        stale_discovered = await LeadRepository(session).claim_stale(
-            LeadStatus.DISCOVERED,
-            older_than_s=sweeper.discovered_stale_s,
-            limit=sweeper.batch_size,
-        )
+    stale_discovered: list[tuple[uuid.UUID, int]] = []
+    if research_blocked:
+        # Not claimed at all, so they are picked up right after the reset.
+        deferred_phases.append("discovered")
+    else:
+        async with session_scope(pipeline.session_factory) as session:
+            stale_discovered = await LeadRepository(session).claim_stale(
+                LeadStatus.DISCOVERED,
+                older_than_s=sweeper.discovered_stale_s,
+                limit=sweeper.batch_size,
+            )
     discovered_kicked = 0
     for lead_id, _ in stale_discovered:
         if await _safe_kick(context.broker, TASK_QUALIFY, lead_id):
             discovered_kicked += 1
 
+    if research_blocked:
+        deferred_phases.append("enriching")
     async with session_scope(pipeline.session_factory) as session:
         stale_enriching = await LeadRepository(session).claim_stale(
             LeadStatus.ENRICHING,
             older_than_s=sweeper.enriching_stale_s,
             limit=sweeper.batch_size,
+            # Blocked: only claim the leases that are to be failed.
+            min_attempts=sweeper.max_enrich_attempts if research_blocked else None,
         )
     enriching_failed = 0
     enriching_retried = 0
     for lead_id, attempt_count in stale_enriching:
         if attempt_count >= sweeper.max_enrich_attempts:
-            entry = ErrorLogEntry(
+            entry = _exhausted_entry(
                 stage="enrichment",
                 error_type="LeaseExhausted",
                 message="max enrichment attempts exhausted",
-                retryable=False,
                 attempt=attempt_count,
-                at=datetime.now(UTC),
             )
             try:
                 if await fail_lead(pipeline, lead_id, entry):
@@ -180,12 +226,19 @@ async def sweep_stale(
         if await _safe_kick(context.broker, TASK_INDEX, lead_id):
             qualified_kicked += 1
 
+    contacts_enabled = pipeline.contact_enricher is not None
+    contacts_blocked = contacts_enabled and await pipeline.budget.is_exhausted(
+        "hunter_search"
+    )
+    if contacts_blocked:
+        deferred_phases.append("contacts")
+
     _logger.info(
         "sweeper completed runs_claimed=%d runs_kicked=%d "
         "discovered_claimed=%d discovered_kicked=%d "
         "enriching_retried=%d enriching_failed=%d "
         "qualified_claimed=%d qualified_kicked=%d "
-        "index_exceeded=%d",
+        "index_exceeded=%d budget_deferred_phases=%s",
         len(stale_runs),
         runs_kicked,
         len(stale_discovered),
@@ -195,7 +248,8 @@ async def sweep_stale(
         len(stale_qualified),
         qualified_kicked,
         exceeded_count,
+        ",".join(deferred_phases) or "none",
     )
 
-    if pipeline.contact_enricher is not None:
+    if contacts_enabled and not contacts_blocked:
         await _sweep_contacts(context, pipeline)

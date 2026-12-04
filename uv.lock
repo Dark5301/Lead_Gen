@@ -878,6 +878,7 @@ dependencies = [
     { name = "logfire", extra = ["fastapi", "httpx", "redis", "sqlalchemy"] },
     { name = "openai" },
     { name = "opentelemetry-api" },
+    { name = "opentelemetry-instrumentation" },
     { name = "publicsuffixlist" },
     { name = "pydantic" },
     { name = "pydantic-ai-slim", extra = ["openai"] },
@@ -894,6 +895,7 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "mypy" },
+    { name = "opentelemetry-instrumentation-httpx" },
     { name = "opentelemetry-sdk" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -911,6 +913,7 @@ requires-dist = [
     { name = "logfire", extras = ["fastapi", "httpx", "sqlalchemy", "redis"], specifier = ">=6.0.1" },
     { name = "openai", specifier = ">=3.41.0" },
     { name = "opentelemetry-api", specifier = ">=1.45.2" },
+    { name = "opentelemetry-instrumentation", specifier = ">=0.66b2" },
     { name = "publicsuffixlist", specifier = ">=1.1.2.20261106" },
     { name = "pydantic", specifier = ">=2.13.5" },
     { name = "pydantic-ai-slim", extras = ["openai"], specifier = ">=2.66.0" },
@@ -927,6 +930,7 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "mypy", specifier = ">=2.4.0" },
+    { name = "opentelemetry-instrumentation-httpx", specifier = ">=0.66b2" },
     { name = "opentelemetry-sdk", specifier = ">=1.45.2" },
     { name = "pytest", specifier = ">=9.1.1" },
     { name = "pytest-asyncio", specifier = ">=1.4.0" },

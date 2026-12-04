@@ -46,6 +46,8 @@ async def list_leads(deps: PipelineDeps, params: LeadListParams) -> Page[LeadRea
             min_score=params.min_score,
             limit=params.limit,
             after=after,
+            run_id=params.run_id,
+            contacts_status=params.contacts_status,
         )
 
     page = rows[: params.limit]

@@ -33,6 +33,10 @@ async def enrich_contacts_task(
         call=lambda: enrich_contacts(pipeline, lead_id),
     )
 
+    if outcome.deferred:
+        _logger.info("contacts deferred lead_id=%s reason=budget", lead_id)
+        return
+
     if outcome.skipped:
         _logger.debug("contacts skipped lead_id=%s", lead_id)
         return

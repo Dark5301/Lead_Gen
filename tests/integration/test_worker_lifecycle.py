@@ -18,6 +18,7 @@ from leadgen.config.telemetry import instrument_engine
 from leadgen.domain.schemas import DiscoveryQuery, NormalizedDomain
 from leadgen.services.deps import PipelineDeps
 from leadgen.workers import lifecycle
+from tests.support.infra import UnlimitedBudget, memory_redis
 
 
 class _NoopSearch:
@@ -83,6 +84,8 @@ async def test_worker_lifecycle_startup_and_shutdown(
         lifecycle.get_pipeline(broker.state)
 
     fake_deps = PipelineDeps(
+        redis=memory_redis(),
+        budget=UnlimitedBudget(),
         settings=worker_settings,
         session_factory=session_factory,
         search_client=_NoopSearch(),

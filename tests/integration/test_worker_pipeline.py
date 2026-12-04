@@ -28,6 +28,7 @@ from leadgen.domain.schemas import DiscoveryQuery, NormalizedDomain, SeedRunRequ
 from leadgen.services.deps import PipelineDeps, SearchClient, VectorStore
 from leadgen.workers.kick import kick_discovery
 from leadgen.workers.names import TASK_INDEX, TASK_QUALIFY
+from tests.support.infra import UnlimitedBudget, memory_redis
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -134,6 +135,8 @@ def _deps(
     vector_store: VectorStore | None = None,
 ) -> PipelineDeps:
     return PipelineDeps(
+        redis=memory_redis(),
+        budget=UnlimitedBudget(),
         settings=settings,
         session_factory=session_factory,
         search_client=search_client or _FlakySearch(),

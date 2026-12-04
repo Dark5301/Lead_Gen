@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 from pydantic import SecretStr
+from redis.asyncio import Redis
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from taskiq import Context, TaskiqMessage
@@ -22,7 +23,9 @@ from leadgen.domain.contacts import (
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.personas import PersonaSpec
 from leadgen.domain.schemas import ContactCandidate, NormalizedDomain
+from leadgen.services.budget import BudgetGuard
 from leadgen.services.deps import PipelineDeps
+from tests.support.infra import UnlimitedBudget, memory_redis
 
 SessionFactory = async_sessionmaker[AsyncSession]
 
@@ -148,6 +151,8 @@ def build_deps(
     verifier: Any | None = None,
     embedder: Any | None = None,
     vector_store: Any | None = None,
+    redis: Redis | None = None,
+    budget: BudgetGuard | None = None,
 ) -> PipelineDeps:
     unused: Any = object()
     return PipelineDeps(
@@ -160,6 +165,8 @@ def build_deps(
         discovery_agent=unused,
         qualification_agent=unused,
         llm_semaphore=asyncio.Semaphore(1),
+        redis=redis or memory_redis(),
+        budget=budget or UnlimitedBudget(),
         contact_enricher=enricher,
         email_verifier=verifier,
         _closer=AsyncExitStack(),

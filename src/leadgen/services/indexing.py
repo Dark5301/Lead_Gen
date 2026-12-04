@@ -1,13 +1,19 @@
 import uuid
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from leadgen.clients.qdrant import LeadPointPayload
 from leadgen.db.engine import session_scope
+from leadgen.db.models import Lead
 from leadgen.db.repositories.leads import LeadRepository
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import LeadNotFoundError, StaleStateError
 from leadgen.domain.schemas import CompanyQualification, NormalizedDomain
-from leadgen.services.deps import PipelineDeps
+
+if TYPE_CHECKING:
+    # Only for annotations: importing it at run time would close the cycle
+    # deps -> vector_admin -> indexing -> deps.
+    from leadgen.services.deps import PipelineDeps
 
 
 def build_index_text(domain: NormalizedDomain, q: CompanyQualification) -> str:
@@ -24,6 +30,34 @@ def build_index_text(domain: NormalizedDomain, q: CompanyQualification) -> str:
             f"Pain points: {pain_points}",
             f"Pitch: {q.personalized_pitch_angle}",
         ]
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class LeadPoint:
+    """Everything needed to embed and store one lead in the vector store."""
+
+    domain: NormalizedDomain
+    text: str
+    payload: LeadPointPayload
+
+
+def build_point(lead: Lead) -> LeadPoint:
+    if lead.prompt_version is None:
+        raise RuntimeError("invariant violated: qualified lead without prompt_version")
+    q = CompanyQualification.model_validate(lead.qualification)
+    return LeadPoint(
+        domain=lead.domain,
+        text=build_index_text(lead.domain, q),
+        payload=LeadPointPayload(
+            lead_id=str(lead.id),
+            domain=lead.domain,
+            company_name=q.company_name,
+            ai_readiness_score=q.ai_readiness_score,
+            estimated_tech_maturity=q.estimated_tech_maturity,
+            needs_automation=q.needs_automation,
+            prompt_version=lead.prompt_version,
+        ),
     )
 
 
@@ -50,29 +84,12 @@ async def index_lead(deps: PipelineDeps, lead_id: uuid.UUID) -> IndexOutcome:
                 skipped=True,
             )
 
-        if lead.prompt_version is None:
-            raise RuntimeError(
-                "invariant violated: QUALIFIED lead without prompt_version"
-            )
-
-    q = CompanyQualification.model_validate(lead.qualification)
-    text = build_index_text(lead.domain, q)
-    vector = (await deps.embedder.embed([text]))[0]
-
-    payload = LeadPointPayload(
-        lead_id=str(lead.id),
-        domain=lead.domain,
-        company_name=q.company_name,
-        ai_readiness_score=q.ai_readiness_score,
-        estimated_tech_maturity=q.estimated_tech_maturity,
-        needs_automation=q.needs_automation,
-        prompt_version=lead.prompt_version,
-    )
-
+    point = build_point(lead)
+    vector = (await deps.embedder.embed([point.text]))[0]
     point_id = await deps.vector_store.upsert_lead(
-        domain=lead.domain,
+        domain=point.domain,
         vector=vector,
-        payload=payload,
+        payload=point.payload,
     )
 
     async with session_scope(deps.session_factory) as session:

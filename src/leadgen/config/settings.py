@@ -1,3 +1,4 @@
+import re
 from functools import lru_cache
 from typing import Annotated, Final, Literal, Self
 from urllib.parse import urlsplit
@@ -8,13 +9,34 @@ from pydantic import (
     Field,
     HttpUrl,
     SecretStr,
+    StringConstraints,
     field_validator,
     model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from leadgen.domain.schemas import DOMAIN_PATTERN
+from leadgen.utils.text import normalize_for_compliance
+
 _QUALIFY_TIMEOUT_S: Final[int] = 600
 _CONTACTS_TIMEOUT_S: Final[int] = 180
+# Passed explicitly so an OPENAI_BASE_URL in the process env can never redirect
+# traffic: the OpenAI SDK reads that variable whenever base_url is None.
+OPENAI_DEFAULT_BASE_URL: Final = "https://api.openai.com/v1"
+
+_REASONING_MODEL_RE: Final[re.Pattern[str]] = re.compile(
+    r"openai:(o\d|gpt-5)[a-z0-9.\-]*"
+)
+
+ExcludedDomain = Annotated[str, StringConstraints(pattern=DOMAIN_PATTERN)]
+DisqualifierToken = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=2, max_length=40)
+]
+
+
+def is_reasoning_model(model: str) -> bool:
+    """True for OpenAI reasoning models, which reject sampling parameters."""
+    return bool(_REASONING_MODEL_RE.fullmatch(model)) and "-chat" not in model
 
 
 class AppConfig(BaseModel):
@@ -80,10 +102,20 @@ class LLMConfig(BaseModel):
     )
     api_key: Annotated[SecretStr, Field(min_length=1)]
     base_url: HttpUrl | None = None
-    temperature: Annotated[float, Field(ge=0.0, le=1.0)] = 0.0
+    temperature: Annotated[float, Field(ge=0.0, le=1.0)] | None = 0.0
+    reasoning_effort: Literal["low", "medium", "high"] | None = None
     agent_retries: Annotated[int, Field(ge=0, le=5)] = 2
     max_concurrency: Annotated[int, Field(ge=1, le=50)] = 5
     request_timeout_s: Annotated[float, Field(ge=5.0, le=300.0)] = 120.0
+
+    @model_validator(mode="after")
+    def check_sampling_compat(self) -> Self:
+        if is_reasoning_model(self.model):
+            if self.temperature is not None:
+                raise ValueError("llm.temperature must be null for reasoning models")
+        elif self.reasoning_effort is not None:
+            raise ValueError("llm.reasoning_effort requires a reasoning model")
+        return self
 
 
 class EmbeddingConfig(BaseModel):
@@ -161,6 +193,21 @@ class PipelineConfig(BaseModel):
     discovery_max_queries: Annotated[int, Field(ge=1, le=5)] = 3
     enrichment_queries_per_domain: Annotated[int, Field(ge=1, le=3)] = 2
     enrichment_max_documents: Annotated[int, Field(ge=1, le=15)] = 8
+    exclude_domains: Annotated[tuple[ExcludedDomain, ...], Field(max_length=1000)] = ()
+    disqualifier_tokens: Annotated[
+        tuple[DisqualifierToken, ...], Field(max_length=50)
+    ] = ()
+    disqualifier_min_matches: Annotated[int, Field(ge=1, le=10)] = 1
+
+    @field_validator("disqualifier_tokens")
+    @classmethod
+    def require_distinct_tokens(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        normalized = [normalize_for_compliance(token) for token in value]
+        if not all(normalized):
+            raise ValueError("disqualifier_tokens must contain letters or numbers")
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("disqualifier_tokens must be unique after normalization")
+        return value
 
 
 class SweeperConfig(BaseModel):
@@ -193,6 +240,8 @@ class ContactsConfig(BaseModel):
     max_attempts: Annotated[int, Field(ge=1, le=10)] = 5
     pending_stale_s: Annotated[int, Field(ge=300)] = 1800
     searching_stale_s: Annotated[int, Field(ge=600)] = 1800
+    retention_days: Annotated[int, Field(ge=7, le=3650)] | None = 365
+    max_pending_kicks: Annotated[int, Field(ge=1, le=20)] = 5
 
     @model_validator(mode="after")
     def check_key_when_enabled(self) -> Self:
@@ -221,14 +270,27 @@ class ApiConfig(BaseModel):
     api_key: Annotated[SecretStr, Field(min_length=32)] | None = None
     max_body_bytes: Annotated[int, Field(ge=1024, le=10_485_760)] = 1_048_576
     ready_timeout_s: Annotated[float, Field(ge=0.5, le=10.0)] = 2.0
+    export_max_rows: Annotated[int, Field(ge=100, le=20000)] = 5000
+
+
+class BudgetConfig(BaseModel):
+    """Daily upstream budgets (UTC day). None means the meter has no cap."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    hunter_search_daily: Annotated[int, Field(ge=0, le=100_000)] = 100
+    hunter_verify_daily: Annotated[int, Field(ge=0, le=100_000)] = 300
+    tavily_daily: Annotated[int, Field(ge=0, le=1_000_000)] | None = None
+    llm_requests_daily: Annotated[int, Field(ge=0, le=1_000_000)] | None = None
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="LEADGEN_",
         env_nested_delimiter="__",
-        env_file=".env",
+        env_file=(".env", ".env.local"),
         env_file_encoding="utf-8",
+        env_parse_none_str="null",
         extra="forbid",
         frozen=True,
         case_sensitive=False,
@@ -250,6 +312,7 @@ class Settings(BaseSettings):
     sweeper: SweeperConfig = Field(default_factory=SweeperConfig)
     contacts: ContactsConfig = Field(default_factory=ContactsConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
+    budget: BudgetConfig = Field(default_factory=BudgetConfig)
 
     @model_validator(mode="after")
     def check_production_telemetry(self) -> Self:
@@ -316,6 +379,7 @@ def get_settings() -> Settings:
 __all__ = [
     "ApiConfig",
     "AppConfig",
+    "BudgetConfig",
     "ContactsConfig",
     "EmbeddingConfig",
     "LLMConfig",
@@ -330,4 +394,5 @@ __all__ = [
     "TelemetryConfig",
     "WorkerConfig",
     "get_settings",
+    "is_reasoning_model",
 ]

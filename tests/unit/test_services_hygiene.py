@@ -110,6 +110,10 @@ class _FakeClient:
             raise RuntimeError("close boom")
 
 
+async def _accept_provenance(*_args: object) -> None:
+    return None
+
+
 def test_no_future_annotations() -> None:
     for name, text in SOURCES.items():
         assert "from __future__ import annotations" not in text, name
@@ -211,6 +215,12 @@ async def test_build_pipeline_deps_unwinds_on_failed_boot(
         "build_session_factory",
         lambda _eng: "fake-session-factory",
     )
+    monkeypatch.setattr(
+        deps_module,
+        "build_redis_client",
+        lambda _cfg: _FakeClient("redis", events),
+    )
+    monkeypatch.setattr(deps_module, "verify_provenance", _accept_provenance)
     monkeypatch.setattr(deps_module, "build_tavily_client", lambda _cfg: fake_search)
     monkeypatch.setattr(deps_module, "build_embedder", lambda _cfg: fake_embedder)
     monkeypatch.setattr(
@@ -220,7 +230,7 @@ async def test_build_pipeline_deps_unwinds_on_failed_boot(
     with pytest.raises(UpstreamError, match="qdrant upstream error"):
         await build_pipeline_deps(_make_settings())
 
-    assert events == ["vector_store", "embedder", "search_client", "engine"]
+    assert events == ["vector_store", "embedder", "search_client", "redis", "engine"]
 
 
 async def test_close_pipeline_deps_isolates_close_failures(
@@ -242,6 +252,12 @@ async def test_close_pipeline_deps_isolates_close_failures(
         "build_session_factory",
         lambda _eng: "fake-session-factory",
     )
+    monkeypatch.setattr(
+        deps_module,
+        "build_redis_client",
+        lambda _cfg: _FakeClient("redis", events),
+    )
+    monkeypatch.setattr(deps_module, "verify_provenance", _accept_provenance)
     monkeypatch.setattr(deps_module, "build_tavily_client", lambda _cfg: fake_search)
     monkeypatch.setattr(deps_module, "build_embedder", lambda _cfg: fake_embedder)
     monkeypatch.setattr(
@@ -252,4 +268,4 @@ async def test_close_pipeline_deps_isolates_close_failures(
     deps = await build_pipeline_deps(_make_settings())
     await close_pipeline_deps(deps)
 
-    assert events == ["vector_store", "embedder", "search_client", "engine"]
+    assert events == ["vector_store", "embedder", "search_client", "redis", "engine"]

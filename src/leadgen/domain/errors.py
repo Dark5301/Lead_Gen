@@ -100,6 +100,23 @@ class VectorStoreSchemaError(DomainError):
     """
 
 
+class VectorStoreProvenanceError(VectorStoreSchemaError):
+    """
+    Raised when a collection's recorded embedding provenance does not match the
+    config, or a non-empty collection has no recorded provenance (unadopted).
+    """
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        reason: Literal["mismatch", "unadopted"] = "mismatch",
+    ) -> None:
+        super().__init__(f"vector collection provenance mismatch: {name}")
+        self.name = name
+        self.reason = reason
+
+
 class InvalidCursorError(DomainError):
     """
     Raised when a pagination cursor cannot be decoded.

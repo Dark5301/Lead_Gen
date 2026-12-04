@@ -35,6 +35,10 @@ async def enrich_and_qualify_task(
         call=lambda: enrich_and_qualify(pipeline, lead_id),
     )
 
+    if outcome.deferred:
+        _logger.info("qualification deferred lead_id=%s reason=budget", lead_id)
+        return
+
     if outcome.skipped:
         _logger.debug("qualification skipped lead_id=%s", lead_id)
         return

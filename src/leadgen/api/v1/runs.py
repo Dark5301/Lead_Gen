@@ -1,11 +1,19 @@
 import logging
 import uuid
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Query, Response
 
 from leadgen.api.deps import BrokerDep, PipelineDep
-from leadgen.domain.schemas import RunCreateRequest, RunCreateResponse, RunRead
-from leadgen.services.runs import create_run, get_run
+from leadgen.domain.schemas import (
+    Page,
+    RunCreateRequest,
+    RunCreateResponse,
+    RunListItem,
+    RunListParams,
+    RunRead,
+)
+from leadgen.services.runs import create_run, get_run, list_runs
 from leadgen.workers.kick import kick_discovery
 
 logger = logging.getLogger(__name__)
@@ -29,6 +37,14 @@ async def submit_run(
         logger.exception("failed to enqueue discovery for run %s", result.run_id)
 
     return result
+
+
+@router.get("")
+async def list_runs_route(
+    params: Annotated[RunListParams, Query()],
+    pipeline: PipelineDep,
+) -> Page[RunListItem]:
+    return await list_runs(pipeline, params)
 
 
 @router.get("/{run_id}")

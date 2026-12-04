@@ -143,15 +143,41 @@ class LeadVectorStore:
     """Async wrapper around one Qdrant collection of qualified leads."""
 
     def __init__(
-        self, client: AsyncQdrantClient, config: QdrantConfig, dimension: int
+        self,
+        client: AsyncQdrantClient,
+        config: QdrantConfig,
+        dimension: int,
+        *,
+        collection_name: str | None = None,
     ) -> None:
         self._client = client
         self._config = config
         self._dimension = dimension
+        self._collection_name = collection_name or config.collection_name
+
+    @property
+    def collection_name(self) -> str:
+        return self._collection_name
+
+    async def collection_exists(self) -> bool:
+        with _translate_errors():
+            return await self._client.collection_exists(self._collection_name)
+
+    async def points_count(self) -> int:
+        """Exact number of points. Fails if the collection does not exist."""
+        with _translate_errors():
+            result = await self._client.count(
+                collection_name=self._collection_name, exact=True
+            )
+        return result.count
+
+    async def delete_collection(self) -> None:
+        with _translate_errors():
+            await self._client.delete_collection(self._collection_name)
 
     async def ensure_collection(self) -> None:
         """Create the collection and indexes if missing; verify them if present."""
-        name = self._config.collection_name
+        name = self._collection_name
         expected_distance = _DISTANCE[self._config.distance]
 
         with _translate_errors():
@@ -237,7 +263,7 @@ class LeadVectorStore:
         point_id = lead_point_id(domain)
         with _translate_errors():
             await self._client.upsert(
-                collection_name=self._config.collection_name,
+                collection_name=self._collection_name,
                 points=[
                     PointStruct(
                         id=str(point_id),
@@ -274,7 +300,7 @@ class LeadVectorStore:
 
         with _translate_errors():
             response = await self._client.query_points(
-                collection_name=self._config.collection_name,
+                collection_name=self._collection_name,
                 query=list(vector),
                 query_filter=query_filter,
                 limit=limit,
@@ -310,15 +336,21 @@ class LeadVectorStore:
         await self._client.close()
 
 
-def build_vector_store(config: QdrantConfig, dimension: int) -> LeadVectorStore:
-    """Create a real Qdrant store. The only place the API key is unwrapped."""
+def build_vector_store(
+    config: QdrantConfig, dimension: int, *, collection_name: str | None = None
+) -> LeadVectorStore:
+    """
+    Create a real Qdrant store. The only place the API key is unwrapped.
+
+    ``collection_name`` targets a collection other than the configured one.
+    """
     client = AsyncQdrantClient(
         url=str(config.url).rstrip("/"),
         api_key=config.api_key.get_secret_value(),
         timeout=math.ceil(config.timeout_s),
         prefer_grpc=False,
     )
-    return LeadVectorStore(client, config, dimension)
+    return LeadVectorStore(client, config, dimension, collection_name=collection_name)
 
 
 __all__ = [

@@ -39,6 +39,7 @@ from leadgen.domain.schemas import (
 )
 from leadgen.services.deps import PipelineDeps
 from leadgen.services.runs import create_run, get_run
+from tests.support.infra import UnlimitedBudget, memory_redis
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -111,6 +112,8 @@ def _make_deps(session_factory: Factory) -> PipelineDeps:
         pipeline=PipelineConfig(),
     )
     return PipelineDeps(
+        redis=memory_redis(),
+        budget=UnlimitedBudget(),
         settings=cfg,
         session_factory=session_factory,
         search_client=_NoopSearch(),

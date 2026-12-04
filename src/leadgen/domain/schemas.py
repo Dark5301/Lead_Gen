@@ -585,10 +585,10 @@ class ErrorLogEntry(InternalContract):
         return cls(
             at=datetime.now(UTC),
             stage=stage,
-            error_type=type(exc).__name__,
+            error_type=type(exc).__name__[:MAX_ERROR_TYPE_CHARS],
             message="redacted",
             retryable=retryable,
-            attempt=attempt,
+            attempt=min(max(attempt, 0), MAX_ATTEMPT),
         )
 
 
@@ -758,6 +758,59 @@ class LeadListParams(ApiRequest):
         | None
     ) = None
 
+    run_id: uuid.UUID | None = None
+
+    contacts_status: ContactSearchStatus | None = None
+
+
+class LeadExportParams(ApiRequest):
+    """
+    Filters for exporting leads to CSV.
+    """
+
+    status: LeadStatus | None = None
+
+    min_score: (
+        Annotated[
+            int,
+            Field(
+                ge=SCORE_MIN,
+                le=SCORE_MAX,
+            ),
+        ]
+        | None
+    ) = None
+
+    run_id: uuid.UUID | None = None
+
+    contacts_status: ContactSearchStatus | None = None
+
+
+class RunListParams(ApiRequest):
+    """
+    Parameters for browsing through runs using cursor-based pagination.
+    """
+
+    status: RunStatus | None = None
+
+    limit: Annotated[
+        int,
+        Field(
+            ge=MIN_PAGE_SIZE,
+            le=MAX_PAGE_SIZE,
+        ),
+    ] = DEFAULT_PAGE_SIZE
+
+    cursor: (
+        Annotated[
+            str,
+            StringConstraints(
+                max_length=MAX_CURSOR_CHARS,
+            ),
+        ]
+        | None
+    ) = None
+
 
 class RunSummary(ApiResponse):
     """
@@ -800,6 +853,58 @@ class RunRead(ApiResponse):
     lead_counts: LeadCounts
 
 
+def _run_label(request: SeedRunRequest | SectorRunRequest) -> str:
+    if isinstance(request, SeedRunRequest):
+        return f"{len(request.seed_domains)} seed domains"
+    # Sector and region may total more than SHORT_TEXT_MAX with the separator.
+    return f"{request.sector} \u00b7 {request.region}"[:SHORT_TEXT_MAX]
+
+
+class RunListItem(ApiResponse):
+    """
+    One row of the run list: a derived label, state, timing and lead counts.
+    """
+
+    id: uuid.UUID
+    status: RunStatus
+    mode: Literal["seed", "sector"]
+    max_domains: Annotated[int, Field(ge=MIN_RUN_DOMAINS, le=MAX_RUN_DOMAINS)]
+    label: ShortText
+    seed_count: Annotated[int, Field(ge=0, le=MAX_SEED_DOMAINS)] | None
+    company_size: Literal["smb", "mid_market", "enterprise"] | None
+    error_type: str | None
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
+    started_at: AwareDatetime | None
+    finished_at: AwareDatetime | None
+    lead_counts: LeadCounts
+
+    @classmethod
+    def from_summary(cls, run: RunSummary, lead_counts: LeadCounts) -> Self:
+        request = run.input_params
+        seed_count: int | None = None
+        company_size: Literal["smb", "mid_market", "enterprise"] | None = None
+        if isinstance(request, SeedRunRequest):
+            seed_count = len(request.seed_domains)
+        else:
+            company_size = request.company_size
+        return cls(
+            id=run.id,
+            status=run.status,
+            mode=request.mode,
+            max_domains=request.max_domains,
+            label=_run_label(request),
+            seed_count=seed_count,
+            company_size=company_size,
+            error_type=None if run.error is None else run.error.error_type,
+            created_at=run.created_at,
+            updated_at=run.updated_at,
+            started_at=run.started_at,
+            finished_at=run.finished_at,
+            lead_counts=lead_counts,
+        )
+
+
 class RunCreateResponse(ApiResponse):
     """
     The immediate receipt returned when a new run is successfully created.
@@ -825,6 +930,7 @@ class LeadRead(ApiResponse):
     created_at: AwareDatetime
     updated_at: AwareDatetime
     indexed_at: AwareDatetime | None
+    contacts_status: ContactSearchStatus
 
 
 def _keep_last_errors(v: object) -> object:
@@ -845,7 +951,6 @@ class LeadDetail(LeadRead):
         list[ErrorLogEntry],
         BeforeValidator(_keep_last_errors),
     ]
-    contacts_status: ContactSearchStatus
 
 
 class ContactCandidate(InternalContract):
@@ -877,6 +982,16 @@ class VerifiedContact(InternalContract):
     source_provider: ContactProvider
     provider_confidence: Annotated[int, Field(ge=0, le=CONFIDENCE_MAX)] | None = None
     verified_at: AwareDatetime | None = None
+
+    @model_validator(mode="after")
+    def check_persistable_verification(self) -> Self:
+        if self.verification_status == ContactVerificationStatus.INVALID:
+            raise ValueError("an invalid contact cannot be persisted")
+        if (self.verification_status == ContactVerificationStatus.UNVERIFIED) != (
+            self.verified_at is None
+        ):
+            raise ValueError("verified_at must be null exactly when unverified")
+        return self
 
 
 class ContactRead(ApiResponse):
@@ -912,6 +1027,43 @@ class ContactList(ApiResponse):
         list[ContactRead],
         Field(max_length=MAX_CONTACTS_PER_LEAD, repr=False),
     ]
+
+
+class ContactRequestResponse(ApiResponse):
+    """
+    The receipt for an operator's request to search a lead's contacts.
+    """
+
+    lead_id: uuid.UUID
+    contacts_status: ContactSearchStatus
+
+
+class BudgetUsage(ApiResponse):
+    """
+    Today's usage of one daily budget meter.
+    """
+
+    meter: Literal["hunter_search", "hunter_verify", "tavily", "llm"]
+    used: Annotated[int, Field(ge=0)]
+    cap: Annotated[int, Field(ge=0)] | None
+    halted: bool
+    resets_at: AwareDatetime
+
+
+class SystemMeta(ApiResponse):
+    """
+    Non-secret facts about the running system, for the UI.
+    """
+
+    environment: Literal["local", "staging", "production"]
+    version: ShortText
+    llm_model: ModelName
+    embedding_model: ShortText
+    collection_name: ShortText
+    contacts_enabled: bool
+    contacts_verifier: Literal["hunter", "none"]
+    contacts_retention_days: Annotated[int, Field(ge=0)] | None
+    budgets: list[BudgetUsage] | None
 
 
 class Page[T](ApiResponse):
@@ -988,10 +1140,12 @@ __all__ = [
     "SHORT_TEXT_MAX",
     "ApiRequest",
     "ApiResponse",
+    "BudgetUsage",
     "CompanyQualification",
     "ContactCandidate",
     "ContactList",
     "ContactRead",
+    "ContactRequestResponse",
     "DiscoveryPlan",
     "DiscoveryQuery",
     "DomainCandidate",
@@ -1001,6 +1155,7 @@ __all__ = [
     "LLMContract",
     "LeadCounts",
     "LeadDetail",
+    "LeadExportParams",
     "LeadListParams",
     "LeadRead",
     "LeadSearchParams",
@@ -1015,12 +1170,15 @@ __all__ = [
     "QuoteText",
     "RunCreateRequest",
     "RunCreateResponse",
+    "RunListItem",
+    "RunListParams",
     "RunRead",
     "RunSummary",
     "SectorRunRequest",
     "SeedRunRequest",
     "Sha256Hex",
     "ShortText",
+    "SystemMeta",
     "VerifiedContact",
     "WorkEmail",
 ]

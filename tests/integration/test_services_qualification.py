@@ -44,6 +44,7 @@ from leadgen.domain.errors import LeadNotFoundError
 from leadgen.domain.schemas import DiscoveryQuery, ErrorLogEntry, NormalizedDomain
 from leadgen.services.deps import PipelineDeps, SearchClient
 from leadgen.services.qualification import enrich_and_qualify
+from tests.support.infra import UnlimitedBudget, memory_redis
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -149,6 +150,8 @@ def _make_deps(
         pipeline=pipeline or PipelineConfig(),
     )
     return PipelineDeps(
+        redis=memory_redis(),
+        budget=UnlimitedBudget(),
         settings=cfg,
         session_factory=session_factory,
         search_client=search_client,

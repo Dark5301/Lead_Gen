@@ -35,6 +35,10 @@ async def discover_run_task(
         call=lambda: discover_run(pipeline, run_id),
     )
 
+    if outcome.deferred:
+        _logger.info("discovery deferred run_id=%s reason=budget", run_id)
+        return
+
     for lead_id in outcome.pending_lead_ids:
         await AsyncKicker[Any, Any](
             TASK_QUALIFY,

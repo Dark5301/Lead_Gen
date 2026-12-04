@@ -17,6 +17,7 @@ dependencies = [
     "taskiq>=0.13.0",
     "taskiq-redis>=1.2.4",
     "opentelemetry-api>=1.45.2",
+    "opentelemetry-instrumentation>=0.66b2",
     "redis>=8.1.0",
     "fastapi>=0.165.0",
     "uvicorn[standard]>=0.54.0",
@@ -24,9 +25,13 @@ dependencies = [
     "alembic>=1.20.0",
 ]
 
+[project.scripts]
+leadgen = "leadgen.cli:main"
+
 [dependency-groups]
 dev = [
     "mypy>=2.4.0",
+    "opentelemetry-instrumentation-httpx>=0.66b2",
     "opentelemetry-sdk>=1.45.2",
     "pytest>=9.1.1",
     "pytest-asyncio>=1.4.0",
@@ -53,6 +58,8 @@ plugins = [
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
+# Lets test modules import shared helpers from tests.support.
+pythonpath = ["."]
 filterwarnings = ["error::DeprecationWarning"]
 
 [[tool.mypy.overrides]]

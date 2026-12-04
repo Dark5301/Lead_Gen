@@ -4,7 +4,7 @@ from typing import Final, Protocol
 import httpx
 import openai
 
-from leadgen.config.settings import EmbeddingConfig
+from leadgen.config.settings import OPENAI_DEFAULT_BASE_URL, EmbeddingConfig
 from leadgen.domain.errors import RETRYABLE_HTTP_STATUS, UpstreamError
 from leadgen.utils.text import truncate
 
@@ -124,7 +124,7 @@ def build_embedder(config: EmbeddingConfig) -> OpenAIEmbedder:
     """Create a real OpenAI embedder. The only place the API key is unwrapped."""
     sdk = openai.AsyncOpenAI(
         api_key=config.api_key.get_secret_value(),
-        base_url=str(config.base_url) if config.base_url else None,
+        base_url=str(config.base_url) if config.base_url else OPENAI_DEFAULT_BASE_URL,
         max_retries=0,
         timeout=EMBED_TIMEOUT_S,
     )

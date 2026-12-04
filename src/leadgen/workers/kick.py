@@ -4,7 +4,7 @@ from typing import Any
 from taskiq import AsyncBroker
 from taskiq.kicker import AsyncKicker
 
-from leadgen.workers.names import TASK_DISCOVER
+from leadgen.workers.names import TASK_CONTACTS, TASK_DISCOVER
 
 
 async def kick_discovery(broker: AsyncBroker, run_id: uuid.UUID) -> None:
@@ -13,3 +13,11 @@ async def kick_discovery(broker: AsyncBroker, run_id: uuid.UUID) -> None:
         broker=broker,
         labels={},
     ).kiq(str(run_id))
+
+
+async def kick_contacts(broker: AsyncBroker, lead_id: uuid.UUID) -> None:
+    await AsyncKicker[Any, Any](
+        TASK_CONTACTS,
+        broker=broker,
+        labels={},
+    ).kiq(str(lead_id))

@@ -79,6 +79,20 @@ def normalize_for_match(text: str) -> str:
     return text
 
 
+def normalize_for_compliance(text: str) -> str:
+    """
+    Flatten text into space-separated words for compliance phrase matching.
+
+    Runs ``normalize_for_match``, then treats every character that is not a
+    letter, number or combining mark as a word break.
+    """
+    chars = (
+        char if unicodedata.category(char)[0] in "LMN" else " "
+        for char in normalize_for_match(text)
+    )
+    return " ".join("".join(chars).split())
+
+
 def quote_in_context(quote: str, normalized_context: str) -> bool:
     """Check whether a quote appears in already-normalized text."""
     norm_quote = normalize_for_match(quote)

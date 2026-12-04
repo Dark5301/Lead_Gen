@@ -106,7 +106,7 @@ def test_configure_instruments_libraries(fake_logfire: MagicMock) -> None:
     telemetry_mod.configure_telemetry(_settings(), process="api")
 
     fake_logfire.instrument_pydantic_ai.assert_called_once_with(include_content=False)
-    fake_logfire.instrument_openai.assert_called_once_with()
+    fake_logfire.instrument_openai.assert_not_called()
     fake_logfire.instrument_httpx.assert_called_once_with()
     fake_logfire.instrument_redis.assert_called_once_with()
 
@@ -117,6 +117,7 @@ def test_configure_passes_llm_content_flag(fake_logfire: MagicMock) -> None:
     telemetry_mod.configure_telemetry(settings, process="api")
 
     fake_logfire.instrument_pydantic_ai.assert_called_once_with(include_content=True)
+    fake_logfire.instrument_openai.assert_called_once_with()
 
 
 def test_instrument_engine_runs_once_per_engine(fake_logfire: MagicMock) -> None:
@@ -140,3 +141,18 @@ def test_instrument_app_excludes_health_probes(fake_logfire: MagicMock) -> None:
     fake_logfire.instrument_fastapi.assert_called_once_with(
         app, excluded_urls="/healthz,/readyz"
     )
+
+
+def test_cli_process_is_accepted_and_openai_stays_off(
+    fake_logfire: MagicMock,
+) -> None:
+    settings = _settings()
+
+    telemetry_mod.configure_telemetry(settings, process="cli")
+
+    kwargs = fake_logfire.configure.call_args.kwargs
+    assert kwargs["service_name"] == f"{settings.app.service_name}-cli"
+    fake_logfire.instrument_openai.assert_not_called()
+    # No arguments: request and response headers and bodies are not captured.
+    assert fake_logfire.instrument_httpx.call_args.args == ()
+    assert fake_logfire.instrument_httpx.call_args.kwargs == {}

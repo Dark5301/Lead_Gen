@@ -40,6 +40,7 @@ from leadgen.workers.middleware import (
     TraceContextMiddleware,
 )
 from leadgen.workers.names import DISCOVER_TIMEOUT_S, TASK_DISCOVER
+from tests.support.infra import UnlimitedBudget, memory_redis
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -185,6 +186,8 @@ def _make_deps(
     settings: Settings, factory: Factory, vector_store: _FakeVectorStore
 ) -> PipelineDeps:
     return PipelineDeps(
+        redis=memory_redis(),
+        budget=UnlimitedBudget(),
         settings=settings,
         session_factory=factory,
         search_client=_NoopSearch(),

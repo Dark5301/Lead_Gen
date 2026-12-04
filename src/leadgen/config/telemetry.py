@@ -20,7 +20,7 @@ _instrumented_engines: set[int] = set()
 def configure_telemetry(
     settings: Settings,
     *,
-    process: Literal["api", "worker", "scheduler"],
+    process: Literal["api", "worker", "scheduler", "cli"],
 ) -> None:
     if process in _configured:
         return
@@ -41,7 +41,9 @@ def configure_telemetry(
     logfire.instrument_pydantic_ai(
         include_content=settings.telemetry.capture_llm_content
     )
-    logfire.instrument_openai()
+    # Its spans carry prompts and completions, so it is opt-in with content capture.
+    if settings.telemetry.capture_llm_content:
+        logfire.instrument_openai()
     logfire.instrument_httpx()
     logfire.instrument_redis()
 

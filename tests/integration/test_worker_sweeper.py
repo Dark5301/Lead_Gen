@@ -32,6 +32,7 @@ from leadgen.domain.schemas import (
 )
 from leadgen.services.deps import PipelineDeps
 from leadgen.workers.names import TASK_DISCOVER, TASK_INDEX, TASK_QUALIFY, TASK_SWEEP
+from tests.support.infra import UnlimitedBudget, memory_redis
 
 
 class _NoopSearch:
@@ -90,6 +91,8 @@ def _sweeper_deps(
     settings: Settings,
 ) -> PipelineDeps:
     return PipelineDeps(
+        redis=memory_redis(),
+        budget=UnlimitedBudget(),
         settings=settings,
         session_factory=session_factory,
         search_client=_NoopSearch(),

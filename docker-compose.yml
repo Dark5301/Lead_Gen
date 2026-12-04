@@ -14,10 +14,8 @@ x-app-depends: &app-depends
 services:
   postgres:
     image: postgres:17-alpine
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
+    env_file:
+      - compose.env
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -49,6 +47,9 @@ services:
 
   migrate:
     <<: *app
+    env_file:
+      - .env
+      - compose.env
     command: alembic upgrade head
     depends_on:
       postgres:

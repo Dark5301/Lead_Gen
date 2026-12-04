@@ -16,6 +16,7 @@ from leadgen.config.settings import (
     Settings,
     TavilyConfig,
 )
+from leadgen.services.contacts import CONTACTS_LOCK_TTL_S
 from leadgen.workers import names
 from leadgen.workers.broker import register_tasks
 
@@ -158,6 +159,7 @@ def test_register_tasks_registers_each_task_once_with_labels(
         names.TASK_INDEX: (names.INDEX_TIMEOUT_S, True),
         names.TASK_CONTACTS: (names.CONTACTS_TIMEOUT_S, True),
         names.TASK_SWEEP: (names.SWEEP_TIMEOUT_S, False),
+        names.TASK_PURGE: (names.PURGE_TIMEOUT_S, False),
     }
     assert sorted(t for t in registered if t is not None) == sorted(expected)
     for task_name, (timeout, retry_on_error) in expected.items():
@@ -171,3 +173,13 @@ def test_register_tasks_registers_each_task_once_with_labels(
     assert sweep is not None
     cron = f"*/{settings.sweeper.interval_minutes} * * * *"
     assert sweep.labels["schedule"] == [{"cron": cron}]
+
+    purge = broker.find_task(names.TASK_PURGE)
+    assert purge is not None
+    assert purge.labels["schedule"] == [{"cron": "23 3 * * *"}]
+
+
+def test_the_contacts_lock_outlives_the_task_timeout() -> None:
+    assert CONTACTS_LOCK_TTL_S == names.CONTACTS_TIMEOUT_S + 30
+    assert names.PURGE_CRON == "23 3 * * *"
+    assert names.PURGE_TIMEOUT_S == 300

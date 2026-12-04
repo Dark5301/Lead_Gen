@@ -4,9 +4,11 @@ import uuid
 from typing import Any, ClassVar
 
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Identity,
     Index,
     Integer,
     MetaData,
@@ -21,6 +23,8 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from leadgen.domain.contacts import (
+    ContactAccessAction,
+    ContactAccessActor,
     ContactProvider,
     ContactSearchStatus,
     ContactSeniority,
@@ -28,7 +32,15 @@ from leadgen.domain.contacts import (
 )
 from leadgen.domain.enums import LeadStatus, RunStatus
 
-__all__ = ["Base", "Contact", "ContactSuppression", "Lead", "Run"]
+__all__ = [
+    "Base",
+    "Contact",
+    "ContactAccessEvent",
+    "ContactSuppression",
+    "Lead",
+    "Run",
+    "VectorCollection",
+]
 
 
 def _enum_check(column: str, enum_cls: type[enum.StrEnum]) -> str:
@@ -104,6 +116,7 @@ class Run(Base):
             name="finished_after_started",
         ),
         CheckConstraint(_enum_check("status", RunStatus), name="status_valid"),
+        Index("ix_runs_created_at_id", "created_at", "id"),
     )
 
 
@@ -198,6 +211,11 @@ class Lead(Base):
         server_default=func.now(), nullable=False
     )
 
+    # Sweeper re-kicks of a PENDING contact search; reset by every new request.
+    contacts_kicks: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=0, server_default="0"
+    )
+
     run: Mapped[Run | None] = relationship(back_populates="leads", lazy="raise")
 
     __table_args__ = (
@@ -242,6 +260,7 @@ class Lead(Base):
             name="contacts_status_valid",
         ),
         CheckConstraint("contacts_attempts >= 0", name="contacts_attempts_nonneg"),
+        CheckConstraint("contacts_kicks >= 0", name="contacts_kicks_nonneg"),
         CheckConstraint(
             "contacts_status = 'NOT_REQUESTED' OR qualification IS NOT NULL",
             name="contacts_requires_qualification",
@@ -398,4 +417,87 @@ class ContactSuppression(Base):
 
     __table_args__ = (
         CheckConstraint("email_sha256 ~ '^[0-9a-f]{64}$'", name="sha256_hex"),
+    )
+
+
+class ContactAccessEvent(Base):
+    """
+    Append-only audit of contact data access. Holds ids only, never PII.
+
+    No foreign keys: the audit must outlive the lead and contact it names.
+    """
+
+    __tablename__ = "contact_access_events"
+
+    id: Mapped[int] = mapped_column(
+        BigInteger, Identity(always=False), primary_key=True
+    )
+
+    lead_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+
+    contact_id: Mapped[uuid.UUID | None] = mapped_column()
+
+    action: Mapped[ContactAccessAction] = mapped_column(
+        SAEnum(
+            ContactAccessAction,
+            name="contact_access_action",
+            native_enum=False,
+            length=16,
+            create_constraint=False,
+            validate_strings=True,
+            values_callable=lambda e: [m.value for m in e],
+        ),
+        nullable=False,
+    )
+
+    actor: Mapped[ContactAccessActor] = mapped_column(
+        SAEnum(
+            ContactAccessActor,
+            name="contact_access_actor",
+            native_enum=False,
+            length=16,
+            create_constraint=False,
+            validate_strings=True,
+            values_callable=lambda e: [m.value for m in e],
+        ),
+        nullable=False,
+    )
+
+    at: Mapped[datetime.datetime] = mapped_column(
+        server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            _enum_check("action", ContactAccessAction), name="action_valid"
+        ),
+        CheckConstraint(_enum_check("actor", ContactAccessActor), name="actor_valid"),
+        Index("ix_contact_access_events_lead_id_at", "lead_id", "at"),
+        Index("ix_contact_access_events_at", "at"),
+    )
+
+
+class VectorCollection(Base):
+    """Embedding provenance of one Qdrant collection."""
+
+    __tablename__ = "vector_collections"
+
+    name: Mapped[str] = mapped_column(String(63), primary_key=True)
+
+    embedding_model: Mapped[str] = mapped_column(String(100), nullable=False)
+
+    dimension: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    distance: Mapped[str] = mapped_column(String(8), nullable=False)
+
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint("name ~ '^[a-z][a-z0-9_]{2,62}$'", name="name_shape"),
+        CheckConstraint("dimension BETWEEN 64 AND 4096", name="dimension_range"),
+        CheckConstraint(
+            "distance IN ('Cosine', 'Euclid', 'Dot')", name="distance_valid"
+        ),
     )

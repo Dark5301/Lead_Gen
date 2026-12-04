@@ -11,7 +11,12 @@ from leadgen.config.settings import EmbeddingConfig, QdrantConfig, TavilyConfig
 SRC = Path(__file__).resolve().parents[2] / "src" / "leadgen"
 CLIENT_FILES = sorted((SRC / "clients").glob("*.py"))
 PURE_FILES = sorted((SRC / "utils").glob("*.py"))
-FACTORIES = {"build_tavily_client", "build_embedder", "build_vector_store"}
+FACTORIES = {
+    "build_tavily_client",
+    "build_embedder",
+    "build_vector_store",
+    "build_redis_client",
+}
 FORBIDDEN_PREFIXES = ("leadgen.db", "leadgen.workers")
 
 

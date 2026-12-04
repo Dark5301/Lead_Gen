@@ -229,7 +229,10 @@ async def test_openapi_exposes_contact_schemas_only_on_contact_routes(
     spec = _app(deps).openapi()
     for path, item in spec["paths"].items():
         dumped = json.dumps(item)
-        if "/contacts" in path:
+        if path.endswith("/contacts/request"):
+            assert "ContactRequestResponse" in dumped
+            assert "ContactRead" not in dumped
+        elif "/contacts" in path:
             assert "ContactList" in dumped or "204" in dumped
         else:
             assert "ContactRead" not in dumped

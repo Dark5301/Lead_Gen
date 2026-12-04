@@ -9,8 +9,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from leadgen.clients.contacts._otel import contacts_span, suppress_http_spans
 from leadgen.config.settings import ContactsConfig
-from leadgen.domain.contacts import ContactVerificationStatus
-from leadgen.domain.errors import RETRYABLE_HTTP_STATUS, UpstreamError
+from leadgen.domain.contacts import (
+    HUNTER_QUOTA_EXHAUSTED,
+    HUNTER_RATE_LIMITED,
+    ContactVerificationStatus,
+)
+from leadgen.domain.errors import UpstreamError
 from leadgen.domain.personas import PersonaSpec
 from leadgen.domain.schemas import (
     CONFIDENCE_MAX,
@@ -23,6 +27,7 @@ from leadgen.utils.emails import normalize_email
 
 _IN_PROGRESS_STATUS: Final[frozenset[int]] = frozenset({202, 222})
 _TIMEOUT_MARGIN_S: Final[float] = 5.0
+_RETRYABLE_SERVER_STATUS: Final[frozenset[int]] = frozenset({500, 502, 503, 504})
 _PHONE_NOISE: Final[re.Pattern[str]] = re.compile(r"[\s().-]")
 _E164: Final[re.Pattern[str]] = re.compile(E164_PATTERN)
 _LINKEDIN: Final[re.Pattern[str]] = re.compile(LINKEDIN_PATTERN)
@@ -104,15 +109,29 @@ def _upstream(
 
 
 def _check_status(response: httpx.Response) -> None:
+    """
+    Map a non-200 Hunter response to an UpstreamError.
+
+    Hunter uses 403 for its rate limit and 429 for an exhausted plan quota,
+    which is why those two differ from the usual HTTP meaning.
+    """
     status = response.status_code
     if status == httpx.codes.OK:
         return
-    if status in (httpx.codes.UNAUTHORIZED, httpx.codes.FORBIDDEN):
+    if status == httpx.codes.UNAUTHORIZED:
         raise _upstream(
             retryable=False, status_code=status, error_type="Unauthorized"
         ) from None
+    if status == httpx.codes.FORBIDDEN:
+        raise _upstream(
+            retryable=True, status_code=status, error_type=HUNTER_RATE_LIMITED
+        ) from None
+    if status == httpx.codes.TOO_MANY_REQUESTS:
+        raise _upstream(
+            retryable=False, status_code=status, error_type=HUNTER_QUOTA_EXHAUSTED
+        ) from None
     raise _upstream(
-        retryable=status in RETRYABLE_HTTP_STATUS,
+        retryable=status in _RETRYABLE_SERVER_STATUS,
         status_code=status,
         error_type="HttpStatusError",
     ) from None

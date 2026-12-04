@@ -1,8 +1,9 @@
 import uuid
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from leadgen.db.models import Lead, Run
@@ -193,6 +194,48 @@ class RunRepository:
         result = await self._session.execute(stmt)
         counts: dict[LeadStatus, int] = {row[0]: row[1] for row in result.all()}
         return LeadCounts.from_mapping(counts)
+
+    async def list_page(
+        self,
+        *,
+        status: RunStatus | None,
+        limit: int,
+        after: tuple[datetime, uuid.UUID] | None,
+    ) -> list[Run]:
+        """
+        Return runs newest first, up to limit + 1 rows.
+
+        The extra row tells the caller that another page exists.
+        """
+        stmt = (
+            select(Run).order_by(Run.created_at.desc(), Run.id.desc()).limit(limit + 1)
+        )
+        if status is not None:
+            stmt = stmt.where(Run.status == status)
+        if after is not None:
+            stmt = stmt.where(tuple_(Run.created_at, Run.id) < after)
+        return list((await self._session.scalars(stmt)).all())
+
+    async def lead_counts_many(
+        self, run_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, LeadCounts]:
+        """Count leads by status for many runs with one grouped query."""
+        counts: dict[uuid.UUID, dict[LeadStatus, int]] = {
+            run_id: {} for run_id in run_ids
+        }
+        if counts:
+            stmt = (
+                select(Lead.run_id, Lead.status, func.count())
+                .where(Lead.run_id.in_(list(counts)))
+                .group_by(Lead.run_id, Lead.status)
+            )
+            for run_id, status, count in (await self._session.execute(stmt)).all():
+                if run_id is not None:
+                    counts[run_id][status] = count
+        return {
+            run_id: LeadCounts.from_mapping(by_status)
+            for run_id, by_status in counts.items()
+        }
 
     async def claim_stale(
         self,

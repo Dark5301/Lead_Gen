@@ -520,3 +520,60 @@ async def test_payload_indexes_are_created_with_wait_true() -> None:
     client = FakeClient()
     await _store(client).ensure_collection()
     assert client.index_waits == [True, True, True, True]
+
+
+class _AdminClient:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, Any]] = []
+
+    async def collection_exists(self, name: str) -> bool:
+        self.calls.append(("exists", name))
+        return True
+
+    async def count(self, *, collection_name: str, exact: bool) -> Any:
+        self.calls.append(("count", (collection_name, exact)))
+        return SimpleNamespace(count=42)
+
+    async def delete_collection(self, name: str) -> bool:
+        self.calls.append(("delete", name))
+        return True
+
+
+async def test_collection_administration_targets_the_chosen_collection() -> None:
+    client = _AdminClient()
+    store = LeadVectorStore(
+        client,  # type: ignore[arg-type]
+        _config(),
+        DIM,
+        collection_name="other_one",
+    )
+
+    assert store.collection_name == "other_one"
+    assert await store.collection_exists() is True
+    assert await store.points_count() == 42
+    await store.delete_collection()
+
+    assert client.calls == [
+        ("exists", "other_one"),
+        ("count", ("other_one", True)),
+        ("delete", "other_one"),
+    ]
+
+
+def test_the_configured_collection_is_the_default() -> None:
+    store = LeadVectorStore(_AdminClient(), _config(), DIM)  # type: ignore[arg-type]
+
+    assert store.collection_name == "qualified_leads"
+
+
+async def test_administration_errors_are_translated() -> None:
+    class _Missing(_AdminClient):
+        async def count(self, *, collection_name: str, exact: bool) -> Any:
+            raise _unexpected(404)
+
+    store = LeadVectorStore(_Missing(), _config(), DIM)  # type: ignore[arg-type]
+
+    with pytest.raises(UpstreamError) as info:
+        await store.points_count()
+    assert info.value.service == "qdrant"
+    assert info.value.retryable is False

@@ -165,12 +165,16 @@ async def test_verify_in_progress_is_unknown(status: int) -> None:
     [
         (400, False, "HttpStatusError"),
         (401, False, "Unauthorized"),
-        (403, False, "Unauthorized"),
+        (403, True, "RateLimited"),
         (404, False, "HttpStatusError"),
-        (429, True, "HttpStatusError"),
+        (429, False, "QuotaExhausted"),
         (500, True, "HttpStatusError"),
         (502, True, "HttpStatusError"),
         (503, True, "HttpStatusError"),
+        (504, True, "HttpStatusError"),
+        (418, False, "HttpStatusError"),
+        (501, False, "HttpStatusError"),
+        (302, False, "HttpStatusError"),
     ],
 )
 async def test_status_matrix(status: int, retryable: bool, error_type: str) -> None:
@@ -196,9 +200,21 @@ async def test_verify_status_errors_are_classified_too() -> None:
     with pytest.raises(UpstreamError) as info:
         await client.verify(_EMAIL)
     await client.aclose()
-    assert info.value.retryable is True
+    assert info.value.retryable is False
+    assert info.value.error_type == "QuotaExhausted"
     assert _EMAIL not in str(info.value)
     assert info.value.__cause__ is None
+
+
+async def test_verify_rate_limit_is_retryable() -> None:
+    client = _client(lambda _r: httpx.Response(403, json={}))
+    with pytest.raises(UpstreamError) as info:
+        await client.verify(_EMAIL)
+    await client.aclose()
+    assert info.value.retryable is True
+    assert info.value.error_type == "RateLimited"
+    assert info.value.__cause__ is None
+    assert info.value.__suppress_context__ is True
 
 
 async def test_transport_error_is_retryable_and_leaks_nothing() -> None:

@@ -566,6 +566,7 @@ def test_lead_read_and_detail_from_transient_orm_lead() -> None:
         created_at=now,
         updated_at=now,
         indexed_at=None,
+        contacts_status=ContactSearchStatus.NOT_REQUESTED,
     )
     read = LeadRead.model_validate(lead)
     assert read.qualification == q

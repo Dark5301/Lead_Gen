@@ -1,0 +1,176 @@
+"""LG-011 U10: source-level rules, checked on the syntax tree."""
+
+import ast
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+_SRC = Path(__file__).resolve().parents[2] / "src" / "leadgen"
+_FILES = sorted(_SRC.rglob("*.py"))
+_HUNTER = _SRC / "clients" / "contacts" / "hunter.py"
+_REQUEST_METHODS = frozenset(
+    {"get", "post", "put", "patch", "delete", "head", "request", "send", "stream"}
+)
+# The only places that may unwrap a secret. None means anywhere in the file.
+_SECRET_ALLOWLIST: dict[str, frozenset[str] | None] = {
+    "agents/models.py": frozenset({"build_openai_client"}),
+    "api/security.py": None,
+    "clients/contacts/hunter.py": frozenset({"build_contact_clients"}),
+    "clients/embeddings.py": frozenset({"build_embedder"}),
+    "clients/qdrant.py": frozenset({"build_vector_store"}),
+    "clients/redis.py": frozenset({"build_redis_client"}),
+    "clients/tavily.py": frozenset({"build_tavily_client"}),
+    "config/settings.py": None,
+    "config/telemetry.py": frozenset({"configure_telemetry"}),
+    "db/engine.py": frozenset({"build_engine"}),
+    "workers/broker.py": frozenset({"build_broker"}),
+}
+
+
+def _relative(path: Path) -> str:
+    return path.relative_to(_SRC).as_posix()
+
+
+def _tree(path: Path) -> ast.Module:
+    return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+
+
+def _functions_with_nodes(
+    node: ast.AST, owner: str | None = None
+) -> Iterator[tuple[str | None, ast.AST]]:
+    """Every node with the name of the outermost function that contains it."""
+    for child in ast.iter_child_nodes(node):
+        inner = owner
+        if owner is None and isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+            inner = child.name
+        yield inner, child
+        yield from _functions_with_nodes(child, inner)
+
+
+def _imports(path: Path) -> set[str]:
+    names: set[str] = set()
+    for node in ast.walk(_tree(path)):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            names.add(node.module)
+            names.update(f"{node.module}.{alias.name}" for alias in node.names)
+    return names
+
+
+def test_secrets_are_unwrapped_only_at_the_allowed_places() -> None:
+    seen: set[str] = set()
+    for path in _FILES:
+        for owner, node in _functions_with_nodes(_tree(path)):
+            if isinstance(node, ast.Attribute) and node.attr == "get_secret_value":
+                name = _relative(path)
+                assert name in _SECRET_ALLOWLIST, f"{name} unwraps a secret"
+                allowed = _SECRET_ALLOWLIST[name]
+                assert allowed is None or owner in allowed, f"{name}: {owner}"
+                seen.add(name)
+    assert seen == set(_SECRET_ALLOWLIST)
+
+
+def test_http_requests_are_made_only_inside_the_hunter_get() -> None:
+    sites: list[tuple[str, str | None]] = []
+    for path in _FILES:
+        for owner, node in _functions_with_nodes(_tree(path)):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in _REQUEST_METHODS
+            ):
+                continue
+            target = ast.unparse(node.func.value)
+            if target == "httpx" or (path == _HUNTER and target == "self._client"):
+                sites.append((_relative(path), owner))
+    assert sites == [("clients/contacts/hunter.py", "_get")]
+
+
+def test_only_hunter_builds_an_http_client() -> None:
+    builders = {
+        _relative(path)
+        for path in _FILES
+        for node in ast.walk(_tree(path))
+        if isinstance(node, ast.Call)
+        and ast.unparse(node.func) in {"httpx.AsyncClient", "httpx.Client"}
+    }
+    assert builders == {"clients/contacts/hunter.py"}
+
+
+def test_openai_instrumentation_is_gated_on_content_capture() -> None:
+    tree = _tree(_SRC / "config" / "telemetry.py")
+
+    def calls(node: ast.AST) -> int:
+        return sum(
+            isinstance(n, ast.Call)
+            and ast.unparse(n.func) == "logfire.instrument_openai"
+            for n in ast.walk(node)
+        )
+
+    gated = sum(
+        calls(statement)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If)
+        and ast.unparse(node.test) == "settings.telemetry.capture_llm_content"
+        for statement in node.body
+    )
+    total = sum(calls(_tree(path)) for path in _FILES)
+    assert total == gated == 1
+
+
+@pytest.mark.parametrize(
+    "path",
+    [p for p in _FILES if "cli" not in p.relative_to(_SRC).parts],
+    ids=_relative,
+)
+def test_nothing_outside_the_cli_imports_it(path: Path) -> None:
+    for name in _imports(path):
+        assert name != "leadgen.cli", path
+        assert not name.startswith("leadgen.cli."), path
+
+
+def test_cli_never_touches_contact_fields() -> None:
+    pii = {"full_name", "email", "phone", "linkedin_url", "title"}
+    for path in (_SRC / "cli").rglob("*.py"):
+        for node in ast.walk(_tree(path)):
+            if isinstance(node, ast.Attribute):
+                assert node.attr not in pii, f"{_relative(path)}: .{node.attr}"
+        assert "leadgen.db.repositories.contacts" not in _imports(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        *sorted((_SRC / "cli").rglob("*.py")),
+        _SRC / "services" / "contacts.py",
+        _SRC / "services" / "exports.py",
+        _SRC / "workers" / "tasks" / "purge.py",
+    ],
+    ids=_relative,
+)
+def test_no_tracebacks_are_logged(path: Path) -> None:
+    for node in ast.walk(_tree(path)):
+        if isinstance(node, ast.Call):
+            assert not (
+                isinstance(node.func, ast.Attribute) and node.func.attr == "exception"
+            ), path
+            assert all(k.arg != "exc_info" for k in node.keywords), path
+
+
+def test_exports_never_read_contacts() -> None:
+    imports = _imports(_SRC / "services" / "exports.py")
+    assert not any("repositories.contacts" in name for name in imports)
+    assert not any(name.endswith((".Contact", "ContactRead")) for name in imports)
+
+
+@pytest.mark.parametrize("path", _FILES, ids=_relative)
+def test_global_source_rules(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+    assert "from __future__ import annotations" not in text
+    assert "model_copy(update=" not in text
+
+
+def test_scratch_package_does_not_exist() -> None:
+    assert not (_SRC / "scratch").exists()

@@ -40,7 +40,7 @@ def test_build_chat_model_returns_openai_model(monkeypatch: pytest.MonkeyPatch) 
     assert captured["api_key"] == "sk-test"
     assert captured["max_retries"] == 0
     assert captured["timeout"] == 120.0
-    assert captured["base_url"] is None
+    assert captured["base_url"] == "https://api.openai.com/v1"
 
 
 def test_build_chat_model_passes_base_url(monkeypatch: pytest.MonkeyPatch) -> None:

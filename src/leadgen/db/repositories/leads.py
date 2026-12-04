@@ -6,6 +6,7 @@ from typing import Any, Final
 from sqlalchemy import (
     ColumnElement,
     Integer,
+    Select,
     func,
     literal,
     literal_column,
@@ -18,6 +19,7 @@ from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from leadgen.db.models import Lead
+from leadgen.domain.contacts import ContactSearchStatus
 from leadgen.domain.enums import TERMINAL_LEAD_STATES, LeadStatus, can_transition
 from leadgen.domain.errors import (
     InvalidTransitionError,
@@ -41,6 +43,25 @@ def _index_error_count_sql() -> ColumnElement[int]:
         "WHERE e->>'stage' = 'indexing')",
         type_=Integer,
     )
+
+
+def _filtered(
+    stmt: Select[Lead],
+    *,
+    status: LeadStatus | None,
+    min_score: int | None,
+    run_id: uuid.UUID | None,
+    contacts_status: ContactSearchStatus | None,
+) -> Select[Lead]:
+    if status is not None:
+        stmt = stmt.where(Lead.status == status)
+    if min_score is not None:
+        stmt = stmt.where(Lead.ai_readiness_score >= min_score)
+    if run_id is not None:
+        stmt = stmt.where(Lead.run_id == run_id)
+    if contacts_status is not None:
+        stmt = stmt.where(Lead.contacts_status == contacts_status)
+    return stmt
 
 
 class LeadRepository:
@@ -306,6 +327,8 @@ class LeadRepository:
         min_score: int | None,
         limit: int,
         after: tuple[datetime, uuid.UUID] | None,
+        run_id: uuid.UUID | None = None,
+        contacts_status: ContactSearchStatus | None = None,
     ) -> list[Lead]:
         """
         Return leads newest first, up to limit + 1 rows.
@@ -319,14 +342,54 @@ class LeadRepository:
             .order_by(Lead.created_at.desc(), Lead.id.desc())
             .limit(limit + 1)
         )
-        if status is not None:
-            stmt = stmt.where(Lead.status == status)
-        if min_score is not None:
-            stmt = stmt.where(Lead.ai_readiness_score >= min_score)
+        stmt = _filtered(
+            stmt,
+            status=status,
+            min_score=min_score,
+            run_id=run_id,
+            contacts_status=contacts_status,
+        )
         if after is not None:
             stmt = stmt.where(tuple_(Lead.created_at, Lead.id) < after)
 
         return list((await self._session.scalars(stmt)).all())
+
+    async def export_rows(
+        self,
+        *,
+        status: LeadStatus | None,
+        min_score: int | None,
+        run_id: uuid.UUID | None,
+        contacts_status: ContactSearchStatus | None,
+        limit: int,
+    ) -> list[Lead]:
+        """Return up to ``limit`` matching leads, newest first."""
+        stmt = _filtered(
+            select(Lead).order_by(Lead.created_at.desc(), Lead.id.desc()).limit(limit),
+            status=status,
+            min_score=min_score,
+            run_id=run_id,
+            contacts_status=contacts_status,
+        )
+        return list((await self._session.scalars(stmt)).all())
+
+    async def indexed_after(
+        self, after_id: uuid.UUID | None, *, limit: int
+    ) -> list[Lead]:
+        """One batch of INDEXED leads in id order, starting after ``after_id``."""
+        stmt = (
+            select(Lead)
+            .where(Lead.status == LeadStatus.INDEXED)
+            .order_by(Lead.id.asc())
+            .limit(limit)
+        )
+        if after_id is not None:
+            stmt = stmt.where(Lead.id > after_id)
+        return list((await self._session.scalars(stmt)).all())
+
+    async def count_in_status(self, status: LeadStatus) -> int:
+        stmt = select(func.count()).select_from(Lead).where(Lead.status == status)
+        return await self._session.scalar(stmt) or 0
 
     async def claim_stale(
         self,
@@ -335,6 +398,7 @@ class LeadRepository:
         older_than_s: int,
         limit: int,
         max_index_errors: int | None = None,
+        min_attempts: int | None = None,
     ) -> list[tuple[uuid.UUID, int]]:
         """
         Claim stale non-terminal leads in a given status by bumping updated_at.
@@ -356,6 +420,8 @@ class LeadRepository:
         )
         if max_index_errors is not None:
             query = query.where(_index_error_count_sql() < max_index_errors)
+        if min_attempts is not None:
+            query = query.where(Lead.attempt_count >= min_attempts)
         cte = (
             query.order_by(Lead.updated_at.asc(), Lead.id.asc())
             .limit(limit)

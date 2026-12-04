@@ -1,10 +1,22 @@
+import logging
 import uuid
+from typing import Final
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 
-from leadgen.api.deps import PipelineDep
-from leadgen.domain.schemas import ContactList
-from leadgen.services.contacts import delete_contact, list_contacts
+from leadgen.api.deps import BrokerDep, PipelineDep
+from leadgen.domain.contacts import ContactAccessActor, ContactSearchStatus
+from leadgen.domain.schemas import ContactList, ContactRequestResponse
+from leadgen.services.contacts import delete_contact, list_contacts, request_contacts
+from leadgen.workers.kick import kick_contacts
+
+_CONFLICTS: Final[dict[str, str]] = {
+    "disabled": "contacts disabled",
+    "in_flight": "contacts search in progress",
+    "not_eligible": "lead not eligible",
+}
+
+_logger = logging.getLogger(__name__)
 
 
 async def require_contacts_enabled_auth(pipeline: PipelineDep) -> None:
@@ -30,6 +42,33 @@ async def read_contacts(
         raise HTTPException(status_code=404, detail="not found")
     response.headers["Cache-Control"] = "no-store"
     return contacts
+
+
+@router.post("/request", status_code=202)
+async def request_contacts_route(
+    lead_id: uuid.UUID,
+    pipeline: PipelineDep,
+    broker: BrokerDep,
+) -> ContactRequestResponse:
+    result = await request_contacts(pipeline, lead_id, actor=ContactAccessActor.API)
+    if result == "missing":
+        raise HTTPException(status_code=404, detail="not found")
+    if result in _CONFLICTS:
+        raise HTTPException(status_code=409, detail=_CONFLICTS[result])
+
+    try:
+        await kick_contacts(broker, lead_id)
+    except Exception as exc:
+        # The request is saved; the sweeper will pick it up.
+        _logger.warning(
+            "failed to enqueue contacts lead_id=%s error_type=%s",
+            lead_id,
+            type(exc).__name__,
+        )
+
+    return ContactRequestResponse(
+        lead_id=lead_id, contacts_status=ContactSearchStatus.PENDING
+    )
 
 
 @router.delete("/{contact_id}", status_code=204)
