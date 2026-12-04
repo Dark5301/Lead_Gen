@@ -231,10 +231,15 @@ async def enrich_contacts(deps: PipelineDeps, lead_id: uuid.UUID) -> ContactsOut
 async def list_contacts(deps: PipelineDeps, lead_id: uuid.UUID) -> ContactList | None:
     """Return a lead's saved contacts in rank order, or None if no such lead."""
     async with session_scope(deps.session_factory) as session:
-        if not await LeadRepository(session).get_many([lead_id]):
+        leads = await LeadRepository(session).get_many([lead_id])
+        if not leads:
             return None
         rows = await ContactRepository(session).list_for_lead(lead_id)
-        return ContactList(items=[ContactRead.model_validate(row) for row in rows])
+        return ContactList(
+            lead_id=lead_id,
+            contacts_status=leads[0].contacts_status,
+            items=[ContactRead.model_validate(r) for r in rows],
+        )
 
 
 async def delete_contact(

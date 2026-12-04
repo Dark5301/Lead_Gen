@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from leadgen.db.models import Contact
 from leadgen.domain.contacts import (
     ContactProvider,
+    ContactSearchStatus,
     ContactSeniority,
     ContactVerificationStatus,
 )
@@ -84,7 +85,15 @@ def test_contact_read_and_list_repr_are_masked() -> None:
         updated_at=now,
     )
     _assert_masked(repr(read))
-    _assert_masked(repr(ContactList(items=[read])))
+    _assert_masked(
+        repr(
+            ContactList(
+                lead_id=uuid.uuid4(),
+                contacts_status=ContactSearchStatus.FOUND,
+                items=[read],
+            )
+        )
+    )
 
 
 def test_orm_contact_repr_is_masked() -> None:

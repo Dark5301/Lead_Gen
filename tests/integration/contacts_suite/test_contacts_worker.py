@@ -227,7 +227,7 @@ async def test_task_skips_when_nothing_is_pending(
 
 class _FakeKicker:
     kicks: ClassVar[list[tuple[str, str]]] = []
-    fail_for: ClassVar[str | None] = None
+    fail_for: ClassVar[frozenset[str]] = frozenset()
 
     def __class_getitem__(cls, _item: object) -> type[_FakeKicker]:
         return cls
@@ -236,7 +236,7 @@ class _FakeKicker:
         self.task_name = task_name
 
     async def kiq(self, *args: str) -> None:
-        if self.task_name == self.fail_for:
+        if self.task_name in self.fail_for:
             raise ConnectionError("redis down")
         self.kicks.append((self.task_name, args[0]))
 
@@ -244,7 +244,7 @@ class _FakeKicker:
 @pytest.fixture
 def kicker(monkeypatch: pytest.MonkeyPatch) -> type[_FakeKicker]:
     _FakeKicker.kicks = []
-    _FakeKicker.fail_for = None
+    _FakeKicker.fail_for = frozenset()
     monkeypatch.setattr(qualification_task, "AsyncKicker", _FakeKicker)
     return _FakeKicker
 
@@ -311,7 +311,7 @@ async def test_failed_contacts_kick_does_not_block_indexing_or_fail_the_task(
     session_factory: Factory,
 ) -> None:
     lead_id = uuid.uuid4()
-    kicker.fail_for = names.TASK_CONTACTS
+    kicker.fail_for = frozenset({names.TASK_CONTACTS})
     deps = build_deps(
         contacts_settings(worker_settings), session_factory, enricher=FakeEnricher()
     )
@@ -327,13 +327,39 @@ async def test_contacts_kick_does_not_depend_on_indexing(
     session_factory: Factory,
 ) -> None:
     lead_id = uuid.uuid4()
-    kicker.fail_for = names.TASK_INDEX
+    kicker.fail_for = frozenset({names.TASK_INDEX})
     deps = build_deps(
         contacts_settings(worker_settings), session_factory, enricher=FakeEnricher()
     )
     _patch_outcome(monkeypatch, _outcome(lead_id, contacts_required=True))
-    with pytest.raises(ConnectionError):
-        await _run_qualify_task(deps, lead_id)
+
+    await _run_qualify_task(deps, lead_id)
+
+    assert kicker.kicks == [(names.TASK_CONTACTS, str(lead_id))]
+
+
+async def test_both_kicks_fail_task_still_returns(
+    monkeypatch: pytest.MonkeyPatch,
+    kicker: type[_FakeKicker],
+    worker_settings: Settings,
+    session_factory: Factory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING)
+    lead_id = uuid.uuid4()
+    kicker.fail_for = frozenset({names.TASK_INDEX, names.TASK_CONTACTS})
+    deps = build_deps(
+        contacts_settings(worker_settings), session_factory, enricher=FakeEnricher()
+    )
+    _patch_outcome(monkeypatch, _outcome(lead_id, contacts_required=True))
+
+    await _run_qualify_task(deps, lead_id)
+
+    assert kicker.kicks == []
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 2
+    assert all("redis down" not in r.getMessage() for r in caplog.records)
+    assert "redis down" not in caplog.text
 
 
 def _patch_qualification(monkeypatch: pytest.MonkeyPatch, outcome: LeadStatus) -> None:

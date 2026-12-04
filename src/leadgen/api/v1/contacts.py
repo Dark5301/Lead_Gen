@@ -10,7 +10,7 @@ from leadgen.services.contacts import delete_contact, list_contacts
 async def require_contacts_enabled_auth(pipeline: PipelineDep) -> None:
     """Contact data is personal: refuse every request when no API key is set."""
     if pipeline.settings.api.api_key is None:
-        raise HTTPException(status_code=403, detail="forbidden")
+        raise HTTPException(status_code=403, detail="contacts require api key")
 
 
 router = APIRouter(

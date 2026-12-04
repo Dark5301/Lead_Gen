@@ -1,6 +1,8 @@
 import asyncio
 import uuid
+from collections.abc import Sequence
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
@@ -97,6 +99,40 @@ class FakeVerifier:
         return None
 
 
+class FakeEmbedder:
+    @property
+    def dimension(self) -> int:
+        return 4
+
+    async def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        return [[0.0] * 4 for _ in texts]
+
+    async def aclose(self) -> None:
+        return None
+
+
+@dataclass(frozen=True)
+class FakeHit:
+    lead_id: uuid.UUID
+
+
+class FakeVectorStore:
+    def __init__(self, hits: Sequence[FakeHit] = ()) -> None:
+        self.hits = list(hits)
+
+    async def search(
+        self,
+        vector: Sequence[float],
+        *,
+        limit: int,
+        min_score: int | None = None,
+    ) -> list[FakeHit]:
+        return list(self.hits)
+
+    async def aclose(self) -> None:
+        return None
+
+
 def contacts_settings(base: Settings, **overrides: Any) -> Settings:
     cfg = ContactsConfig(
         enabled=True, hunter_api_key=SecretStr("hunter-test-key"), **overrides
@@ -110,14 +146,16 @@ def build_deps(
     *,
     enricher: Any | None,
     verifier: Any | None = None,
+    embedder: Any | None = None,
+    vector_store: Any | None = None,
 ) -> PipelineDeps:
     unused: Any = object()
     return PipelineDeps(
         settings=settings,
         session_factory=session_factory,
         search_client=unused,
-        embedder=unused,
-        vector_store=unused,
+        embedder=embedder or unused,
+        vector_store=vector_store or unused,
         model=unused,
         discovery_agent=unused,
         qualification_agent=unused,

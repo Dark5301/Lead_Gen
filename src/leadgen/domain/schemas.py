@@ -906,6 +906,8 @@ class ContactList(ApiResponse):
     The saved contacts of one lead, in rank order.
     """
 
+    lead_id: uuid.UUID
+    contacts_status: ContactSearchStatus
     items: Annotated[
         list[ContactRead],
         Field(max_length=MAX_CONTACTS_PER_LEAD, repr=False),

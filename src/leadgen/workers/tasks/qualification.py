@@ -40,11 +40,19 @@ async def enrich_and_qualify_task(
         return
 
     if outcome.index_required:
-        await AsyncKicker[Any, Any](
-            TASK_INDEX,
-            broker=context.broker,
-            labels={},
-        ).kiq(str(lead_id))
+        try:
+            await AsyncKicker[Any, Any](
+                TASK_INDEX,
+                broker=context.broker,
+                labels={},
+            ).kiq(str(lead_id))
+        except Exception as exc:
+            _logger.warning(
+                "failed to kick task=%s lead_id=%s error_type=%s",
+                TASK_INDEX,
+                lead_id,
+                type(exc).__name__,
+            )
 
     if outcome.contacts_required:
         try:
@@ -55,7 +63,8 @@ async def enrich_and_qualify_task(
             ).kiq(str(lead_id))
         except Exception as exc:
             _logger.warning(
-                "failed to kick contacts lead_id=%s error_type=%s",
+                "failed to kick task=%s lead_id=%s error_type=%s",
+                TASK_CONTACTS,
                 lead_id,
                 type(exc).__name__,
             )

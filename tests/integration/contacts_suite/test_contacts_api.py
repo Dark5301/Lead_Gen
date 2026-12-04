@@ -11,16 +11,21 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from leadgen.api.v1.router import router
+from leadgen.clients.qdrant import lead_point_id
 from leadgen.config.settings import ApiConfig, Settings
 from leadgen.db.engine import session_scope
 from leadgen.db.models import Lead
 from leadgen.db.repositories.contacts import ContactRepository
+from leadgen.db.repositories.leads import LeadRepository
 from leadgen.domain.schemas import LeadDetail, LeadRead
 from leadgen.services.contacts import enrich_contacts
 from leadgen.services.deps import PipelineDeps
 
 from .support import (
+    FakeEmbedder,
     FakeEnricher,
+    FakeHit,
+    FakeVectorStore,
     FakeVerifier,
     build_deps,
     candidate,
@@ -85,7 +90,10 @@ async def test_get_returns_contacts_in_rank_order_with_no_store(
         )
     assert response.status_code == 200
     assert response.headers["Cache-Control"] == "no-store"
-    items = response.json()["items"]
+    body = response.json()
+    assert body["lead_id"] == str(lead_id)
+    assert body["contacts_status"] == "FOUND"
+    items = body["items"]
     assert [i["rank"] for i in items] == [1, 2]
     assert [i["email"] for i in items] == [_EMAIL, "coo@example.com"]
     assert items[0]["verification_status"] == "valid"
@@ -104,7 +112,11 @@ async def test_get_empty_list_for_lead_without_contacts(
             f"/v1/leads/{lead_id}/contacts", headers={"X-API-Key": _KEY}
         )
     assert response.status_code == 200
-    assert response.json() == {"items": []}
+    assert response.json() == {
+        "lead_id": str(lead_id),
+        "contacts_status": "NOT_REQUESTED",
+        "items": [],
+    }
 
 
 async def test_get_unknown_lead_is_404_and_bad_id_is_422(
@@ -137,6 +149,9 @@ async def test_forbidden_when_no_api_key_is_configured(
             )
             assert got.status_code == 403
             assert deleted.status_code == 403
+            assert (
+                got.json() == deleted.json() == {"detail": "contacts require api key"}
+            )
 
 
 @pytest.mark.parametrize("headers", [{}, {"X-API-Key": "wrong" * 8}])
@@ -219,3 +234,36 @@ async def test_openapi_exposes_contact_schemas_only_on_contact_routes(
         else:
             assert "ContactRead" not in dumped
             assert "ContactList" not in dumped
+
+
+async def test_lead_endpoints_never_return_contact_pii(
+    seeded: tuple[PipelineDeps, uuid.UUID], session_factory: Factory
+) -> None:
+    seeded_deps, lead_id = seeded
+    async with session_scope(session_factory) as session:
+        lead = (await LeadRepository(session).get_many([lead_id]))[0]
+        domain = lead.domain
+        await LeadRepository(session).mark_indexed(
+            lead_id, qdrant_point_id=lead_point_id(domain)
+        )
+    deps = build_deps(
+        seeded_deps.settings,
+        session_factory,
+        enricher=None,
+        embedder=FakeEmbedder(),
+        vector_store=FakeVectorStore([FakeHit(lead_id)]),
+    )
+    forbidden = (_EMAIL, "coo@example.com", "Ceo P", "Coo P", "linkedin.com/in")
+    paths = (
+        "/v1/leads",
+        "/v1/leads/search?q=automation",
+        f"/v1/leads/{lead_id}",
+        f"/v1/leads/{lead_id}/detail",
+    )
+    async with _client(deps) as client:
+        for path in paths:
+            response = await client.get(path, headers={"X-API-Key": _KEY})
+            assert response.status_code == 200, path
+            assert str(lead_id) in response.text, path
+            for needle in forbidden:
+                assert needle not in response.text, (path, needle)
