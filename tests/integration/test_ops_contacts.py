@@ -341,6 +341,156 @@ async def test_verify_rate_limit_is_raised(
     assert await _contacts(session_factory, lead_id) == []
 
 
+# --- I-R8: budget deferrals never use up the sweeper kicks ------------------
+
+
+class _Kicked:
+    def __init__(self) -> None:
+        self.contacts: list[uuid.UUID] = []
+
+    async def __call__(
+        self, _broker: object, task_name: str, subject_id: uuid.UUID
+    ) -> bool:
+        if task_name == names.TASK_CONTACTS:
+            self.contacts.append(subject_id)
+        return True
+
+
+async def _age(factory: Factory) -> None:
+    async with session_scope(factory) as session:
+        await session.execute(
+            text("UPDATE leads SET contacts_updated_at = now() - interval '3 hours'")
+        )
+
+
+async def _kicks_of(factory: Factory, lead_id: uuid.UUID) -> int:
+    async with session_scope(factory) as session:
+        lead = await session.get(Lead, lead_id)
+        assert lead is not None
+        return lead.contacts_kicks
+
+
+async def test_a_lead_waiting_for_budget_is_never_failed(
+    monkeypatch: pytest.MonkeyPatch,
+    worker_settings: Settings,
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    redis_client: Redis,
+) -> None:
+    ids = [
+        await _pending(session_factory, run_id, domain=domain)
+        for domain in ("first.com", "second.com")
+    ]
+    enricher = FakeEnricher([])
+    deps = make_deps(
+        contacts_settings(worker_settings, max_pending_kicks=1),
+        session_factory,
+        redis=redis_client,
+        budget=BudgetGuard(redis_client, BudgetConfig(hunter_search_daily=1)),
+        enricher=enricher,
+    )
+    kicked = _Kicked()
+    monkeypatch.setattr(sweeper, "_safe_kick", kicked)
+    context: Any = SimpleNamespace(broker=SimpleNamespace())
+
+    async def cycle() -> None:
+        """Sweep, then run the worker for every lead still waiting."""
+        await _age(session_factory)
+        await sweeper.sweep_stale(context, deps)
+        for lead_id in ids:
+            await enrich_contacts(deps, lead_id)
+
+    await cycle()
+    waiting = [
+        lead_id
+        for lead_id in ids
+        if (await _state(session_factory, lead_id))[0] == "PENDING"
+    ]
+    [second] = waiting
+    await cycle()
+
+    assert enricher.calls == 1
+    assert await _state(session_factory, second) == ("PENDING", 0)
+    assert await _kicks_of(session_factory, second) == 0
+
+    # The next UTC day: the budget key is gone.
+    [key] = await redis_client.keys("leadgen:budget:hunter_search:*")
+    await redis_client.delete(key)
+    kicked.contacts.clear()
+    await cycle()
+
+    assert kicked.contacts == [second]
+    assert enricher.calls == 2
+    assert await _state(session_factory, second) == ("NONE_FOUND", 1)
+
+
+@pytest.mark.parametrize("cap", [0, 100])
+async def test_both_budget_deferrals_give_the_kick_back(
+    worker_settings: Settings,
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    redis_client: Redis,
+    monkeypatch: pytest.MonkeyPatch,
+    cap: int,
+) -> None:
+    lead_id = await _pending(session_factory, run_id)
+    async with session_scope(session_factory) as session:
+        await session.execute(text("UPDATE leads SET contacts_kicks = 3"))
+    guard = BudgetGuard(redis_client, BudgetConfig(hunter_search_daily=cap))
+    if cap > 0:
+        # Passes the first check, then loses the race for the reservation.
+        async def refuse(_meter: str) -> bool:
+            return False
+
+        monkeypatch.setattr(guard, "reserve", refuse)
+    deps = make_deps(
+        contacts_settings(worker_settings),
+        session_factory,
+        redis=redis_client,
+        budget=guard,
+        enricher=FakeEnricher([]),
+    )
+
+    outcome = await enrich_contacts(deps, lead_id)
+
+    assert outcome.deferred
+    assert await _kicks_of(session_factory, lead_id) == 2
+
+
+@pytest.mark.parametrize(
+    ("status", "kicks", "refunded", "left"),
+    [
+        (ContactSearchStatus.PENDING, 2, True, 1),
+        (ContactSearchStatus.PENDING, 0, False, 0),
+        (ContactSearchStatus.SEARCHING, 2, False, 2),
+        (ContactSearchStatus.FAILED, 2, False, 2),
+    ],
+)
+async def test_refund_kick(
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    status: ContactSearchStatus,
+    kicks: int,
+    refunded: bool,
+    left: int,
+) -> None:
+    lead_id = await seed_lead(session_factory, run_id, contacts_status=status)
+    async with session_scope(session_factory) as session:
+        await session.execute(
+            text("UPDATE leads SET contacts_kicks = :kicks"), {"kicks": kicks}
+        )
+    stamps = text("SELECT updated_at, contacts_updated_at FROM leads")
+    async with session_scope(session_factory) as session:
+        before = (await session.execute(stamps)).one()
+
+    async with session_scope(session_factory) as session:
+        assert await ContactRepository(session).refund_kick(lead_id) is refunded
+
+    assert await _kicks_of(session_factory, lead_id) == left
+    async with session_scope(session_factory) as session:
+        assert (await session.execute(stamps)).one() == before
+
+
 # --- I8: one search per lead at a time --------------------------------------
 
 

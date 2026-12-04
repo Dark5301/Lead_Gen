@@ -1,4 +1,5 @@
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy.exc import DBAPIError, OperationalError
 
 from leadgen.domain.errors import UpstreamError
@@ -19,4 +20,4 @@ def is_retryable(exc: BaseException) -> bool:
         return True
     if isinstance(exc, DBAPIError):
         return exc.connection_invalidated is True
-    return isinstance(exc, TimeoutError | RedisConnectionError)
+    return isinstance(exc, TimeoutError | RedisConnectionError | RedisTimeoutError)

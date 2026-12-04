@@ -1,7 +1,6 @@
 """Shared helpers of the command modules."""
 
 import argparse
-import asyncio
 import re
 import sys
 from collections.abc import AsyncGenerator
@@ -41,15 +40,6 @@ def collection_name(value: str) -> str:
             "use 3-63 lowercase letters, digits or underscores, starting with a letter"
         )
     return value
-
-
-async def confirm(question: str) -> bool:
-    """Ask for a typed "y" or "yes". No input (not a terminal) means no."""
-    try:
-        answer = await asyncio.to_thread(input, f"{question} [y/N] ")
-    except EOFError:
-        return False
-    return answer.strip().lower() in {"y", "yes"}
 
 
 def engine_for(settings: Settings) -> AsyncEngine:
@@ -99,7 +89,6 @@ __all__ = [
     "EXIT_USAGE",
     "Subparsers",
     "collection_name",
-    "confirm",
     "database",
     "engine_for",
     "err",

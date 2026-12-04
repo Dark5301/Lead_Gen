@@ -10,7 +10,11 @@ from leadgen.db.repositories.leads import LeadRepository
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import StaleStateError
 from leadgen.domain.policies import decide_outcome
-from leadgen.domain.schemas import ErrorLogEntry, QualificationResult
+from leadgen.domain.schemas import (
+    MAX_ERROR_MESSAGE_CHARS,
+    ErrorLogEntry,
+    QualificationResult,
+)
 from leadgen.services.compliance import match_disqualifiers
 from leadgen.services.deps import PipelineDeps
 from leadgen.services.enrichment import gather_documents, select_documents
@@ -94,17 +98,20 @@ async def enrich_and_qualify(
     )
 
     pipeline_cfg = deps.settings.pipeline
-    if match_disqualifiers(
+    matched = match_disqualifiers(
         documents,
         lead_domain=lead.domain,
         tokens=pipeline_cfg.disqualifier_tokens,
         min_matches=pipeline_cfg.disqualifier_min_matches,
-    ):
+    )
+    if matched:
+        message = "disqualifier tokens: " + ", ".join(matched)
         return await _fail_before_agent(
             deps,
             lead_id,
             error_type="ComplianceExcluded",
-            message="lead matched a disqualifier",
+            # Many long tokens could exceed what an error entry holds.
+            message=message[:MAX_ERROR_MESSAGE_CHARS],
             attempt=lead.attempt_count,
         )
 

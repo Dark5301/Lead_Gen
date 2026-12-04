@@ -197,3 +197,18 @@ def test_env_local_overrides_env(env: pytest.MonkeyPatch, tmp_path: Path) -> Non
 
     assert settings.qdrant.collection_name == "from_local"
     assert settings.embedding.dimension == 256
+
+
+@pytest.mark.parametrize("environment", ["production", "local"])
+def test_a_null_api_key_is_allowed_only_outside_production(
+    env: pytest.MonkeyPatch, environment: str
+) -> None:
+    env.setenv("LEADGEN_APP__ENVIRONMENT", environment)
+    env.setenv("LEADGEN_TELEMETRY__LOGFIRE_TOKEN", "logfire-test")
+    env.setenv("LEADGEN_API__API_KEY", "null")
+
+    if environment == "production":
+        with pytest.raises(ValidationError, match=r"api\.api_key is required"):
+            Settings()
+    else:
+        assert Settings().api.api_key is None

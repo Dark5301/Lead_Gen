@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 from qdrant_client.models import PayloadSchemaType
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from testcontainers.community.qdrant import QdrantContainer
 
 from leadgen.clients.qdrant import (
@@ -14,8 +15,20 @@ from leadgen.clients.qdrant import (
     build_vector_store,
     lead_point_id,
 )
-from leadgen.config.settings import QdrantConfig
+from leadgen.config.settings import QdrantConfig, Settings
+from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import UpstreamError, VectorStoreSchemaError
+from leadgen.services.vector_admin import (
+    ActiveCollectionError,
+    ReindexOutcome,
+    adopt,
+    drop,
+    expected_provenance,
+    recorded_collections,
+    reindex_into,
+)
+from tests.integration.contacts_suite.support import seed_lead
+from tests.support.pipeline import FakeEmbedder, make_deps
 
 DIM = 8
 
@@ -70,6 +83,54 @@ async def store(qdrant_url: str) -> AsyncIterator[LeadVectorStore]:
     await built.ensure_collection()
     yield built
     await built.aclose()
+
+
+# --- LG-011: provenance, reindex and drop against the real server -----------
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_collection_lifecycle_end_to_end(
+    qdrant_url: str,
+    worker_settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
+    run_id: uuid.UUID,
+) -> None:
+    domains = [f"e{n}.com" for n in range(3)]
+    for domain in domains:
+        await seed_lead(
+            session_factory, run_id, domain=domain, status=LeadStatus.INDEXED
+        )
+    dimension = worker_settings.embedding.dimension
+    source_name, target_name = _unique_name(), _unique_name()
+    source = build_vector_store(_config(qdrant_url, source_name), dimension)
+    target = build_vector_store(_config(qdrant_url, target_name), dimension)
+    deps = make_deps(worker_settings, session_factory, embedder=FakeEmbedder(dimension))
+    expected = expected_provenance(worker_settings)
+    try:
+        await source.ensure_collection()
+        for domain in domains:
+            await source.upsert_lead(
+                domain=domain, vector=[0.1] * dimension, payload=_payload(domain)
+            )
+        assert await source.points_count() == len(domains)
+
+        await adopt(session_factory, source, expected)
+        assert await recorded_collections(session_factory) == {source_name: expected}
+
+        outcome = await reindex_into(deps, target, batch_size=2)
+        assert outcome == ReindexOutcome(scanned=3, upserted=3)
+        assert await target.points_count() == len(domains)
+
+        with pytest.raises(ActiveCollectionError):
+            await drop(session_factory, source, active_name=source_name)
+        assert await source.collection_exists() is True
+
+        await drop(session_factory, target, active_name=source_name)
+        assert await target.collection_exists() is False
+        assert await recorded_collections(session_factory) == {source_name: expected}
+    finally:
+        await source.aclose()
+        await target.aclose()
 
 
 async def test_ensure_collection_is_idempotent(store: LeadVectorStore) -> None:

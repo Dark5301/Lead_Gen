@@ -1,7 +1,9 @@
 .git
 .venv
 tests
-.env*
+.env
+.env.*
+!.env.example
 **/__pycache__
 **/*.pyc
 .env.local

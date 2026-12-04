@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-_SRC = Path(__file__).resolve().parents[2] / "src" / "leadgen"
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_SRC = _REPO_ROOT / "src" / "leadgen"
 _FILES = sorted(_SRC.rglob("*.py"))
 _HUNTER = _SRC / "clients" / "contacts" / "hunter.py"
 _REQUEST_METHODS = frozenset(
@@ -174,3 +175,23 @@ def test_global_source_rules(path: Path) -> None:
 
 def test_scratch_package_does_not_exist() -> None:
     assert not (_SRC / "scratch").exists()
+
+
+@pytest.mark.parametrize(
+    ("name", "required"),
+    [
+        (
+            ".gitignore",
+            (".env", ".env.*", "!.env.example", ".env.local", "compose.env"),
+        ),
+        (".dockerignore", (".env", ".env.*", "!.env.example", "compose.env")),
+    ],
+)
+def test_env_files_are_ignored_but_the_example_is_kept(
+    name: str, required: tuple[str, ...]
+) -> None:
+    lines = (_REPO_ROOT / name).read_text(encoding="utf-8").splitlines()
+
+    assert set(required) <= set(lines)
+    # A later pattern wins, so the exception must follow the pattern it undoes.
+    assert lines.index("!.env.example") > lines.index(".env.*")

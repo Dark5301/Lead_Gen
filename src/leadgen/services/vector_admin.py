@@ -82,6 +82,12 @@ class CollectionStatus:
     provenance: Provenance | None
 
 
+@dataclass(frozen=True, slots=True)
+class ReindexOutcome:
+    scanned: int
+    upserted: int
+
+
 def expected_provenance(settings: Settings) -> Provenance:
     return Provenance(
         embedding_model=settings.embedding.model,
@@ -177,32 +183,35 @@ async def reindex_into(
     target_store: ManagedStore,
     *,
     batch_size: int = DEFAULT_REINDEX_BATCH_SIZE,
-) -> int:
+) -> ReindexOutcome:
     """
     Embed every INDEXED lead again and store it in ``target_store``.
 
     Postgres is not modified: a lead's point id depends only on its domain.
-    Safe to run again after a failure. Returns the number of leads written.
+    Safe to run again after a failure. Returns how many leads were read and
+    how many points were written.
     """
     await target_store.ensure_collection()
     await verify_provenance(
         deps.session_factory, target_store, expected_provenance(deps.settings)
     )
 
-    written = 0
+    scanned = 0
+    upserted = 0
     after = None
     while True:
         async with session_scope(deps.session_factory) as session:
             leads = await LeadRepository(session).indexed_after(after, limit=batch_size)
         if not leads:
-            return written
+            return ReindexOutcome(scanned=scanned, upserted=upserted)
+        scanned += len(leads)
         points = [build_point(lead) for lead in leads]
         vectors = await deps.embedder.embed([point.text for point in points])
         for point, vector in zip(points, vectors, strict=True):
             await target_store.upsert_lead(
                 domain=point.domain, vector=vector, payload=point.payload
             )
-        written += len(leads)
+            upserted += 1
         after = leads[-1].id
 
 
@@ -254,6 +263,7 @@ __all__ = [
     "ManagedStore",
     "Provenance",
     "ReindexDeps",
+    "ReindexOutcome",
     "adopt",
     "check_provenance",
     "collection_status",

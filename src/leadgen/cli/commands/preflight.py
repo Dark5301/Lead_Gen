@@ -9,6 +9,7 @@ import argparse
 import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Final
+from urllib.parse import urlsplit
 
 import openai
 
@@ -23,12 +24,22 @@ from leadgen.cli.commands import (
     vector_store,
 )
 from leadgen.clients.embeddings import build_embedder
-from leadgen.config.settings import Settings, is_reasoning_model
+from leadgen.config.settings import (
+    OPENAI_DEFAULT_BASE_URL,
+    Settings,
+    is_reasoning_model,
+)
 from leadgen.domain.errors import DomainError
 from leadgen.services.vector_admin import check_provenance, expected_provenance
 
 CHECK_TIMEOUT_S: Final[float] = 60.0
 _PROBE_TOKENS: Final[int] = 16
+
+
+def _host(base_url: object | None) -> str:
+    """Only the host: a base URL's path or user info may hold a secret."""
+    url = str(base_url) if base_url else OPENAI_DEFAULT_BASE_URL
+    return urlsplit(url).hostname or "unknown"
 
 
 async def _postgres(settings: Settings) -> str:
@@ -117,6 +128,8 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
         ("chat", _chat),
         ("qdrant", _qdrant),
     ]
+    out(f"host  llm: {_host(settings.llm.base_url)}")
+    out(f"host  embedding: {_host(settings.embedding.base_url)}")
     passed = True
     for name, check in checks:
         if name == "chat" and args.skip_chat:

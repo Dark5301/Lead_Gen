@@ -10,10 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from leadgen.config.settings import PipelineConfig, Settings
 from leadgen.db.engine import session_scope
 from leadgen.db.models import Lead, Run
+from leadgen.db.repositories.runs import RunRepository
 from leadgen.domain.contacts import ContactSearchStatus
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import NoValidDomainsError
-from leadgen.domain.schemas import SeedRunRequest
+from leadgen.domain.schemas import MAX_ERROR_MESSAGE_CHARS, SeedRunRequest
 from leadgen.services.discovery import discover_run
 from leadgen.services.qualification import enrich_and_qualify
 from leadgen.services.runs import create_run
@@ -78,7 +79,52 @@ async def test_a_disqualified_lead_fails_without_model_or_contacts(
     assert entry["error_type"] == "ComplianceExcluded"
     assert entry["stage"] == "enrichment"
     assert entry["retryable"] is False
-    assert "solicitation" not in entry["message"]
+    assert entry["message"] == "disqualifier tokens: no solicitation"
+
+
+async def test_the_message_lists_matched_tokens_in_config_order(
+    worker_settings: Settings, session_factory: Factory, run_id: uuid.UUID
+) -> None:
+    lead_id = await seed_lead(
+        session_factory, run_id, domain="acme.com", status=LeadStatus.DISCOVERED
+    )
+    deps = make_deps(
+        _with_pipeline(
+            worker_settings,
+            disqualifier_tokens=("zebra farm", "never mentioned", "acme"),
+        ),
+        session_factory,
+        search=FakeSearch(
+            [document("https://acme.com/", f"{EVIDENCE} Acme runs a zebra farm.")]
+        ),
+    )
+
+    await enrich_and_qualify(deps, lead_id)
+
+    [entry] = (await _lead(session_factory, lead_id)).error_logs
+    assert entry["message"] == "disqualifier tokens: zebra farm, acme"
+
+
+async def test_a_very_long_token_list_still_fails_the_lead_cleanly(
+    worker_settings: Settings, session_factory: Factory, run_id: uuid.UUID
+) -> None:
+    lead_id = await seed_lead(
+        session_factory, run_id, domain="acme.com", status=LeadStatus.DISCOVERED
+    )
+    tokens = tuple(f"token{n:02d} " + "x" * 32 for n in range(50))
+    deps = make_deps(
+        _with_pipeline(worker_settings, disqualifier_tokens=tokens),
+        session_factory,
+        search=FakeSearch(
+            [document("https://acme.com/", f"{EVIDENCE} {' '.join(tokens)}")]
+        ),
+    )
+
+    outcome = await enrich_and_qualify(deps, lead_id)
+
+    assert outcome.status is LeadStatus.FAILED
+    [entry] = (await _lead(session_factory, lead_id)).error_logs
+    assert len(entry["message"]) == MAX_ERROR_MESSAGE_CHARS
 
 
 async def test_third_party_pages_do_not_disqualify(
@@ -153,3 +199,48 @@ async def test_an_exclusion_added_later_still_applies(
     async with session_scope(session_factory) as session:
         domains = (await session.scalars(select(Lead.domain))).all()
     assert list(domains) == ["acme.com"]
+
+
+async def test_platform_domains_are_never_seeds(
+    worker_settings: Settings, session_factory: Factory
+) -> None:
+    deps = make_deps(worker_settings, session_factory)
+
+    created = await create_run(
+        deps, SeedRunRequest(mode="seed", seed_domains=["linkedin.com", "acme.com"])
+    )
+    outcome = await discover_run(deps, created.run_id)
+
+    assert created.accepted_count == 1
+    assert created.rejected_inputs == ["linkedin.com"]
+    assert outcome.inserted == 1
+    async with session_scope(session_factory) as session:
+        assert (await session.scalars(select(Lead.domain))).all() == ["acme.com"]
+
+
+async def test_only_platform_seeds_are_refused(
+    worker_settings: Settings, session_factory: Factory
+) -> None:
+    deps = make_deps(worker_settings, session_factory)
+
+    with pytest.raises(NoValidDomainsError) as info:
+        await create_run(
+            deps,
+            SeedRunRequest(mode="seed", seed_domains=["linkedin.com", "github.com"]),
+        )
+
+    assert info.value.rejected == ["linkedin.com", "github.com"]
+
+
+async def test_discovery_drops_platform_seeds_from_a_stored_run(
+    worker_settings: Settings, session_factory: Factory
+) -> None:
+    # Stored before platforms were refused at creation.
+    async with session_scope(session_factory) as session:
+        run = await RunRepository(session).create(
+            SeedRunRequest(mode="seed", seed_domains=["linkedin.com", "acme.com"])
+        )
+
+    outcome = await discover_run(make_deps(worker_settings, session_factory), run.id)
+
+    assert outcome.inserted == 1

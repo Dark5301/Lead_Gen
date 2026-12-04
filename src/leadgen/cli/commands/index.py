@@ -11,7 +11,6 @@ from leadgen.cli.commands import (
     EXIT_USAGE,
     Subparsers,
     collection_name,
-    confirm,
     database,
     err,
     out,
@@ -88,20 +87,28 @@ async def reindex(args: argparse.Namespace, settings: Settings) -> int:
         async with session_scope(session_factory) as session:
             total = await LeadRepository(session).count_in_status(LeadStatus.INDEXED)
         out(f"indexed leads: {total}")
-        if not args.yes and not await confirm(
-            f"Embed {total} leads into {args.target} with {settings.embedding.model}?"
-        ):
-            err("aborted")
-            return EXIT_FAILED
+        if not args.yes:
+            err(
+                f"pass --yes to embed them into {args.target} "
+                f"with {settings.embedding.model}"
+            )
+            return EXIT_USAGE
         embedder = build_embedder(settings.embedding)
         try:
             async with vector_store(settings, args.target) as store:
-                written = await reindex_into(
+                outcome = await reindex_into(
                     _ReindexDeps(settings, session_factory, embedder), store
                 )
+                actual = await store.points_count()
         finally:
             await embedder.aclose()
-    out(f"reindexed {written} leads into {args.target}")
+        # Counted again: leads may have been indexed while this ran.
+        async with session_scope(session_factory) as session:
+            expected = await LeadRepository(session).count_in_status(LeadStatus.INDEXED)
+    out(f"reindexed {outcome.upserted} leads into {args.target}")
+    if actual != expected:
+        err(f"count mismatch: points={actual} indexed leads={expected}")
+        return EXIT_FAILED
     return EXIT_OK
 
 
@@ -119,7 +126,7 @@ async def drop_collection(args: argparse.Namespace, settings: Settings) -> int:
             )
     except ActiveCollectionError as exc:
         err(str(exc))
-        return EXIT_FAILED
+        return EXIT_USAGE
     out(f"dropped {args.collection}")
     return EXIT_OK
 
@@ -142,7 +149,7 @@ def register(commands: Subparsers) -> None:
         "reindex", help="embed all indexed leads into another collection"
     )
     rebuild.add_argument("--target", type=collection_name, required=True)
-    rebuild.add_argument("--yes", action="store_true", help="do not ask to confirm")
+    rebuild.add_argument("--yes", action="store_true", help="required to start")
     rebuild.set_defaults(handler=reindex)
 
     remove = actions.add_parser("drop", help="delete a retired collection")

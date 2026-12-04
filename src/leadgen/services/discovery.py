@@ -17,13 +17,9 @@ from leadgen.domain.schemas import (
     SectorRunRequest,
     SeedRunRequest,
 )
-from leadgen.services.compliance import is_excluded
+from leadgen.services.compliance import excluded_domains, is_excluded
 from leadgen.services.deps import PipelineDeps
-from leadgen.utils.domains import (
-    PLATFORM_DOMAINS,
-    normalize_domain,
-    normalize_many,
-)
+from leadgen.utils.domains import normalize_domain, normalize_many
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,7 +74,7 @@ async def _discover_sector_domains(
 
     domains: list[NormalizedDomain] = []
     seen: set[NormalizedDomain] = set()
-    never = PLATFORM_DOMAINS | frozenset(deps.settings.pipeline.exclude_domains)
+    never = excluded_domains(deps.settings.pipeline.exclude_domains)
 
     for query, result in succeeded:
         excluded = set(query.exclude_domains)
@@ -145,7 +141,7 @@ async def discover_run(
 
     if isinstance(request, SeedRunRequest):
         # Checked again here: the exclusion list may have changed since create.
-        excluded = frozenset(deps.settings.pipeline.exclude_domains)
+        excluded = excluded_domains(deps.settings.pipeline.exclude_domains)
         domains = [
             domain
             for domain in normalize_many(request.seed_domains)[0]

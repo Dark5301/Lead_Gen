@@ -2,12 +2,12 @@
 
 import csv
 import io
-from collections.abc import Sequence
+import json
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 from leadgen.db.engine import session_scope
-from leadgen.db.models import Lead
 from leadgen.db.repositories.leads import LeadRepository
 from leadgen.domain.schemas import LeadExportParams
 from leadgen.services.deps import PipelineDeps
@@ -45,35 +45,37 @@ def _safe_cell(value: str) -> str:
 
 
 def _text(value: object) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    return str(value)
+    return "" if value is None else str(value)
 
 
-def _row(lead: Lead) -> list[str]:
-    qualification = lead.qualification or {}
-    pain_points = qualification.get("pain_points_detected") or []
+def _pain_points(raw: str | None) -> str:
+    """``raw`` is the JSON array as Postgres returns it, in text form."""
+    points = [] if raw is None else json.loads(raw) or []
+    return PAIN_POINT_SEPARATOR.join(str(point) for point in points)
+
+
+def _row(lead: Mapping[str, Any]) -> list[str]:
+    indexed_at = lead["indexed_at"]
     values: tuple[object, ...] = (
-        lead.id,
-        lead.domain,
-        lead.status.value,
-        lead.ai_readiness_score,
-        qualification.get("company_name"),
-        qualification.get("estimated_tech_maturity"),
-        qualification.get("needs_automation"),
-        PAIN_POINT_SEPARATOR.join(str(point) for point in pain_points),
-        qualification.get("personalized_pitch_angle"),
-        lead.contacts_status.value,
-        lead.run_id,
-        lead.created_at.isoformat(),
-        None if lead.indexed_at is None else lead.indexed_at.isoformat(),
+        lead["lead_id"],
+        lead["domain"],
+        lead["status"].value,
+        lead["ai_readiness_score"],
+        lead["company_name"],
+        lead["estimated_tech_maturity"],
+        # Already "true" or "false": Postgres returned the value as text.
+        lead["needs_automation"],
+        _pain_points(lead["pain_points_detected"]),
+        lead["personalized_pitch_angle"],
+        lead["contacts_status"].value,
+        lead["run_id"],
+        lead["created_at"].isoformat(),
+        None if indexed_at is None else indexed_at.isoformat(),
     )
     return [_safe_cell(_text(value)) for value in values]
 
 
-def render_csv(leads: Sequence[Lead]) -> bytes:
+def render_csv(leads: Sequence[Mapping[str, Any]]) -> bytes:
     """UTF-8 with a byte order mark and CRLF line ends, so Excel reads it."""
     buffer = io.StringIO(newline="")
     writer = csv.writer(buffer, lineterminator="\r\n")
@@ -92,7 +94,7 @@ async def leads_csv(deps: PipelineDeps, params: LeadExportParams) -> LeadExport:
             contacts_status=params.contacts_status,
             limit=max_rows + 1,
         )
-    kept = leads[:max_rows]
+    kept = [{str(key): value for key, value in row.items()} for row in leads[:max_rows]]
     return LeadExport(
         content=render_csv(kept), rows=len(kept), truncated=len(leads) > max_rows
     )

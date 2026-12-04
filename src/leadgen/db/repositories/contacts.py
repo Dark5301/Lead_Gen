@@ -431,6 +431,21 @@ class ContactRepository:
         result = await self._session.execute(stmt)
         return [(lead_id, attempts) for lead_id, attempts in result.all()]
 
+    async def refund_kick(self, lead_id: uuid.UUID) -> bool:
+        """
+        Give back one sweeper kick for a search that the budget deferred.
+
+        Only a PENDING lead with a kick to give back is changed. This is the
+        one write on ``leads`` that leaves both timestamps alone, so the
+        refund does not delay the lead's next turn.
+        """
+        stmt = text(
+            "UPDATE leads SET contacts_kicks = GREATEST(contacts_kicks - 1, 0) "
+            "WHERE id = :id AND contacts_status = 'PENDING' AND contacts_kicks > 0 "
+            "RETURNING id"
+        ).bindparams(id=lead_id)
+        return await self._session.scalar(stmt) is not None
+
     async def claim_stale_pending(
         self,
         *,

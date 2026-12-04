@@ -17,6 +17,7 @@ from leadgen.services.deps import build_pipeline_deps, close_pipeline_deps
 from leadgen.services.vector_admin import (
     ActiveCollectionError,
     Provenance,
+    ReindexOutcome,
     adopt,
     check_provenance,
     drop,
@@ -126,7 +127,7 @@ async def test_reindex_copies_indexed_leads_and_leaves_postgres_alone(
     written = await reindex_into(deps, target, batch_size=2)
     again = await reindex_into(deps, target, batch_size=2)
 
-    assert written == again == 5
+    assert written == again == ReindexOutcome(scanned=5, upserted=5)
     assert set(server.collections["next_one"]) == {
         lead_point_id(f"i{n}.com") for n in range(5)
     }

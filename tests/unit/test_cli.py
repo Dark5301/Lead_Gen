@@ -58,6 +58,7 @@ def test_help_needs_no_configuration(
         ["index", "reindex", "--target", "Bad-Name"],
         ["index", "drop", "--collection", "old_one"],
         ["contacts", "backfill", "--limit", "0"],
+        ["contacts", "backfill", "--limit", "5001"],
         ["contacts", "backfill", "--min-score", "11"],
         ["contacts", "backfill", "--run-id", "not-a-uuid"],
     ],
@@ -103,4 +104,17 @@ def test_drop_requires_the_name_twice(
 
     assert code == 2
     assert "--confirm" in capsys.readouterr().err
+    get_settings.cache_clear()
+
+
+@pytest.mark.parametrize("limit", ["1", "5000"])
+def test_backfill_limit_bounds_are_accepted(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], limit: str
+) -> None:
+    _configure(monkeypatch)
+
+    # Refused for being disabled, so the limit itself was parsed.
+    assert cli.main(["contacts", "backfill", "--limit", limit, "--yes"]) == 2
+
+    assert "contacts are disabled" in capsys.readouterr().err
     get_settings.cache_clear()

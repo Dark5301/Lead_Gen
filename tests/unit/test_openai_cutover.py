@@ -10,11 +10,13 @@ from pydantic import SecretStr
 from pydantic_ai import Agent, models
 
 from leadgen.agents import models as agent_models
+from leadgen.agents.deps import DISCOVERY_TOTAL_TOKENS, QUALIFICATION_TOTAL_TOKENS
 from leadgen.agents.models import (
     REASONING_TOKEN_HEADROOM,
     build_chat_model,
     build_openai_client,
     model_settings,
+    usage_limits,
 )
 from leadgen.clients import embeddings
 from leadgen.config.settings import (
@@ -164,3 +166,27 @@ async def test_null_temperature_is_omitted(monkeypatch: pytest.MonkeyPatch) -> N
     _, body = await _request_body(monkeypatch, _llm(temperature=None))
 
     assert "temperature" not in body
+
+
+@pytest.mark.parametrize("total", [QUALIFICATION_TOTAL_TOKENS, DISCOVERY_TOTAL_TOKENS])
+@pytest.mark.parametrize(
+    ("model", "temperature", "extra"),
+    [
+        ("openai:o3-mini", None, 3 * REASONING_TOKEN_HEADROOM),
+        ("openai:gpt-4o-mini", 0.0, 0),
+    ],
+)
+def test_only_reasoning_models_get_a_larger_token_budget(
+    model: str, temperature: float | None, extra: int, total: int
+) -> None:
+    cfg = LLMConfig(
+        api_key=SecretStr("sk-test"),
+        model=model,
+        temperature=temperature,
+        agent_retries=2,
+    )
+
+    limits = usage_limits(cfg, total_tokens=total)
+
+    assert limits.request_limit == 3
+    assert limits.total_tokens_limit == total + extra

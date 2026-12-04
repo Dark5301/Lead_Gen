@@ -6,10 +6,9 @@ from collections.abc import Sequence
 from typing import Final
 
 from leadgen.cli.commands import (
-    EXIT_FAILED,
     EXIT_OK,
+    EXIT_USAGE,
     Subparsers,
-    confirm,
     database,
     err,
     out,
@@ -27,7 +26,7 @@ from leadgen.workers.broker import build_broker, register_tasks
 from leadgen.workers.kick import kick_contacts
 
 DEFAULT_BACKFILL_LIMIT: Final[int] = 100
-MAX_BACKFILL_LIMIT: Final[int] = 10_000
+MAX_BACKFILL_LIMIT: Final[int] = 5000
 
 
 def _score(value: str) -> int:
@@ -65,7 +64,7 @@ async def _kick_all(settings: Settings, lead_ids: Sequence[uuid.UUID]) -> int:
 async def backfill(args: argparse.Namespace, settings: Settings) -> int:
     if not settings.contacts.enabled and not args.dry_run:
         err("contacts are disabled")
-        return EXIT_FAILED
+        return EXIT_USAGE
 
     async with database(settings) as session_factory:
         candidates = await find_backfill_candidates(
@@ -79,13 +78,11 @@ async def backfill(args: argparse.Namespace, settings: Settings) -> int:
             for lead_id in candidates:
                 out(str(lead_id))
             return EXIT_OK
+        if not args.yes:
+            err("pass --yes to search contacts for these leads")
+            return EXIT_USAGE
         if not candidates:
             return EXIT_OK
-        if not args.yes and not await confirm(
-            f"Search contacts for {len(candidates)} leads?"
-        ):
-            err("aborted")
-            return EXIT_FAILED
         requested = await backfill_contacts(session_factory, candidates)
 
     kicked = await _kick_all(settings, requested)
@@ -130,7 +127,7 @@ def register(commands: Subparsers) -> None:
     fill.add_argument("--min-score", type=_score)
     fill.add_argument("--limit", type=_limit, default=DEFAULT_BACKFILL_LIMIT)
     fill.add_argument("--dry-run", action="store_true")
-    fill.add_argument("--yes", action="store_true", help="do not ask to confirm")
+    fill.add_argument("--yes", action="store_true", help="required unless --dry-run")
     fill.set_defaults(handler=backfill)
 
     drop_old = actions.add_parser(

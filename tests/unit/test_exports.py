@@ -2,24 +2,45 @@
 
 import csv
 import io
+import json
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 import pytest
+from sqlalchemy import Select
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from leadgen.db.models import Lead
+from leadgen.db.repositories.leads import LeadRepository
 from leadgen.domain.contacts import ContactSearchStatus
 from leadgen.domain.enums import LeadStatus
 from leadgen.services.exports import CSV_COLUMNS, render_csv
 
 _LEAD_ID = uuid.UUID("11111111-1111-1111-1111-111111111111")
 _CREATED = datetime(2026, 12, 4, 10, 30, tzinfo=UTC)
+_QUALIFICATION_KEYS = (
+    "company_name",
+    "estimated_tech_maturity",
+    "needs_automation",
+    "pain_points_detected",
+    "personalized_pitch_angle",
+)
+_QUALIFICATION: dict[str, Any] = {
+    "company_name": "Acme, Inc.",
+    "estimated_tech_maturity": "Legacy",
+    "needs_automation": True,
+    "pain_points_detected": ["Manual invoices", "No CRM"],
+    "personalized_pitch_angle": 'Say "hello"\nto automation',
+}
 
 
-def _lead(**overrides: Any) -> Lead:
-    values: dict[str, Any] = {
-        "id": _LEAD_ID,
+def _lead(
+    *, qualification: dict[str, Any] | None = _QUALIFICATION, **overrides: Any
+) -> dict[str, Any]:
+    """A row as ``export_rows`` returns it: JSON values come back as text."""
+    row: dict[str, Any] = {
+        "lead_id": _LEAD_ID,
         "domain": "acme.com",
         "status": LeadStatus.QUALIFIED,
         "ai_readiness_score": 8,
@@ -27,19 +48,14 @@ def _lead(**overrides: Any) -> Lead:
         "run_id": None,
         "created_at": _CREATED,
         "indexed_at": None,
-        "qualification": {
-            "company_name": "Acme, Inc.",
-            "estimated_tech_maturity": "Legacy",
-            "needs_automation": True,
-            "pain_points_detected": ["Manual invoices", "No CRM"],
-            "source_quotes": ["SECRET-QUOTE"],
-            "personalized_pitch_angle": 'Say "hello"\nto automation',
-            "reasoning": "SECRET-REASONING",
-        },
-        "error_logs": [{"message": "SECRET-ERROR"}],
     }
-    values.update(overrides)
-    return Lead(**values)
+    for key in _QUALIFICATION_KEYS:
+        value = (qualification or {}).get(key)
+        if value is not None and not isinstance(value, str):
+            value = json.dumps(value)
+        row[key] = value
+    row.update(overrides)
+    return row
 
 
 def _parse(content: bytes) -> list[list[str]]:
@@ -125,3 +141,45 @@ def test_ordinary_text_is_not_prefixed() -> None:
     row = _parse(render_csv([_lead()]))[1]
 
     assert not any(cell.startswith("'") for cell in row)
+
+
+class _Rows:
+    def mappings(self) -> _Rows:
+        return self
+
+    def all(self) -> list[object]:
+        return []
+
+
+class _CapturingSession:
+    def __init__(self) -> None:
+        self.statements: list[Select[Any]] = []
+
+    async def execute(self, statement: Select[Any]) -> _Rows:
+        self.statements.append(statement)
+        return _Rows()
+
+
+async def test_the_export_query_reads_only_the_exported_values() -> None:
+    session = _CapturingSession()
+
+    await LeadRepository(cast("AsyncSession", session)).export_rows(
+        status=None, min_score=None, run_id=None, contacts_status=None, limit=5
+    )
+
+    [statement] = session.statements
+    dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
+    sql = str(statement.compile(dialect=dialect))
+    assert "->>" in sql
+    assert "leads.error_logs" not in sql
+    assert [column.name for column in statement.selected_columns] == [
+        "lead_id",
+        "domain",
+        "status",
+        "ai_readiness_score",
+        "contacts_status",
+        "run_id",
+        "created_at",
+        "indexed_at",
+        *_QUALIFICATION_KEYS,
+    ]

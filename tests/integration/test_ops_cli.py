@@ -135,28 +135,40 @@ async def test_backfill_dry_run_lists_ids_and_changes_nothing(
     assert await redis_client.exists("leadgen") == 0
 
 
-async def test_backfill_needs_contacts_and_a_confirmation(
+@pytest.mark.parametrize(
+    ("enabled", "argv", "stdout", "stderr"),
+    [
+        (False, ("--yes",), "", "contacts are disabled"),
+        (False, (), "", "contacts are disabled"),
+        (True, (), "eligible leads: 2", "pass --yes"),
+        (True, ("--run-id", str(uuid.UUID(int=1))), "eligible leads: 0", "pass --yes"),
+    ],
+)
+async def test_backfill_refusals_exit_2_and_change_nothing(
     cli_env: pytest.MonkeyPatch,
     session_factory: Factory,
     eligible: tuple[uuid.UUID, uuid.UUID],
     redis_client: Redis,
     capsys: pytest.CaptureFixture[str],
+    enabled: bool,
+    argv: tuple[str, ...],
+    stdout: str,
+    stderr: str,
 ) -> None:
+    if enabled:
+        _enable_contacts(cli_env)
+
+    def never(_prompt: str = "") -> str:
+        raise AssertionError("the command must not prompt")
+
+    cli_env.setattr("builtins.input", never)
     before = await _states(session_factory)
 
-    assert await _leadgen("contacts", "backfill", "--yes") == 1
-    assert "contacts are disabled" in capsys.readouterr().err
+    assert await _leadgen("contacts", "backfill", *argv) == 2
 
-    _enable_contacts(cli_env)
-    cli_env.setattr("builtins.input", lambda _prompt: "n")
-    assert await _leadgen("contacts", "backfill") == 1
-    assert "aborted" in capsys.readouterr().err
-
-    def closed(_prompt: str) -> str:
-        raise EOFError
-
-    cli_env.setattr("builtins.input", closed)
-    assert await _leadgen("contacts", "backfill") == 1
+    output = capsys.readouterr()
+    assert output.out.strip() == stdout
+    assert stderr in output.err
     assert await _states(session_factory) == before
     assert await redis_client.exists("leadgen") == 0
 
@@ -260,11 +272,73 @@ async def test_index_adopt_reindex_status_and_drop(
     assert "matches_settings=yes" in status
 
     active = ("--collection", "qualified_leads", "--confirm", "qualified_leads")
-    assert await _leadgen("index", "drop", *active) == 1
+    assert await _leadgen("index", "drop", *active) == 2
     assert "active collection" in capsys.readouterr().err
     retired = ("--collection", "next_one", "--confirm", "next_one")
     assert await _leadgen("index", "drop", *retired) == 0
     assert set(server.collections) == {"qualified_leads"}
+
+
+async def _indexed(factory: Factory, run_id: uuid.UUID, *domains: str) -> None:
+    for domain in domains:
+        await seed_lead(factory, run_id, domain=domain, status=LeadStatus.INDEXED)
+
+
+async def test_reindex_without_yes_exits_2_and_writes_nothing(
+    cli_env: pytest.MonkeyPatch,
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    server = _use_memory_qdrant(cli_env)
+    await _indexed(session_factory, run_id, "a.com", "b.com")
+
+    def never(_prompt: str = "") -> str:
+        raise AssertionError("the command must not prompt")
+
+    cli_env.setattr("builtins.input", never)
+
+    assert await _leadgen("index", "reindex", "--target", "next_one") == 2
+
+    output = capsys.readouterr()
+    assert output.out.strip() == "indexed leads: 2"
+    assert "pass --yes" in output.err
+    assert server.collections == {}
+
+
+async def test_reindex_with_matching_counts_exits_0(
+    cli_env: pytest.MonkeyPatch,
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _use_memory_qdrant(cli_env)
+    await _indexed(session_factory, run_id, "a.com", "b.com")
+
+    assert await _leadgen("index", "reindex", "--target", "next_one", "--yes") == 0
+
+    output = capsys.readouterr()
+    assert "reindexed 2 leads into next_one" in output.out
+    assert "mismatch" not in output.err
+
+
+async def test_reindex_with_a_count_mismatch_exits_1(
+    cli_env: pytest.MonkeyPatch,
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    server = _use_memory_qdrant(cli_env)
+    await _indexed(session_factory, run_id, "a.com", "b.com")
+    # A leftover point that no lead accounts for, in an adopted collection.
+    await server.store("next_one").ensure_collection()
+    server.collections["next_one"][uuid.uuid4()] = None  # type: ignore[assignment]
+    assert await _leadgen("index", "adopt", "--collection", "next_one", "--yes") == 0
+    capsys.readouterr()
+
+    assert await _leadgen("index", "reindex", "--target", "next_one", "--yes") == 1
+
+    assert "count mismatch: points=3 indexed leads=2" in capsys.readouterr().err
 
 
 async def test_index_errors_exit_1(
@@ -377,7 +451,11 @@ async def test_preflight_passes_and_writes_nothing(
     assert await _leadgen("preflight") == 0
 
     lines = capsys.readouterr().out.splitlines()
-    assert [line.split()[:2] for line in lines] == [
+    assert lines[:2] == [
+        "host  llm: api.openai.com",
+        "host  embedding: api.openai.com",
+    ]
+    assert [line.split()[:2] for line in lines[2:]] == [
         ["ok", "postgres:"],
         ["ok", "redis:"],
         ["ok", "embeddings:"],
@@ -434,3 +512,30 @@ async def test_preflight_reports_every_failure_without_secrets(
         assert secret not in output.out + output.err
     assert len(upstreams.openai) == 1
     assert await _records(session_factory) == 0
+
+
+async def test_preflight_prints_only_the_host_of_custom_base_urls(
+    upstreams: _Upstreams,
+    cli_env: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cli_env.setenv(
+        "LEADGEN_LLM__BASE_URL",
+        "https://llm-user:llm-pass@llm.example.test:8443/private-llm/v1",
+    )
+    cli_env.setenv(
+        "LEADGEN_EMBEDDING__BASE_URL",
+        "https://emb-user:emb-pass@embed.example.test/private-embed/v1",
+    )
+    get_settings.cache_clear()
+
+    assert await _leadgen("preflight") == 0
+
+    output = capsys.readouterr()
+    assert output.out.splitlines()[:2] == [
+        "host  llm: llm.example.test",
+        "host  embedding: embed.example.test",
+    ]
+    everything = output.out + output.err
+    for hidden in ("-user", "-pass", "private-", "8443", "https://", "/v1"):
+        assert hidden not in everything

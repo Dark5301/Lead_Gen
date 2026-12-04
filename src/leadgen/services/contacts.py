@@ -276,31 +276,31 @@ async def _release_lock(redis: Redis, key: str, token: str) -> None:
         )
 
 
+async def _defer_for_budget(deps: PipelineDeps, lead_id: uuid.UUID) -> ContactsOutcome:
+    """Put an unclaimed search off without it counting against the lead."""
+    async with session_scope(deps.session_factory) as session:
+        await ContactRepository(session).refund_kick(lead_id)
+    return _skipped(lead_id, deferred=True)
+
+
 async def enrich_contacts(deps: PipelineDeps, lead_id: uuid.UUID) -> ContactsOutcome:
     """
     Find, filter, verify and save the decision-makers of one qualified lead.
 
     The provider is only called outside of any database session. When the
-    budget or Redis does not allow the search, it is deferred without using an
-    attempt, and the sweeper picks it up later.
+    budget does not allow the search, it is deferred without using an attempt
+    or a sweeper kick, and the sweeper picks it up later. Redis errors are
+    raised, so the task is retried.
     """
     enricher = deps.contact_enricher
     if enricher is None:
         return _skipped(lead_id)
     if await deps.budget.is_exhausted("hunter_search"):
-        return _skipped(lead_id, deferred=True)
+        return await _defer_for_budget(deps, lead_id)
 
     key = _lock_key(lead_id)
     token = str(uuid.uuid4())
-    try:
-        held = await deps.redis.set(key, token, nx=True, ex=CONTACTS_LOCK_TTL_S)
-    except RedisError as exc:
-        _logger.warning(
-            "failed to take contacts lock lead_id=%s error_type=%s",
-            lead_id,
-            type(exc).__name__,
-        )
-        return _skipped(lead_id, deferred=True)
+    held = await deps.redis.set(key, token, nx=True, ex=CONTACTS_LOCK_TTL_S)
     if not held:
         return _skipped(lead_id)
 
@@ -317,7 +317,7 @@ async def _search_contacts(
 ) -> ContactsOutcome:
     cfg = deps.settings.contacts
     if not await deps.budget.reserve("hunter_search"):
-        return _skipped(lead_id, deferred=True)
+        return await _defer_for_budget(deps, lead_id)
 
     try:
         async with session_scope(deps.session_factory) as session:

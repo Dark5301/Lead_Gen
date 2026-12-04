@@ -1,11 +1,13 @@
 """LG-011 U6: budget keys and lifetimes follow the UTC day."""
 
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, cast
 
 import pytest
 from redis.asyncio import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from leadgen.config.settings import BudgetConfig
 from leadgen.services.budget import (
@@ -15,6 +17,7 @@ from leadgen.services.budget import (
     budget_ttl_s,
     next_utc_midnight,
 )
+from leadgen.workers.exceptions import is_retryable
 
 _DAY_S = 86_400
 _IST = timezone(timedelta(hours=5, minutes=30))
@@ -100,15 +103,40 @@ async def test_recording_nothing_makes_no_call() -> None:
     assert redis.evals == []
 
 
-async def test_gates_fail_closed_and_bookkeeping_never_raises() -> None:
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda guard: guard.reserve("hunter_search"),
+        lambda guard: guard.is_exhausted("tavily"),
+        lambda guard: guard.halt("llm"),
+        lambda guard: guard.usage(),
+    ],
+    ids=["reserve", "is_exhausted", "halt", "usage"],
+)
+async def test_gates_raise_when_redis_is_down(
+    call: Callable[[BudgetGuard], Awaitable[object]],
+) -> None:
     guard = _guard(_BrokenRedis(), datetime(2026, 12, 4, tzinfo=UTC))
 
-    assert await guard.reserve("hunter_search") is False
-    assert await guard.is_exhausted("tavily") is True
+    with pytest.raises(RedisConnectionError):
+        await call(guard)
+
+
+async def test_bookkeeping_only_warns_when_redis_is_down(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    guard = _guard(_BrokenRedis(), datetime(2026, 12, 4, tzinfo=UTC))
+
     await guard.release("hunter_search")
     await guard.record("llm", 3)
-    with pytest.raises(RedisConnectionError):
-        await guard.usage()
+
+    assert "budget release failed meter=hunter_search" in caplog.text
+    assert "budget record failed meter=llm" in caplog.text
+
+
+@pytest.mark.parametrize("error", [RedisConnectionError, RedisTimeoutError])
+def test_redis_outages_are_retryable(error: type[Exception]) -> None:
+    assert is_retryable(error("down"))
 
 
 def test_meters_are_complete() -> None:

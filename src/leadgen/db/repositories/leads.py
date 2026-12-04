@@ -6,6 +6,7 @@ from typing import Any, Final
 from sqlalchemy import (
     ColumnElement,
     Integer,
+    RowMapping,
     Select,
     func,
     literal,
@@ -45,14 +46,23 @@ def _index_error_count_sql() -> ColumnElement[int]:
     )
 
 
-def _filtered(
-    stmt: Select[Lead],
+_EXPORTED_QUALIFICATION_KEYS: Final[tuple[str, ...]] = (
+    "company_name",
+    "estimated_tech_maturity",
+    "needs_automation",
+    "pain_points_detected",
+    "personalized_pitch_angle",
+)
+
+
+def _filtered[*Ts](
+    stmt: Select[*Ts],
     *,
     status: LeadStatus | None,
     min_score: int | None,
     run_id: uuid.UUID | None,
     contacts_status: ContactSearchStatus | None,
-) -> Select[Lead]:
+) -> Select[*Ts]:
     if status is not None:
         stmt = stmt.where(Lead.status == status)
     if min_score is not None:
@@ -362,16 +372,36 @@ class LeadRepository:
         run_id: uuid.UUID | None,
         contacts_status: ContactSearchStatus | None,
         limit: int,
-    ) -> list[Lead]:
-        """Return up to ``limit`` matching leads, newest first."""
+    ) -> list[RowMapping]:
+        """
+        Return up to ``limit`` matching leads for export, newest first.
+
+        Only the exported values are read: single keys are taken out of the
+        qualification as text, and error logs never leave the database.
+        """
         stmt = _filtered(
-            select(Lead).order_by(Lead.created_at.desc(), Lead.id.desc()).limit(limit),
+            select(
+                Lead.id.label("lead_id"),
+                Lead.domain,
+                Lead.status,
+                Lead.ai_readiness_score,
+                Lead.contacts_status,
+                Lead.run_id,
+                Lead.created_at,
+                Lead.indexed_at,
+                *(
+                    Lead.qualification[key].astext.label(key)
+                    for key in _EXPORTED_QUALIFICATION_KEYS
+                ),
+            )
+            .order_by(Lead.created_at.desc(), Lead.id.desc())
+            .limit(limit),
             status=status,
             min_score=min_score,
             run_id=run_id,
             contacts_status=contacts_status,
         )
-        return list((await self._session.scalars(stmt)).all())
+        return list((await self._session.execute(stmt)).mappings().all())
 
     async def indexed_after(
         self, after_id: uuid.UUID | None, *, limit: int

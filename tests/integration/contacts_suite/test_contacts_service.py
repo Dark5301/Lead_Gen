@@ -1,12 +1,10 @@
 import uuid
-from datetime import UTC, datetime
 
 import pytest
-from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from leadgen.config.settings import ContactsConfig, Settings
+from leadgen.config.settings import Settings
 from leadgen.db.engine import session_scope
 from leadgen.db.models import Lead
 from leadgen.db.repositories.contacts import ContactRepository
@@ -362,8 +360,3 @@ async def test_list_contacts_unknown_lead_is_none(
 ) -> None:
     deps = build_deps(worker_settings, session_factory, enricher=None)
     assert await list_contacts(deps, uuid.uuid4()) is None
-
-
-async def test_unused_imports_are_real() -> None:
-    assert ContactsConfig(enabled=True, hunter_api_key=SecretStr("k")).enabled
-    assert datetime.now(UTC).tzinfo is UTC

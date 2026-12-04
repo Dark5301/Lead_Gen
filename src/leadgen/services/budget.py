@@ -3,7 +3,8 @@ Daily upstream budgets, counted in Redis per UTC day.
 
 Hunter meters use a hard atomic reservation taken before each call. Tavily and
 LLM meters are soft caps: checked before work is claimed, recorded after calls.
-Every gate fails closed: if Redis cannot answer, nothing may be spent.
+Gates raise RedisError when Redis cannot answer, so nothing is spent and the
+task is retried. Bookkeeping after the fact only logs a warning.
 """
 
 import logging
@@ -112,25 +113,15 @@ class BudgetGuard:
         return int(await self._redis.eval(script, len(keys), *keys, *args))
 
     async def reserve(self, meter: Meter) -> bool:
-        """
-        Atomically take one unit. False when halted, over cap, or Redis fails.
-        """
+        """Atomically take one unit. False when halted or over the cap."""
         now = self._clock()
         counter, halt = self._keys(meter, now)
         cap = self._caps[meter]
-        try:
-            code = await self._eval(
-                _RESERVE_LUA,
-                [counter, halt],
-                [_NO_CAP if cap is None else cap, budget_ttl_s(now)],
-            )
-        except RedisError as exc:
-            _logger.warning(
-                "budget reserve failed meter=%s error_type=%s",
-                meter,
-                type(exc).__name__,
-            )
-            return False
+        code = await self._eval(
+            _RESERVE_LUA,
+            [counter, halt],
+            [_NO_CAP if cap is None else cap, budget_ttl_s(now)],
+        )
         return code == RESERVE_OK
 
     async def release(self, meter: Meter, amount: int = 1) -> None:
@@ -169,16 +160,8 @@ class BudgetGuard:
         return int(raw or 0), halted is not None
 
     async def is_exhausted(self, meter: Meter) -> bool:
-        """True when halted, at the cap, or when Redis cannot answer."""
-        try:
-            used, halted = await self._read(meter, self._clock())
-        except RedisError as exc:
-            _logger.warning(
-                "budget check failed meter=%s error_type=%s",
-                meter,
-                type(exc).__name__,
-            )
-            return True
+        """True when halted or at the cap."""
+        used, halted = await self._read(meter, self._clock())
         cap = self._caps[meter]
         return halted or (cap is not None and used >= cap)
 

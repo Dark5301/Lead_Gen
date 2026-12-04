@@ -51,10 +51,11 @@ def model_settings(cfg: LLMConfig, *, max_output_tokens: int) -> ModelSettings:
 
 
 def usage_limits(cfg: LLMConfig, *, total_tokens: int) -> UsageLimits:
-    return UsageLimits(
-        request_limit=1 + cfg.agent_retries,
-        total_tokens_limit=total_tokens,
-    )
+    request_limit = 1 + cfg.agent_retries
+    if is_reasoning_model(cfg.model):
+        # Every request may spend the whole headroom on hidden reasoning.
+        total_tokens += request_limit * REASONING_TOKEN_HEADROOM
+    return UsageLimits(request_limit=request_limit, total_tokens_limit=total_tokens)
 
 
 @dataclass(frozen=True, slots=True)

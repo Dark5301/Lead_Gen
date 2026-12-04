@@ -21,7 +21,7 @@ from leadgen.domain.schemas import (
     SectorRunRequest,
     SeedRunRequest,
 )
-from leadgen.services.compliance import is_excluded
+from leadgen.services.compliance import excluded_domains, is_excluded
 from leadgen.services.deps import PipelineDeps
 from leadgen.utils.domains import normalize_domain, normalize_many
 from leadgen.utils.text import truncate
@@ -54,12 +54,11 @@ def _split_excluded(
 ) -> tuple[list[NormalizedDomain], list[str]]:
     """Normalize seeds; invalid and excluded inputs are both rejected."""
     accepted, rejected = normalize_many(seeds)
-    if excludes:
-        for raw in seeds:
-            domain = normalize_domain(raw)
-            if domain is not None and is_excluded(domain, excludes):
-                rejected.append(truncate(raw, MAX_RAW_DOMAIN_CHARS))
-        accepted = [d for d in accepted if not is_excluded(d, excludes)]
+    for raw in seeds:
+        domain = normalize_domain(raw)
+        if domain is not None and is_excluded(domain, excludes):
+            rejected.append(truncate(raw, MAX_RAW_DOMAIN_CHARS))
+    accepted = [d for d in accepted if not is_excluded(d, excludes)]
     return accepted, rejected
 
 
@@ -69,7 +68,8 @@ async def create_run(
 ) -> RunCreateResponse:
     if isinstance(request, SeedRunRequest):
         accepted, rejected = _split_excluded(
-            request.seed_domains, frozenset(deps.settings.pipeline.exclude_domains)
+            request.seed_domains,
+            excluded_domains(deps.settings.pipeline.exclude_domains),
         )
         if not accepted:
             raise NoValidDomainsError(rejected)

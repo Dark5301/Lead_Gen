@@ -325,6 +325,10 @@ async def test_export_headers_filters_and_no_contact_data(
     [row] = _rows(filtered.content)
     assert row["lead_id"] == str(lead_id)
     assert row["company_name"] == "'=cmd()"
+    # Read out of the qualification by Postgres, as text.
+    assert row["needs_automation"] == "true"
+    assert row["pain_points"] == "Invoices are processed by hand"
+    assert row["estimated_tech_maturity"] == "Legacy"
     assert row["contacts_status"] == "FOUND"
     assert invalid.status_code == 422
     assert denied.status_code == 401
