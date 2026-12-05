@@ -56,7 +56,9 @@ def instrument_engine(engine: AsyncEngine) -> None:
     if key in _instrumented_engines:
         return
 
-    logfire.instrument_sqlalchemy(engine=engine.sync_engine)
+    # The instrumentation declares sqlalchemy<2.1 and refuses to start on 2.1.
+    # No release that logfire accepts lifts that cap yet; drop this when one does.
+    logfire.instrument_sqlalchemy(engine=engine.sync_engine, skip_dep_check=True)
 
     _instrumented_engines.add(key)
 

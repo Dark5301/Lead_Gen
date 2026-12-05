@@ -8,3 +8,5 @@ tests
 **/*.pyc
 .env.local
 compose.env
+ui.env
+frontend

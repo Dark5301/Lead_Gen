@@ -129,8 +129,12 @@ def test_instrument_engine_runs_once_per_engine(fake_logfire: MagicMock) -> None
     telemetry_mod.instrument_engine(second)
 
     assert fake_logfire.instrument_sqlalchemy.call_count == 2
-    fake_logfire.instrument_sqlalchemy.assert_any_call(engine=first.sync_engine)
-    fake_logfire.instrument_sqlalchemy.assert_any_call(engine=second.sync_engine)
+    fake_logfire.instrument_sqlalchemy.assert_any_call(
+        engine=first.sync_engine, skip_dep_check=True
+    )
+    fake_logfire.instrument_sqlalchemy.assert_any_call(
+        engine=second.sync_engine, skip_dep_check=True
+    )
 
 
 def test_instrument_app_excludes_health_probes(fake_logfire: MagicMock) -> None:

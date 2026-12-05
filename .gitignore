@@ -18,3 +18,11 @@ __pycache__/
 
 # Test specific files
 scratch/ 
+
+# Operator UI (frontend/)
+ui.env
+frontend/node_modules/
+frontend/.next/
+frontend/coverage/
+frontend/next-env.d.ts
+frontend/*.tsbuildinfo

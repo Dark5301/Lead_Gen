@@ -1,0 +1,10 @@
+node_modules
+.next
+coverage
+tests
+.env
+.env.*
+ui.env
+next-env.d.ts
+*.tsbuildinfo
+README.md
