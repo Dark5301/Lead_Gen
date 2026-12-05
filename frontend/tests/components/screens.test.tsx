@@ -1,12 +1,13 @@
 // T9: the list screens render the specified columns and never touch contacts.
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { LeadTable } from "@/components/leads/lead-table";
 import { leadsHref, parseLeadsState } from "@/components/leads/url-state";
 import { LaunchDrawer } from "@/components/runs/launch-drawer";
+import { RunDetailView } from "@/components/runs/run-detail-view";
 import { RunRow } from "@/components/runs/run-row";
-import type { RunListItem } from "@/lib/api/schemas";
+import type { LeadCounts, RunListItem, RunRead } from "@/lib/api/schemas";
 import { LEAD_ID, lead } from "./fixtures";
 import { json, mockBff, renderWithClient } from "./harness";
 
@@ -95,5 +96,47 @@ describe("T9 runs", () => {
 
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("no valid seed domains"));
     expect(screen.getByText("Rejected inputs (1)")).toBeInTheDocument();
+  });
+});
+
+describe("B1 run detail polling", () => {
+  afterEach(() => vi.useRealTimers());
+
+  const completed: RunRead["run"] = {
+    id: LEAD_ID,
+    status: "COMPLETED",
+    input_params: { mode: "seed", seed_domains: ["acme.com"], max_domains: 50 },
+    error: null,
+    created_at: lead.created_at,
+    updated_at: lead.created_at,
+    started_at: lead.created_at,
+    finished_at: lead.created_at,
+  };
+
+  async function openRun(leadCounts: LeadCounts) {
+    vi.useFakeTimers();
+    const calls = mockBff(() => json({ run: completed, lead_counts: leadCounts }));
+    renderWithClient(<RunDetailView runId={LEAD_ID} />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByText("View leads from this run")).toBeInTheDocument();
+    expect(calls).toHaveLength(1);
+    return calls;
+  }
+
+  it("keeps polling a completed run while a lead is still being processed", async () => {
+    const calls = await openRun({ ...counts, enriching: 1 });
+
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+
+    expect(calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("stops polling a completed run once every lead is terminal", async () => {
+    const calls = await openRun({ ...counts, indexed: 1, disqualified: 1, failed: 1 });
+
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+
+    expect(calls).toHaveLength(1);
   });
 });

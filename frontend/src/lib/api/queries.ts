@@ -20,6 +20,7 @@ import {
   runReadSchema,
   systemStatusSchema,
   type ContactList,
+  type LeadCounts,
   type RunInput,
 } from "./schemas";
 
@@ -29,6 +30,10 @@ export const RUN_LIST_IDLE_MS = 30_000;
 export const RUN_DETAIL_ACTIVE_MS = 3_000;
 export const CONTACT_POLL_MS = 5_000;
 export const MAX_CONTACT_POLLS = 36;
+
+// A run completes at the end of discovery, while its leads are still being
+// processed. `qualified` is left out: a lead can stay there after indexing errors.
+const inFlight = (s: RunStatus, c: LeadCounts) => isActiveRun(s) || c.discovered + c.enriching > 0;
 
 export interface LeadFilters {
   readonly status: LeadStatus | null;
@@ -72,7 +77,7 @@ export function useRuns(status: RunStatus | null) {
     getNextPageParam: (page) => page.next_cursor,
     placeholderData: keepPreviousData,
     refetchInterval: (query) =>
-      query.state.data?.pages.some((page) => page.items.some((run) => isActiveRun(run.status)))
+      query.state.data?.pages.some((p) => p.items.some((r) => inFlight(r.status, r.lead_counts)))
         ? RUN_LIST_ACTIVE_MS
         : RUN_LIST_IDLE_MS,
   });
@@ -83,7 +88,9 @@ export function useRun(runId: string) {
     queryKey: queryKeys.run(runId),
     queryFn: ({ signal }) => apiFetch(`/api/bff/runs/${runId}`, runReadSchema, { signal }),
     refetchInterval: (query) =>
-      query.state.data && isActiveRun(query.state.data.run.status) ? RUN_DETAIL_ACTIVE_MS : false,
+      query.state.data && inFlight(query.state.data.run.status, query.state.data.lead_counts)
+        ? RUN_DETAIL_ACTIVE_MS
+        : false,
   });
 }
 
