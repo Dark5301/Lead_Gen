@@ -110,14 +110,14 @@ async def test_find_candidates_sends_locked_params_and_header_only_key() -> None
     assert request.headers["X-API-KEY"] == _KEY
     assert _KEY not in str(request.url)
 
-    emails = [c.email for c in result]
+    emails = [c.email for c in result.candidates]
     assert emails == ["jane.doe@example.com", "odd@example.com"]
-    jane = result[0]
+    jane = result.candidates[0]
     assert jane.full_name == "Jane Doe"
     assert jane.phone == "+14155550100"
     assert jane.linkedin_url == "https://www.linkedin.com/in/janedoe"
     assert jane.provider_confidence == 95
-    odd = result[1]
+    odd = result.candidates[1]
     assert odd.phone is None
     assert odd.linkedin_url is None
     assert odd.provider_confidence is None
@@ -332,3 +332,27 @@ async def test_build_contact_clients_verifier_modes() -> None:
     assert only is not None
     assert only.verifier is None
     await only.enricher.aclose()
+
+
+# --- LG-013 U29: billing is one credit per email Hunter returns ---
+
+
+async def test_billed_counts_every_email_including_dropped_ones() -> None:
+    client = _client(lambda _r: httpx.Response(200, json=_search_payload()))
+
+    result = await client.find_candidates("example.com", persona=persona_for("smb"))
+    await client.aclose()
+
+    # Five emails came back; only two survive the client's own filtering.
+    assert len(result.candidates) == 2
+    assert result.billed == 5
+
+
+async def test_billed_is_zero_when_no_emails_come_back() -> None:
+    client = _client(lambda _r: httpx.Response(200, json={"data": {"emails": []}}))
+
+    result = await client.find_candidates("example.com", persona=persona_for("smb"))
+    await client.aclose()
+
+    assert result.candidates == []
+    assert result.billed == 0

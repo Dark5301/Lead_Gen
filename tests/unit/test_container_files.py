@@ -119,7 +119,7 @@ def _lines(path: str) -> list[str]:
         "- /app/.next/cache:uid=10002,gid=10002,mode=0700",
         "cap_drop:\n      - ALL",
         'security_opt:\n      - "no-new-privileges:true"',
-        "env_file:\n      - ui.env",
+        "env_file:\n      - path: ${UI_ENV_FILE:-ui.env}\n        required: true",
         "/api/health/self",
     ],
 )

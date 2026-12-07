@@ -5,9 +5,11 @@ from pydantic import TypeAdapter
 
 from leadgen.domain.schemas import Sha256Hex
 from leadgen.utils.text import (
+    LEGAL_SUFFIXES,
     normalize_for_match,
     quote_in_context,
     sha256_hex,
+    strip_legal_suffix,
     strip_markdown_noise,
     truncate,
 )
@@ -137,3 +139,66 @@ def test_sha256_hex_abc_known_vector() -> None:
         sha256_hex("abc")
         == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     )
+
+
+# --- LG-013 U22: legal suffix cleanup ---
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Acme LLC", "Acme"),
+        ("Acme Co., Ltd.", "Acme"),
+        ("Acme Holdings Pty Ltd", "Acme Holdings"),
+        ("The Coca-Cola Company", "The Coca-Cola Company"),
+        ("Inc", "Inc"),
+        ("Acme, Inc.", "Acme"),
+        ("Costco", "Costco"),
+        ("AB InBev", "AB InBev"),
+    ],
+)
+def test_strip_legal_suffix_spec_table(raw: str, expected: str) -> None:
+    assert strip_legal_suffix(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Acme Co. Inc.", "Acme"),
+        ("Acme Group Ltd", "Acme Group"),
+        ("Acme Holdings", "Acme Holdings"),
+        ("Acme Group", "Acme Group"),
+        ("Acme Company", "Acme Company"),
+        ("  Acme  Corp  ", "Acme"),
+        ("ACME GMBH", "ACME"),
+        ("Acme gmbh", "Acme"),
+        ("Acme,Inc.", "Acme"),
+        ("Muller & Sohn AG", "Muller & Sohn"),
+        ("A Ltd", "A Ltd"),
+        ("Acme-Inc", "Acme-Inc"),
+        ("Plc", "Plc"),
+        ("Bravo Pvt. Ltd.", "Bravo"),
+        ("Bravo Private Limited", "Bravo"),
+        ("Delta S.A.S.", "Delta"),
+    ],
+)
+def test_strip_legal_suffix_edges(raw: str, expected: str) -> None:
+    assert strip_legal_suffix(raw) == expected
+
+
+def test_a_suffix_inside_a_word_or_not_at_the_end_is_kept() -> None:
+    assert strip_legal_suffix("Incorporate Labs") == "Incorporate Labs"
+    assert strip_legal_suffix("Ltd Partners Group") == "Ltd Partners Group"
+    assert strip_legal_suffix("Banco Ag Supplies") == "Banco Ag Supplies"
+
+
+def test_strip_legal_suffix_is_idempotent() -> None:
+    for raw in ("Acme Co. Inc.", "Acme LLC", "Acme Holdings Pty Ltd", "Costco"):
+        once = strip_legal_suffix(raw)
+        assert strip_legal_suffix(once) == once
+
+
+def test_the_suffix_list_is_lowercase_and_unique() -> None:
+    assert all(s == s.lower() for s in LEGAL_SUFFIXES)
+    assert len(set(LEGAL_SUFFIXES)) == len(LEGAL_SUFFIXES)
+    assert not {"company", "group", "holdings"} & set(LEGAL_SUFFIXES)

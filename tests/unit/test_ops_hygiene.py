@@ -89,7 +89,7 @@ def test_http_requests_are_made_only_inside_the_hunter_get() -> None:
     assert sites == [("clients/contacts/hunter.py", "_get")]
 
 
-def test_only_hunter_builds_an_http_client() -> None:
+def test_only_hunter_and_the_host_probe_build_an_http_client() -> None:
     builders = {
         _relative(path)
         for path in _FILES
@@ -97,7 +97,7 @@ def test_only_hunter_builds_an_http_client() -> None:
         if isinstance(node, ast.Call)
         and ast.unparse(node.func) in {"httpx.AsyncClient", "httpx.Client"}
     }
-    assert builders == {"clients/contacts/hunter.py"}
+    assert builders == {"clients/contacts/hunter.py", "clients/probe.py"}
 
 
 def test_openai_instrumentation_is_gated_on_content_capture() -> None:

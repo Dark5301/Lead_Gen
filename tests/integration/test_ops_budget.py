@@ -20,8 +20,10 @@ from leadgen.db.models import Lead, Run
 from leadgen.db.repositories.runs import RunRepository
 from leadgen.domain.contacts import ContactSearchStatus
 from leadgen.domain.enums import LeadStatus, RunStatus
+from leadgen.domain.errors import UpstreamError
 from leadgen.domain.schemas import SectorRunRequest, SeedRunRequest
 from leadgen.services.budget import TTL_GRACE_S, BudgetGuard
+from leadgen.services.contacts import enrich_contacts
 from leadgen.services.discovery import discover_run
 from leadgen.services.qualification import enrich_and_qualify
 from leadgen.workers import names
@@ -359,3 +361,240 @@ async def test_sweeper_holds_back_work_the_budget_cannot_pay_for(
         (names.TASK_CONTACTS, pending),
     }
     assert "budget_deferred_phases=none" in caplog.text
+
+
+# --- LG-013 I27: Hunter credits (R21) ---------------------------------------
+
+
+async def test_a_multi_unit_reservation_fits_exactly_and_refuses_one_over(
+    redis_client: Redis,
+) -> None:
+    guard = _guard(redis_client, hunter_search_daily=10)
+
+    assert await guard.reserve("hunter_search", 6)
+    assert not await guard.reserve("hunter_search", 5)
+    assert (await _used(guard))["hunter_search"] == 6, "a refusal takes nothing"
+    assert await guard.reserve("hunter_search", 4)
+    assert (await _used(guard))["hunter_search"] == 10
+    assert not await guard.reserve("hunter_search", 1)
+
+
+async def test_a_halt_beats_a_reservation_that_would_fit(redis_client: Redis) -> None:
+    guard = _guard(redis_client, hunter_search_daily=100)
+    await guard.halt("hunter_search")
+
+    assert not await guard.reserve("hunter_search", 3)
+    assert (await _used(guard))["hunter_search"] == 0
+
+
+async def test_is_exhausted_takes_the_size_of_the_request(redis_client: Redis) -> None:
+    guard = _guard(redis_client, hunter_search_daily=10)
+    assert await guard.reserve("hunter_search", 8)
+
+    assert not await guard.is_exhausted("hunter_search")
+    assert not await guard.is_exhausted("hunter_search", need=2)
+    assert await guard.is_exhausted("hunter_search", need=3)
+    assert await guard.reserve("hunter_search", 2)
+    assert await guard.is_exhausted("hunter_search")
+
+
+async def test_a_meter_without_a_cap_is_never_exhausted_by_size(
+    redis_client: Redis,
+) -> None:
+    guard = _guard(redis_client)
+
+    assert not await guard.is_exhausted("tavily", need=1_000_000)
+
+
+async def test_concurrent_multi_unit_reservations_never_exceed_the_cap(
+    redis_client: Redis,
+) -> None:
+    guard = _guard(redis_client, hunter_search_daily=30)
+
+    results = await asyncio.gather(
+        *(guard.reserve("hunter_search", 10) for _ in range(20))
+    )
+
+    assert sum(results) == 3
+    assert (await _used(guard))["hunter_search"] == 30
+
+
+async def _search(
+    settings: Settings,
+    factory: Factory,
+    redis: Redis,
+    run_id: uuid.UUID,
+    *,
+    enricher: FakeEnricher,
+    cap: int,
+    limit: int,
+) -> tuple[BudgetGuard, Any]:
+    lead_id = await seed_lead(
+        factory,
+        run_id,
+        domain="contacts.com",
+        status=LeadStatus.INDEXED,
+        contacts_status=ContactSearchStatus.PENDING,
+    )
+    guard = _guard(redis, hunter_search_daily=cap)
+    deps = make_deps(
+        contacts_settings(settings, candidate_limit=limit),
+        factory,
+        redis=redis,
+        budget=guard,
+        enricher=enricher,
+    )
+    return guard, await enrich_contacts(deps, lead_id)
+
+
+async def test_hunter_reserves_candidate_limit_and_keeps_only_what_was_billed(
+    worker_settings: Settings,
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    redis_client: Redis,
+) -> None:
+    guard, outcome = await _search(
+        worker_settings,
+        session_factory,
+        redis_client,
+        run_id,
+        enricher=FakeEnricher([], billed=3),
+        cap=20,
+        limit=10,
+    )
+
+    assert not outcome.skipped
+    assert (await _used(guard))["hunter_search"] == 3
+
+
+async def test_zero_emails_billed_gives_the_whole_reservation_back(
+    worker_settings: Settings,
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    redis_client: Redis,
+) -> None:
+    guard, _ = await _search(
+        worker_settings,
+        session_factory,
+        redis_client,
+        run_id,
+        enricher=FakeEnricher([], billed=0),
+        cap=20,
+        limit=10,
+    )
+
+    assert (await _used(guard))["hunter_search"] == 0
+
+
+async def test_billing_is_capped_at_the_reservation(
+    worker_settings: Settings,
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    redis_client: Redis,
+) -> None:
+    guard, _ = await _search(
+        worker_settings,
+        session_factory,
+        redis_client,
+        run_id,
+        enricher=FakeEnricher([], billed=25),
+        cap=20,
+        limit=10,
+    )
+
+    assert (await _used(guard))["hunter_search"] == 10
+
+
+async def test_quota_exhausted_releases_every_reserved_credit_and_halts(
+    worker_settings: Settings,
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    redis_client: Redis,
+) -> None:
+    quota = UpstreamError(
+        service="contacts",
+        retryable=False,
+        status_code=429,
+        error_type="QuotaExhausted",
+    )
+
+    guard, outcome = await _search(
+        worker_settings,
+        session_factory,
+        redis_client,
+        run_id,
+        enricher=FakeEnricher([], errors=[quota]),
+        cap=20,
+        limit=10,
+    )
+
+    assert outcome.deferred
+    usage = {item.meter: item for item in await guard.usage()}
+    assert usage["hunter_search"].used == 0
+    assert usage["hunter_search"].halted
+
+
+async def test_a_search_that_does_not_fit_is_deferred_without_calling_hunter(
+    worker_settings: Settings,
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    redis_client: Redis,
+) -> None:
+    enricher = FakeEnricher([], billed=1)
+
+    guard, outcome = await _search(
+        worker_settings,
+        session_factory,
+        redis_client,
+        run_id,
+        enricher=enricher,
+        cap=9,
+        limit=10,
+    )
+
+    assert outcome.deferred
+    assert enricher.calls == 0
+    assert (await _used(guard))["hunter_search"] == 0
+
+
+async def test_the_sweeper_does_not_kick_contacts_when_a_search_cannot_fit(
+    worker_settings: Settings,
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    redis_client: Redis,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    pending = await seed_lead(
+        session_factory,
+        run_id,
+        domain="contacts.com",
+        status=LeadStatus.INDEXED,
+        contacts_status=ContactSearchStatus.PENDING,
+    )
+    await _age(session_factory)
+    budget = _guard(redis_client, hunter_search_daily=12)
+    assert await budget.reserve("hunter_search", 5)  # 7 credits left, limit is 10
+    kicks = _Kicks()
+    monkeypatch.setattr(sweeper, "_safe_kick", kicks)
+    deps = make_deps(
+        contacts_settings(worker_settings, candidate_limit=10),
+        session_factory,
+        enricher=FakeEnricher(),
+        budget=budget,
+    )
+    context: Any = SimpleNamespace(broker=SimpleNamespace())
+
+    await sweeper.sweep_stale(context, deps)
+
+    assert (names.TASK_CONTACTS, pending) not in kicks.calls
+    assert (await _lead(session_factory, pending)).contacts_kicks == 0
+    assert "contacts" in caplog.text
+    assert "budget_deferred_phases" in caplog.text
+
+    await budget.release("hunter_search", 5)  # 12 left: a search fits again
+    kicks.calls.clear()
+    await sweeper.sweep_stale(context, deps)
+
+    assert (names.TASK_CONTACTS, pending) in kicks.calls

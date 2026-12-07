@@ -9,7 +9,7 @@ from leadgen.agents.deps import (
 from leadgen.agents.errors import translate_agent_errors
 from leadgen.agents.models import AgentRun, model_settings, usage_limits
 from leadgen.config.settings import LLMConfig
-from leadgen.domain.schemas import CompanyQualification
+from leadgen.domain.schemas import CompanyQualification, CompanyQualificationV2Output
 from leadgen.utils.text import quote_in_context
 
 
@@ -54,6 +54,90 @@ async def run_qualification(
     cfg: LLMConfig,
     deps: QualificationDeps,
 ) -> AgentRun[CompanyQualification]:
+    async with translate_agent_errors():
+        result = await agent.run(
+            f"Company domain: {deps.domain}\n\n{deps.context}",
+            model=model,
+            deps=deps,
+            model_settings=model_settings(
+                cfg, max_output_tokens=QUALIFICATION_MAX_OUTPUT_TOKENS
+            ),
+            usage_limits=usage_limits(cfg, total_tokens=QUALIFICATION_TOTAL_TOKENS),
+        )
+    usage = result.usage
+    return AgentRun(
+        output=result.output,
+        model_name=cfg.model,
+        requests=usage.requests,
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+    )
+
+
+def build_qualification_agent_v2(
+    cfg: LLMConfig, prompt: str
+) -> Agent[QualificationDeps, CompanyQualificationV2Output]:
+    agent = Agent(
+        output_type=ToolOutput(
+            CompanyQualificationV2Output, name="submit_qualification"
+        ),
+        deps_type=QualificationDeps,
+        instructions=prompt,
+        retries=cfg.agent_retries,
+    )
+
+    @agent.output_validator
+    def check_citations(
+        ctx: RunContext[QualificationDeps], out: CompanyQualificationV2Output
+    ) -> CompanyQualificationV2Output:
+        documents = ctx.deps.documents
+
+        bad = [
+            i
+            for i, c in enumerate(out.source_quotes)
+            if c.document_index >= len(documents)
+        ]
+        if bad:
+            raise ModelRetry(
+                f"source_quotes at indices {bad} cite a document_index that "
+                "does not exist"
+            )
+
+        ungrounded = [
+            i
+            for i, c in enumerate(out.source_quotes)
+            if not quote_in_context(c.text, documents[c.document_index].normalized_text)
+        ]
+        if ungrounded:
+            raise ModelRetry(
+                f"source_quotes at indices {ungrounded} are not verbatim from "
+                "the cited document; copy exact text or remove them"
+            )
+
+        first_party_docs = [i for i, d in enumerate(documents) if d.is_first_party]
+        cited_first_party = sum(
+            documents[c.document_index].is_first_party for c in out.source_quotes
+        )
+        # With no first-party document there is nothing to ask the model for:
+        # the policy decides.
+        if first_party_docs and cited_first_party < ctx.deps.min_source_quotes:
+            raise ModelRetry(
+                f"need at least {ctx.deps.min_source_quotes} verbatim "
+                "source_quotes from first-party documents "
+                f"(document_index in {first_party_docs})"
+            )
+        return out
+
+    return agent
+
+
+async def run_qualification_v2(
+    agent: Agent[QualificationDeps, CompanyQualificationV2Output],
+    *,
+    model: Model,
+    cfg: LLMConfig,
+    deps: QualificationDeps,
+) -> AgentRun[CompanyQualificationV2Output]:
     async with translate_agent_errors():
         result = await agent.run(
             f"Company domain: {deps.domain}\n\n{deps.context}",

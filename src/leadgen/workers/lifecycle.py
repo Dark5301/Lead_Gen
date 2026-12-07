@@ -1,3 +1,7 @@
+import asyncio
+import contextlib
+import os
+import signal
 from typing import Annotated
 
 from taskiq import AsyncBroker, TaskiqDepends, TaskiqEvents, TaskiqState
@@ -6,6 +10,19 @@ from taskiq.abc.schedule_source import ScheduleSource
 from leadgen.config.settings import get_settings
 from leadgen.config.telemetry import configure_telemetry, instrument_engine
 from leadgen.services.deps import PipelineDeps, build_pipeline_deps, close_pipeline_deps
+from leadgen.workers.heartbeat import Heartbeat
+from leadgen.workers.names import HEARTBEAT_PATH
+
+
+async def _stop_heartbeat(state: TaskiqState) -> None:
+    task = getattr(state, "heartbeat", None)
+    try:
+        if isinstance(task, asyncio.Task):
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+    finally:
+        HEARTBEAT_PATH.unlink(missing_ok=True)
 
 
 def register_lifecycle(broker: AsyncBroker) -> None:
@@ -18,9 +35,19 @@ def register_lifecycle(broker: AsyncBroker) -> None:
         state.pipeline = await build_pipeline_deps(
             settings, on_engine=instrument_engine
         )
+        state.heartbeat = asyncio.create_task(
+            Heartbeat(
+                HEARTBEAT_PATH,
+                settings.worker.heartbeat_interval_s,
+                settings.worker.heartbeat_max_failures,
+                state.pipeline.redis.ping,
+                lambda: os.kill(os.getpid(), signal.SIGTERM),
+            ).run()
+        )
 
     async def _on_shutdown(state: TaskiqState) -> None:
         try:
+            await _stop_heartbeat(state)
             schedule_source = getattr(state, "schedule_source", None)
             if isinstance(schedule_source, ScheduleSource):
                 await schedule_source.shutdown()

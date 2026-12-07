@@ -25,7 +25,7 @@ from leadgen.db.repositories.runs import RunRepository
 from leadgen.domain.enums import LeadStatus, RunStatus
 from leadgen.domain.errors import UpstreamError
 from leadgen.domain.schemas import DiscoveryQuery, NormalizedDomain, SeedRunRequest
-from leadgen.services.deps import PipelineDeps, SearchClient, VectorStore
+from leadgen.services.deps import PipelineDeps, QualifierV1, SearchClient, VectorStore
 from leadgen.workers.kick import kick_discovery
 from leadgen.workers.names import TASK_INDEX, TASK_QUALIFY
 from tests.support.infra import UnlimitedBudget, memory_redis
@@ -147,9 +147,11 @@ def _deps(
             settings.llm,
             load_prompt("discovery", settings.qualification.prompt_version),
         ),
-        qualification_agent=build_qualification_agent(
-            settings.llm,
-            load_prompt("qualification", settings.qualification.prompt_version),
+        qualifier=QualifierV1(
+            build_qualification_agent(
+                settings.llm,
+                load_prompt("qualification", settings.qualification.prompt_version),
+            )
         ),
         llm_semaphore=asyncio.Semaphore(2),
     )

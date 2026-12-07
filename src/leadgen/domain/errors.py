@@ -103,16 +103,24 @@ class VectorStoreSchemaError(DomainError):
 class VectorStoreProvenanceError(VectorStoreSchemaError):
     """
     Raised when a collection's recorded embedding provenance does not match the
-    config, or a non-empty collection has no recorded provenance (unadopted).
+    config, a non-empty collection has no recorded provenance (unadopted), or a
+    legacy record has no embedding host (host_unrecorded).
     """
 
     def __init__(
         self,
         name: str,
         *,
-        reason: Literal["mismatch", "unadopted"] = "mismatch",
+        reason: Literal["mismatch", "unadopted", "host_unrecorded"] = "mismatch",
     ) -> None:
-        super().__init__(f"vector collection provenance mismatch: {name}")
+        if reason == "host_unrecorded":
+            message = (
+                f"vector collection {name} has no recorded embedding host; "
+                f"run: leadgen index adopt --collection {name} --yes"
+            )
+        else:
+            message = f"vector collection provenance mismatch: {name}"
+        super().__init__(message)
         self.name = name
         self.reason = reason
 

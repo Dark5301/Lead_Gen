@@ -62,6 +62,7 @@ async def status(args: argparse.Namespace, settings: Settings) -> int:
         out(
             f"{line} model={record.embedding_model} dimension={record.dimension} "
             f"distance={record.distance} "
+            f"host={record.embedding_host or 'unrecorded'} "
             f"matches_settings={'yes' if record == expected else 'no'}"
         )
     return EXIT_OK
@@ -76,7 +77,8 @@ async def adopt_collection(args: argparse.Namespace, settings: Settings) -> int:
         await adopt(session_factory, store, expected)
     out(
         f"adopted {args.collection} model={expected.embedding_model} "
-        f"dimension={expected.dimension} distance={expected.distance}"
+        f"dimension={expected.dimension} distance={expected.distance} "
+        f"host={expected.embedding_host}"
     )
     return EXIT_OK
 

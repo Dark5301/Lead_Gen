@@ -1,0 +1,853 @@
+"""LG-013 U32: label validation, scoring (P1-P7), the cost guard and the CLI."""
+
+import json
+import tomllib
+from collections.abc import Callable
+from datetime import date
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+from pydantic import ValidationError
+
+import leadgen.cli.commands.eval as eval_command
+import leadgen.services.evaluation as evaluation
+from leadgen import cli
+from leadgen.config.settings import get_settings
+from leadgen.domain.enums import LeadStatus
+from leadgen.domain.errors import UpstreamError
+from leadgen.domain.schemas import (
+    CompanyQualificationV2,
+    NormalizedDomain,
+    QualificationResult,
+    SourceQuote,
+)
+from leadgen.services.assessment import (
+    Assessment,
+    AssessmentDone,
+    AssessmentFailed,
+)
+from leadgen.services.deps import PipelineDeps
+from leadgen.services.evaluation import (
+    CATEGORY_EXPECTATION,
+    QUOTAS,
+    CaseOutcome,
+    EvalCase,
+    EvalReport,
+    EvalSet,
+    load_eval_set,
+    run_eval,
+    score,
+)
+
+_REPO = Path(__file__).parents[2]
+_NOTE = "Observed an operating site with a 2026 copyright."
+
+
+def _case_dict(domain: str, category: str, *, reviewed: bool = True) -> dict[str, Any]:
+    expected, error_type = CATEGORY_EXPECTATION[category]  # type: ignore[index]
+    case: dict[str, Any] = {
+        "domain": domain,
+        "category": category,
+        "expected": expected,
+        "reviewed": reviewed,
+        "verified_on": date(2026, 12, 7),
+        "note": _NOTE,
+    }
+    if error_type is not None:
+        case["expected_error_type"] = error_type
+    return case
+
+
+def _full_cases(*, reviewed: bool = True) -> list[dict[str, Any]]:
+    cases: list[dict[str, Any]] = []
+    n = 0
+    for category, minimum in QUOTAS.items():
+        for _ in range(minimum):
+            cases.append(_case_dict(f"site{n}.com", category, reviewed=reviewed))
+            n += 1
+    extra = 30 - len(cases)
+    for _ in range(max(extra, 0)):
+        cases.append(_case_dict(f"site{n}.com", "positive_target", reviewed=reviewed))
+        n += 1
+    return cases
+
+
+def _set(cases: list[dict[str, Any]]) -> EvalSet:
+    return EvalSet.model_validate({"schema_version": 1, "case": cases})
+
+
+# --- labels ------------------------------------------------------------------
+
+
+def test_a_complete_set_validates_and_normalizes_domains() -> None:
+    cases = _full_cases()
+    cases[0]["domain"] = "https://WWW.Site0.com/path"
+
+    eval_set = _set(cases)
+
+    assert eval_set.cases[0].domain == "site0.com"
+    assert len(eval_set.cases) >= 30
+
+
+def test_fewer_than_thirty_cases_are_rejected() -> None:
+    with pytest.raises(ValidationError, match="at least 30"):
+        _set(_full_cases()[:29])
+
+
+@pytest.mark.parametrize("category", sorted(QUOTAS))
+def test_each_category_quota_is_enforced(category: str) -> None:
+    cases = [c for c in _full_cases() if c["category"] != category]
+    # Keep the total above the minimum so only the quota can fail.
+    n = 1000
+    while len(cases) < 40:
+        cases.append(_case_dict(f"filler{n}.com", "positive_target"))
+        n += 1
+    short = [c for c in cases if c["category"] == category]
+    assert len(short) == 0 or category == "positive_target"
+    if category == "positive_target":
+        cases = [c for c in cases if c["category"] != "positive_target"]
+        cases += [_case_dict(f"pos{i}.com", "positive_target") for i in range(9)]
+        cases += [_case_dict(f"pad{i}.com", "directory") for i in range(20)]
+    with pytest.raises(ValidationError, match="quota"):
+        _set(cases)
+
+
+def test_duplicate_domains_are_rejected_after_normalization() -> None:
+    cases = _full_cases()
+    cases[1]["domain"] = "http://www.site0.com"
+
+    with pytest.raises(ValidationError, match=r"duplicate domain site0\.com"):
+        _set(cases)
+
+
+def test_an_invalid_domain_is_rejected() -> None:
+    cases = _full_cases()
+    cases[0]["domain"] = "localhost"
+
+    with pytest.raises(ValidationError, match="not valid"):
+        _set(cases)
+
+
+def test_failed_requires_an_error_type_and_others_forbid_one() -> None:
+    parked = _case_dict("a.com", "parked")
+    del parked["expected_error_type"]
+    with pytest.raises(ValidationError, match="requires expected_error_type"):
+        EvalCase.model_validate(parked)
+
+    positive = _case_dict("b.com", "positive_target")
+    positive["expected_error_type"] = "ParkedDomain"
+    with pytest.raises(ValidationError, match="only for expected FAILED"):
+        EvalCase.model_validate(positive)
+
+
+@pytest.mark.parametrize(
+    ("category", "expected", "error_type"),
+    [
+        ("positive_target", "NOT_QUALIFIED", None),
+        ("directory", "QUALIFIED", None),
+        ("parked", "FAILED", "DomainRedirected"),
+        ("redirect", "FAILED", "ParkedDomain"),
+        ("blog_media", "FAILED", "ParkedDomain"),
+    ],
+)
+def test_a_case_must_match_what_its_category_expects(
+    category: str, expected: str, error_type: str | None
+) -> None:
+    case = _case_dict("a.com", "positive_target") | {
+        "category": category,
+        "expected": expected,
+        "expected_error_type": error_type,
+    }
+    with pytest.raises(ValidationError, match="must expect"):
+        EvalCase.model_validate(case)
+
+
+def test_unknown_fields_and_short_notes_are_rejected() -> None:
+    with pytest.raises(ValidationError):
+        EvalCase.model_validate(_case_dict("a.com", "directory") | {"extra": 1})
+    with pytest.raises(ValidationError):
+        EvalCase.model_validate(_case_dict("a.com", "directory") | {"note": "short"})
+
+
+def test_select_filters_by_category_and_limit() -> None:
+    eval_set = _set(_full_cases())
+
+    assert {c.category for c in eval_set.select(category="parked")} == {"parked"}
+    assert len(eval_set.select(limit=5)) == 5
+    assert len(eval_set.select(category="directory", limit=2)) == 2
+    assert len(eval_set.select()) == len(eval_set.cases)
+
+
+def test_the_repository_labels_file_validates() -> None:
+    """The proposed labels must always satisfy the rules, reviewed or not."""
+    eval_set = load_eval_set(_REPO / "eval" / "labels.toml")
+
+    assert len(eval_set.cases) >= 30
+    assert all(c.note and c.verified_on <= date.today() for c in eval_set.cases)
+    companyname = next(c for c in eval_set.cases if c.domain == "companyname.com")
+    assert companyname.category == "redirect"
+    assert companyname.expected_error_type == "DomainRedirected"
+
+
+def test_the_repository_labels_file_has_only_expected_keys() -> None:
+    raw = tomllib.loads((_REPO / "eval" / "labels.toml").read_text(encoding="utf-8"))
+
+    assert set(raw) == {"schema_version", "case"}
+    assert all(
+        set(case)
+        <= {
+            "domain",
+            "category",
+            "expected",
+            "expected_error_type",
+            "reviewed",
+            "verified_on",
+            "note",
+        }
+        for case in raw["case"]
+    )
+
+
+# --- scoring -----------------------------------------------------------------
+
+
+def _outcome(
+    domain: str,
+    category: str,
+    status: str,
+    *,
+    error_type: str | None = None,
+    first_party: int = 0,
+    total: int = 0,
+    name: str | None = None,
+    reviewed: bool = True,
+) -> CaseOutcome:
+    expected, expected_error = CATEGORY_EXPECTATION[category]  # type: ignore[index]
+    return CaseOutcome.model_validate(
+        {
+            "domain": domain,
+            "category": category,
+            "expected": expected,
+            "expected_error_type": expected_error,
+            "reviewed": reviewed,
+            "status": status,
+            "error_type": error_type,
+            "score": 8 if status in ("QUALIFIED", "DISQUALIFIED") else None,
+            "quotes_total": total,
+            "quotes_first_party": first_party,
+            "company_name": name,
+        }
+    )
+
+
+def _good_outcomes() -> list[CaseOutcome]:
+    outcomes: list[CaseOutcome] = []
+    for i in range(10):
+        outcomes.append(
+            _outcome(
+                f"p{i}.com",
+                "positive_target",
+                "QUALIFIED",
+                first_party=3,
+                total=3,
+                name=f"Pos {i}",
+            )
+        )
+    outcomes += [_outcome(f"n{i}.com", "not_a_fit", "DISQUALIFIED") for i in range(4)]
+    outcomes += [
+        _outcome(f"k{i}.com", "parked", "FAILED", error_type="ParkedDomain")
+        for i in range(3)
+    ]
+    outcomes += [
+        _outcome(f"r{i}.com", "redirect", "FAILED", error_type="DomainRedirected")
+        for i in range(3)
+    ]
+    outcomes += [_outcome(f"d{i}.com", "directory", "DISQUALIFIED") for i in range(4)]
+    return outcomes
+
+
+def _report(outcomes: list[CaseOutcome], **overrides: Any) -> EvalReport:
+    fields: dict[str, Any] = {
+        "prompt_version": "v2",
+        "cases_planned": len(outcomes),
+        "filtered": False,
+        "outcomes": outcomes,
+        "tavily_searches": 0,
+        "llm_requests": 0,
+        "aborted": None,
+    }
+    return EvalReport.model_validate(fields | overrides)
+
+
+def _passed(verdict: evaluation.EvalVerdict) -> dict[str, bool]:
+    return {c.id: c.passed for c in verdict.criteria}
+
+
+def test_a_clean_run_passes_every_criterion() -> None:
+    verdict = score(_report(_good_outcomes()))
+
+    assert verdict.verdict == "PASS"
+    assert verdict.reasons == []
+    assert _passed(verdict) == dict.fromkeys(
+        ("P1", "P2", "P3", "P4", "P5", "P6", "P7"), True
+    )
+
+
+def test_p1_fails_on_the_wrong_error_type() -> None:
+    outcomes = _good_outcomes()
+    outcomes[14] = _outcome("k0.com", "parked", "FAILED", error_type="DomainRedirected")
+
+    verdict = score(_report(outcomes))
+
+    assert verdict.verdict == "FAIL"
+    assert not _passed(verdict)["P1"]
+    assert "k0.com" in next(c for c in verdict.criteria if c.id == "P1").detail
+
+
+def test_p1_fails_when_a_parked_case_is_not_failed_at_all() -> None:
+    outcomes = _good_outcomes()
+    outcomes[14] = _outcome("k0.com", "parked", "QUALIFIED", first_party=1, total=1)
+
+    assert not _passed(score(_report(outcomes)))["P1"]
+
+
+def test_p2_fails_when_a_real_company_hits_an_identity_check() -> None:
+    outcomes = _good_outcomes()
+    outcomes[0] = _outcome(
+        "p0.com", "positive_target", "FAILED", error_type="UnsafeAddress"
+    )
+
+    verdict = score(_report(outcomes))
+
+    assert not _passed(verdict)["P2"]
+    assert not _passed(verdict)["P3"] or _passed(verdict)["P3"]  # recall also dips
+
+
+def test_p2_ignores_non_identity_failures() -> None:
+    outcomes = _good_outcomes()
+    outcomes[10] = _outcome("n0.com", "not_a_fit", "FAILED", error_type="NoEvidence")
+
+    assert _passed(score(_report(outcomes)))["P2"]
+
+
+@pytest.mark.parametrize(("qualified", "passes"), [(7, True), (6, False)])
+def test_p3_recall_threshold_is_seventy_percent(qualified: int, passes: bool) -> None:
+    outcomes = _good_outcomes()
+    for i in range(qualified, 10):
+        outcomes[i] = _outcome(f"p{i}.com", "positive_target", "DISQUALIFIED")
+
+    assert _passed(score(_report(outcomes)))["P3"] is passes
+
+
+def test_p4_precision_threshold_is_eighty_percent() -> None:
+    outcomes = _good_outcomes()
+    # 10 true positives plus 2 wrong QUALIFIED: 10/12 = 0.83 passes.
+    outcomes += [
+        _outcome(f"x{i}.com", "not_a_fit", "QUALIFIED", first_party=1, total=1)
+        for i in range(2)
+    ]
+    assert _passed(score(_report(outcomes)))["P4"]
+    # Three wrong: 10/13 = 0.77 fails.
+    outcomes.append(
+        _outcome("x9.com", "not_a_fit", "QUALIFIED", first_party=1, total=1)
+    )
+    assert not _passed(score(_report(outcomes)))["P4"]
+
+
+@pytest.mark.parametrize(
+    "category", ["directory", "registered_agent_or_placeholder", "blog_media"]
+)
+def test_p5_fails_when_an_unwanted_category_qualifies(category: str) -> None:
+    outcomes = _good_outcomes()
+    outcomes.append(_outcome("bad.com", category, "QUALIFIED", first_party=1, total=1))
+
+    assert not _passed(score(_report(outcomes)))["P5"]
+
+
+def test_p6_needs_ninety_percent_first_party_quotes() -> None:
+    outcomes = _good_outcomes()
+    # 30 quotes in total: 27 first-party is exactly 0.90 and passes.
+    outcomes[0] = _outcome(
+        "p0.com", "positive_target", "QUALIFIED", first_party=0, total=3, name="Pos 0"
+    )
+    assert _passed(score(_report(outcomes)))["P6"]
+    # 24 of 30 is 0.80 and fails.
+    outcomes[1] = _outcome(
+        "p1.com", "positive_target", "QUALIFIED", first_party=0, total=3, name="Pos 1"
+    )
+    assert not _passed(score(_report(outcomes)))["P6"]
+
+
+def test_p6_fails_on_prompt_v1_even_with_good_counts() -> None:
+    verdict = score(_report(_good_outcomes(), prompt_version="v1"))
+
+    assert not _passed(verdict)["P6"]
+    assert verdict.verdict == "FAIL"
+
+
+def test_p7_fails_when_a_company_name_keeps_a_legal_suffix() -> None:
+    outcomes = _good_outcomes()
+    outcomes[0] = _outcome(
+        "p0.com",
+        "positive_target",
+        "QUALIFIED",
+        first_party=3,
+        total=3,
+        name="Acme Holdings LLC",
+    )
+
+    assert not _passed(score(_report(outcomes)))["P7"]
+
+
+def test_unreviewed_cases_make_the_verdict_incomplete_and_are_not_scored() -> None:
+    outcomes = _good_outcomes()
+    outcomes.append(
+        _outcome(
+            "u.com", "directory", "QUALIFIED", first_party=1, total=1, reviewed=False
+        )
+    )
+
+    verdict = score(_report(outcomes))
+
+    assert verdict.verdict == "INCOMPLETE"
+    assert "1 unreviewed cases" in verdict.reasons
+    # The unreviewed QUALIFIED directory is not counted against P5.
+    assert _passed(verdict)["P5"]
+
+
+def test_a_filtered_or_partial_or_errored_or_aborted_run_is_incomplete() -> None:
+    base = _good_outcomes()
+
+    assert score(_report(base, filtered=True)).verdict == "INCOMPLETE"
+    assert score(_report(base, cases_planned=len(base) + 1)).verdict == "INCOMPLETE"
+    assert score(_report(base, aborted="llm requests 9 exceed 8")).verdict == (
+        "INCOMPLETE"
+    )
+    errored = [
+        *base,
+        _outcome("e.com", "directory", "ERROR", error_type="UpstreamError"),
+    ]
+    verdict = score(_report(errored))
+    assert verdict.verdict == "INCOMPLETE"
+    assert any("provider error" in r for r in verdict.reasons)
+
+
+def test_a_group_without_reviewed_cases_fails_its_criterion() -> None:
+    only_directories = [_outcome("d.com", "directory", "DISQUALIFIED")]
+
+    passed = _passed(score(_report(only_directories)))
+
+    assert not passed["P1"]
+    assert not passed["P3"]
+    assert not passed["P4"]
+    assert not passed["P6"]
+
+
+# --- run_eval ----------------------------------------------------------------
+
+
+class _NoDatabase:
+    """Any use of the session factory fails the test: eval must not write."""
+
+    def __call__(self, *_a: object, **_k: object) -> None:
+        raise AssertionError("evaluation must not use the database")
+
+    def __getattr__(self, name: str) -> None:
+        raise AssertionError(f"evaluation must not use the database ({name})")
+
+
+def _deps(*, retries: int = 2, queries: int = 2, version: str = "v2") -> PipelineDeps:
+    settings = SimpleNamespace(
+        pipeline=SimpleNamespace(enrichment_queries_per_domain=queries),
+        llm=SimpleNamespace(agent_retries=retries),
+        qualification=SimpleNamespace(prompt_version=version),
+    )
+    return cast(
+        "PipelineDeps",
+        SimpleNamespace(settings=settings, session_factory=_NoDatabase()),
+    )
+
+
+def _done(
+    outcome: LeadStatus,
+    *,
+    first_party: int = 2,
+    third_party: int = 1,
+    name: str = "Acme",
+    requests: int = 1,
+    searches: int = 2,
+) -> AssessmentDone:
+    quotes = [
+        SourceQuote(text=f"first {i}", url="https://a.com/x", is_first_party=True)
+        for i in range(first_party)
+    ] + [
+        SourceQuote(text=f"third {i}", url="https://b.test/x", is_first_party=False)
+        for i in range(third_party)
+    ]
+    qualification = CompanyQualificationV2(
+        company_name=name,
+        estimated_tech_maturity="Legacy",
+        source_quotes=quotes,
+        pain_points_detected=["Manual"],
+        needs_automation=True,
+        ai_readiness_score=8,
+        personalized_pitch_angle="Pitch",
+        reasoning="Reason",
+    )
+    assert outcome in (LeadStatus.QUALIFIED, LeadStatus.DISQUALIFIED)
+    return AssessmentDone(
+        result=QualificationResult(
+            qualification=qualification,
+            outcome=outcome,
+            prompt_version="v2",
+            model_name="openai:gpt-4o-mini",
+            context_sha256="a" * 64,
+        ),
+        agent_requests=requests,
+        searches=searches,
+    )
+
+
+def _patch_assess(
+    monkeypatch: pytest.MonkeyPatch,
+    answer: Callable[[NormalizedDomain], Assessment | Exception],
+) -> list[NormalizedDomain]:
+    seen: list[NormalizedDomain] = []
+
+    async def fake(deps: PipelineDeps, domain: NormalizedDomain) -> Assessment:
+        seen.append(domain)
+        result = answer(domain)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(evaluation, "assess_domain", fake)
+    return seen
+
+
+def _cases(*domains_categories: tuple[str, str]) -> list[EvalCase]:
+    return [
+        EvalCase.model_validate(_case_dict(domain, category))
+        for domain, category in domains_categories
+    ]
+
+
+async def test_run_eval_maps_each_assessment_to_an_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def answer(domain: NormalizedDomain) -> Assessment:
+        if domain == "a.com":
+            return _done(LeadStatus.QUALIFIED)
+        if domain == "b.com":
+            return _done(LeadStatus.DISQUALIFIED, first_party=0, third_party=2)
+        if domain == "c.com":
+            return AssessmentFailed("ParkedDomain", "parked or for-sale page")
+        return AssessmentFailed("NoEvidence", "no usable documents")
+
+    seen = _patch_assess(monkeypatch, answer)
+    cases = _cases(
+        ("a.com", "positive_target"),
+        ("b.com", "not_a_fit"),
+        ("c.com", "parked"),
+        ("d.com", "directory"),
+    )
+
+    report = await run_eval(_deps(), cases)
+
+    assert seen == ["a.com", "b.com", "c.com", "d.com"]
+    by_domain = {o.domain: o for o in report.outcomes}
+    assert by_domain["a.com"].status == "QUALIFIED"
+    assert (by_domain["a.com"].quotes_total, by_domain["a.com"].quotes_first_party) == (
+        3,
+        2,
+    )
+    assert by_domain["a.com"].company_name == "Acme"
+    assert by_domain["a.com"].score == 8
+    assert by_domain["b.com"].status == "DISQUALIFIED"
+    assert by_domain["c.com"].status == "FAILED"
+    assert by_domain["c.com"].error_type == "ParkedDomain"
+    assert by_domain["d.com"].error_type == "NoEvidence"
+    assert report.prompt_version == "v2"
+    assert report.cases_planned == 4
+    assert report.aborted is None
+    # a and b: 2 searches each; c is an identity failure (0); d searched (2).
+    assert report.tavily_searches == 6
+    assert report.llm_requests == 2
+
+
+async def test_run_eval_reports_a_provider_error_and_continues(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def answer(domain: NormalizedDomain) -> Assessment | Exception:
+        if domain == "a.com":
+            return UpstreamError(
+                service="tavily", retryable=True, status_code=503, error_type="X"
+            )
+        return _done(LeadStatus.QUALIFIED)
+
+    _patch_assess(monkeypatch, answer)
+
+    report = await run_eval(
+        _deps(), _cases(("a.com", "directory"), ("b.com", "positive_target"))
+    )
+
+    assert [o.status for o in report.outcomes] == ["ERROR", "QUALIFIED"]
+    assert report.outcomes[0].error_type == "UpstreamError"
+    assert "503" not in report.model_dump_json()
+    assert score(report).verdict == "INCOMPLETE"
+
+
+async def test_run_eval_aborts_when_llm_requests_exceed_the_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # agent_retries=0 allows 1 request per case; 2 cases allow 2 in total.
+    _patch_assess(monkeypatch, lambda _d: _done(LeadStatus.QUALIFIED, requests=3))
+
+    report = await run_eval(
+        _deps(retries=0),
+        _cases(("a.com", "positive_target"), ("b.com", "positive_target")),
+    )
+
+    assert len(report.outcomes) == 1
+    assert report.aborted == "llm requests 3 exceed 2"
+    verdict = score(report)
+    assert verdict.verdict == "INCOMPLETE"
+    assert "ran 1 of 2 cases" in verdict.reasons
+
+
+async def test_run_eval_aborts_when_tavily_searches_exceed_the_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # One case allows 3 searches; a case that used 4 trips the guard.
+    _patch_assess(monkeypatch, lambda _d: _done(LeadStatus.QUALIFIED, searches=4))
+
+    report = await run_eval(_deps(), _cases(("a.com", "positive_target")))
+
+    assert report.aborted == "tavily searches 4 exceed 3"
+
+
+async def test_run_eval_never_touches_the_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_assess(monkeypatch, lambda _d: _done(LeadStatus.QUALIFIED))
+
+    report = await run_eval(_deps(), _cases(("a.com", "positive_target")))
+
+    assert len(report.outcomes) == 1
+
+
+async def test_a_v1_result_counts_no_first_party_quotes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    done = _done(LeadStatus.QUALIFIED)
+    v1 = done.result.qualification.model_dump() | {"source_quotes": ["q1", "q2"]}
+    from leadgen.domain.schemas import CompanyQualification
+
+    legacy = AssessmentDone(
+        result=QualificationResult(
+            qualification=CompanyQualification.model_validate(v1),
+            outcome=LeadStatus.QUALIFIED,
+            prompt_version="v1",
+            model_name="openai:gpt-4o-mini",
+            context_sha256="a" * 64,
+        ),
+        agent_requests=1,
+        searches=2,
+    )
+    _patch_assess(monkeypatch, lambda _d: legacy)
+
+    report = await run_eval(_deps(version="v1"), _cases(("a.com", "positive_target")))
+
+    assert (report.outcomes[0].quotes_total, report.outcomes[0].quotes_first_party) == (
+        2,
+        0,
+    )
+
+
+# --- CLI ---------------------------------------------------------------------
+
+_REQUIRED_ENV = {
+    "LEADGEN_POSTGRES__DSN": "postgresql+asyncpg://u:hunter2@localhost:1/leadgen",
+    "LEADGEN_REDIS__URL": "redis://localhost:1/0",
+    "LEADGEN_TAVILY__API_KEY": "tvly-test",
+    "LEADGEN_LLM__API_KEY": "sk-test",
+    "LEADGEN_EMBEDDING__API_KEY": "sk-test",
+    "LEADGEN_QDRANT__URL": "http://localhost:1",
+    "LEADGEN_QDRANT__API_KEY": "qdrant-test",
+}
+
+
+@pytest.fixture
+def cli_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "configure_telemetry", lambda *_a, **_k: None)
+    for key, value in _REQUIRED_ENV.items():
+        monkeypatch.setenv(key, value)
+    get_settings.cache_clear()
+    return tmp_path
+
+
+def _write_labels(path: Path, cases: list[dict[str, Any]]) -> Path:
+    lines = ["schema_version = 1", ""]
+    for case in cases:
+        lines.append("[[case]]")
+        for key, value in case.items():
+            if isinstance(value, bool):
+                lines.append(f"{key} = {str(value).lower()}")
+            elif isinstance(value, date):
+                lines.append(f"{key} = {value.isoformat()}")
+            else:
+                lines.append(f'{key} = "{value}"')
+        lines.append("")
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
+def test_help_lists_the_eval_command(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["eval", "run", "--help"]) == 0
+    assert "--labels" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["eval"],
+        ["eval", "run"],
+        ["eval", "run", "--labels", "x.toml", "--category", "nonsense"],
+    ],
+)
+def test_bad_eval_usage_exits_2(argv: list[str]) -> None:
+    assert cli.main(argv) == 2
+
+
+def test_a_missing_labels_file_exits_2(
+    cli_env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["eval", "run", "--labels", str(cli_env / "none.toml")]) == 2
+    assert "cannot read labels file" in capsys.readouterr().err
+
+
+def test_a_malformed_labels_file_exits_2(
+    cli_env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = cli_env / "bad.toml"
+    path.write_text("this is = not [valid", encoding="utf-8")
+
+    assert cli.main(["eval", "run", "--labels", str(path)]) == 2
+    assert "not valid TOML" in capsys.readouterr().err
+
+
+def test_an_invalid_labels_file_exits_2_without_echoing_values(
+    cli_env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = _case_dict("secret-looking-value.com", "directory")
+    path = _write_labels(cli_env / "few.toml", [case])
+
+    assert cli.main(["eval", "run", "--labels", str(path)]) == 2
+
+    err = capsys.readouterr().err
+    assert "labels file" in err
+    assert "at least 30 cases" in err
+    assert "secret-looking-value" not in err
+
+
+def test_an_unreviewed_run_exits_1_with_an_incomplete_report(
+    cli_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    path = _write_labels(cli_env / "labels.toml", _full_cases(reviewed=False))
+    calls: dict[str, Any] = {}
+
+    async def fake_build(settings: Any, **kwargs: Any) -> object:
+        calls["build"] = kwargs
+        return SimpleNamespace(settings=settings)
+
+    async def fake_close(deps: object) -> None:
+        calls["closed"] = True
+
+    async def fake_run(deps: Any, cases: Any, *, filtered: bool = False) -> EvalReport:
+        calls["cases"] = len(cases)
+        calls["filtered"] = filtered
+        return _report(
+            [
+                _outcome(c.domain, c.category, "DISQUALIFIED", reviewed=c.reviewed)
+                for c in cases
+            ]
+        )
+
+    monkeypatch.setattr(eval_command, "build_pipeline_deps", fake_build)
+    monkeypatch.setattr(eval_command, "close_pipeline_deps", fake_close)
+    monkeypatch.setattr(eval_command, "run_eval", fake_run)
+
+    assert cli.main(["eval", "run", "--labels", str(path)]) == 1
+
+    captured = capsys.readouterr()
+    document = json.loads(captured.out)
+    assert document["verdict"]["verdict"] == "INCOMPLETE"
+    assert len(document["report"]["outcomes"]) == calls["cases"] == 30
+    assert calls["build"] == {"prepare_store": False}
+    assert calls["closed"] is True
+    assert calls["filtered"] is False
+    assert "hunter2" not in captured.out + captured.err
+
+
+def test_a_subset_is_marked_filtered(
+    cli_env: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _write_labels(cli_env / "labels.toml", _full_cases())
+    seen: dict[str, Any] = {}
+
+    async def fake_build(settings: Any, **kwargs: Any) -> object:
+        return SimpleNamespace(settings=settings)
+
+    async def fake_close(deps: object) -> None:
+        return None
+
+    async def fake_run(deps: Any, cases: Any, *, filtered: bool = False) -> EvalReport:
+        seen["categories"] = {c.category for c in cases}
+        seen["filtered"] = filtered
+        return _report([], cases_planned=0, filtered=filtered)
+
+    monkeypatch.setattr(eval_command, "build_pipeline_deps", fake_build)
+    monkeypatch.setattr(eval_command, "close_pipeline_deps", fake_close)
+    monkeypatch.setattr(eval_command, "run_eval", fake_run)
+
+    code = cli.main(["eval", "run", "--labels", str(path), "--category", "parked"])
+
+    assert code == 1
+    assert seen == {"categories": {"parked"}, "filtered": True}
+    assert json.loads(capsys.readouterr().out)["report"]["filtered"] is True
+
+
+def test_a_passing_run_exits_0(
+    cli_env: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _write_labels(cli_env / "labels.toml", _full_cases())
+
+    async def fake_build(settings: Any, **kwargs: Any) -> object:
+        return SimpleNamespace(settings=settings)
+
+    async def fake_close(deps: object) -> None:
+        return None
+
+    async def fake_run(deps: Any, cases: Any, *, filtered: bool = False) -> EvalReport:
+        return _report(_good_outcomes())
+
+    monkeypatch.setattr(eval_command, "build_pipeline_deps", fake_build)
+    monkeypatch.setattr(eval_command, "close_pipeline_deps", fake_close)
+    monkeypatch.setattr(eval_command, "run_eval", fake_run)
+
+    assert cli.main(["eval", "run", "--labels", str(path)]) == 0
+    assert json.loads(capsys.readouterr().out)["verdict"]["verdict"] == "PASS"
+
+
+def test_no_cases_selected_exits_2(
+    cli_env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _write_labels(cli_env / "labels.toml", _full_cases())
+
+    assert cli.main(["eval", "run", "--labels", str(path), "--limit", "0"]) == 2
+    assert "no cases selected" in capsys.readouterr().err

@@ -1,4 +1,4 @@
-import type { ContactList, LeadDetail } from "@/lib/api/schemas";
+import type { ContactList, LeadDetail, SourceQuote, SystemStatus } from "@/lib/api/schemas";
 
 export const LEAD_ID = "11111111-1111-4111-8111-111111111111";
 export const CONTACT_ID = "22222222-2222-4222-8222-222222222222";
@@ -19,7 +19,9 @@ export const lead: LeadDetail = {
     ai_readiness_score: 9,
     needs_automation: true,
     pain_points_detected: ["<img src=x onerror=alert(1)>"],
-    source_quotes: [`${SCRIPT}\nsecond line **not bold**`],
+    source_quotes: [
+      { text: `${SCRIPT}\nsecond line **not bold**`, url: "https://acme.com/about", is_first_party: true },
+    ],
     personalized_pitch_angle: `Pitch ${SCRIPT}`,
     reasoning: "[a link](javascript:alert(1))",
   },
@@ -56,3 +58,34 @@ export const contacts: ContactList = {
     },
   ],
 };
+
+export const V1_QUOTE: SourceQuote = { text: "We still take orders by phone.", url: null, is_first_party: null };
+export const V2_FIRST_PARTY: SourceQuote = {
+  text: "Orders are keyed in by hand.",
+  url: "https://www.acme.com/about?ref=a",
+  is_first_party: true,
+};
+export const V2_THIRD_PARTY: SourceQuote = {
+  text: "Acme runs on spreadsheets.",
+  url: "https://news.example.org/acme",
+  is_first_party: false,
+};
+
+export function systemStatus(contactsEnabled: boolean): SystemStatus {
+  return {
+    api: "up",
+    db: "up",
+    meta_error: null,
+    meta: {
+      environment: "local",
+      version: "0.0.0",
+      llm_model: "openai:gpt-4o-mini",
+      embedding_model: "text-embedding-3-small",
+      collection_name: "qualified_leads",
+      contacts_enabled: contactsEnabled,
+      contacts_verifier: "hunter",
+      contacts_retention_days: 365,
+      budgets: null,
+    },
+  };
+}

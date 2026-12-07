@@ -64,6 +64,9 @@ def fake_everything_else(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(deps_module, "build_chat_model", lambda *_a: object())
     monkeypatch.setattr(deps_module, "build_discovery_agent", lambda *_a: object())
     monkeypatch.setattr(deps_module, "build_qualification_agent", lambda *_a: object())
+    monkeypatch.setattr(
+        deps_module, "build_qualification_agent_v2", lambda *_a: object()
+    )
 
 
 @pytest.mark.usefixtures("fake_everything_else")

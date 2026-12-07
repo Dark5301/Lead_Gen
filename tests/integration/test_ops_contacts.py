@@ -12,7 +12,7 @@ from redis.asyncio import Redis
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from leadgen.clients.contacts.hunter import HunterContactClient
+from leadgen.clients.contacts.hunter import CandidateSearch, HunterContactClient
 from leadgen.config.settings import BudgetConfig, Settings
 from leadgen.db.engine import session_scope
 from leadgen.db.models import Contact, ContactAccessEvent, Lead
@@ -226,12 +226,17 @@ async def test_a_rate_limit_is_retried(
 
     assert info.value.retryable
     assert await _state(session_factory, lead_id) == ("SEARCHING", 1)
-    assert (await _used(deps))["hunter_search"] == (1, False)
+    limit = worker_settings.contacts.candidate_limit
+    # LG-013: a search reserves candidate_limit credits; a failed call keeps them.
+    assert (await _used(deps))["hunter_search"] == (limit, False)
 
     outcome = await enrich_contacts(deps, lead_id)
 
     assert outcome.saved_count == 3
-    assert (await _used(deps))["hunter_search"] == (2, False)
+    # The second search reserved candidate_limit again and gave back what Hunter
+    # did not bill: one credit per email returned.
+    billed = len(_candidates())
+    assert (await _used(deps))["hunter_search"] == (limit + billed, False)
 
 
 async def test_nothing_claimable_gives_the_reservation_back(
@@ -381,9 +386,10 @@ async def test_a_lead_waiting_for_budget_is_never_failed(
         await _pending(session_factory, run_id, domain=domain)
         for domain in ("first.com", "second.com")
     ]
-    enricher = FakeEnricher([])
+    # One credit billed although nothing usable came back: it still counts.
+    enricher = FakeEnricher([], billed=1)
     deps = make_deps(
-        contacts_settings(worker_settings, max_pending_kicks=1),
+        contacts_settings(worker_settings, max_pending_kicks=1, candidate_limit=1),
         session_factory,
         redis=redis_client,
         budget=BudgetGuard(redis_client, BudgetConfig(hunter_search_daily=1)),
@@ -439,7 +445,7 @@ async def test_both_budget_deferrals_give_the_kick_back(
     guard = BudgetGuard(redis_client, BudgetConfig(hunter_search_daily=cap))
     if cap > 0:
         # Passes the first check, then loses the race for the reservation.
-        async def refuse(_meter: str) -> bool:
+        async def refuse(_meter: str, _units: int = 1) -> bool:
             return False
 
         monkeypatch.setattr(guard, "reserve", refuse)
@@ -500,7 +506,7 @@ class _GatedEnricher(FakeEnricher):
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def find_candidates(self, domain: str, *, persona: Any) -> list[Any]:
+    async def find_candidates(self, domain: str, *, persona: Any) -> CandidateSearch:
         found = await super().find_candidates(domain, persona=persona)
         self.entered.set()
         await self.release.wait()
@@ -532,7 +538,7 @@ async def test_concurrent_searches_of_one_lead_run_once(
     assert enricher.calls == 1
     assert await _state(session_factory, lead_id) == ("FOUND", 1)
     assert await redis_client.exists(key) == 0
-    assert (await _used(deps))["hunter_search"] == (1, False)
+    assert (await _used(deps))["hunter_search"] == (len(_candidates()), False)
 
 
 async def test_the_lock_is_released_on_failure_and_foreign_locks_are_kept(

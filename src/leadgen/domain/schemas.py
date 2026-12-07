@@ -354,6 +354,220 @@ class CompanyQualification(LLMContract):
         return self
 
 
+# --- Prompt v2: quotes carry the document they came from (LG-013, R17) ---
+
+MAX_EVIDENCE_DOCUMENTS: Final[int] = 15  # PipelineConfig.enrichment_max_documents max
+MAX_SOURCE_URL_CHARS: Final[int] = 2048
+
+SourceUrl = Annotated[
+    str,
+    StringConstraints(max_length=MAX_SOURCE_URL_CHARS, pattern=r"^https?://"),
+]
+
+
+def _v1_description(name: str) -> str:
+    """A v1 field's description, so v2 cannot drift from it."""
+    description = CompanyQualification.model_fields[name].description
+    if description is None:
+        raise RuntimeError(f"CompanyQualification.{name} has no description")
+    return description
+
+
+class QuoteCitation(LLMContract):
+    """One verbatim quote and the document it was copied from."""
+
+    document_index: Annotated[
+        int,
+        Field(
+            ge=0,
+            le=MAX_EVIDENCE_DOCUMENTS - 1,
+            description=(
+                "The index attribute of the <document> the quote is copied from."
+            ),
+        ),
+    ]
+    text: Annotated[
+        QuoteText,
+        Field(description="Exact characters copied from that document's text."),
+    ]
+
+
+def _reject_duplicate_pain_points(v: list[str]) -> list[str]:
+    seen: set[str] = set()
+    for point in v:
+        key = point.casefold()
+        if key in seen:
+            raise ValueError(
+                "pain_points_detected must not contain duplicates. "
+                "Items must be unique, ignoring case."
+            )
+        seen.add(key)
+    return v
+
+
+class CompanyQualificationV2Output(LLMContract):
+    """The tool argument schema for prompt v2. Field order is part of the contract."""
+
+    company_name: Annotated[
+        ShortText, Field(description=_v1_description("company_name"))
+    ]
+
+    estimated_tech_maturity: Annotated[
+        Literal["Legacy", "Modern", "AI-Native"],
+        Field(description=_v1_description("estimated_tech_maturity")),
+    ]
+
+    source_quotes: Annotated[
+        list[QuoteCitation],
+        Field(
+            min_length=MIN_LIST_ITEMS,
+            max_length=MAX_QUOTES,
+            description=(
+                "Verbatim quotes that justify the evaluation, each with the "
+                "document_index of the document it was copied from. At least "
+                "one quote is required."
+            ),
+        ),
+    ]
+
+    pain_points_detected: Annotated[
+        list[QuoteText],
+        Field(
+            max_length=MAX_PAIN_POINTS,
+            description=_v1_description("pain_points_detected"),
+        ),
+    ]
+
+    needs_automation: Annotated[
+        bool, Field(description=_v1_description("needs_automation"))
+    ]
+
+    ai_readiness_score: Annotated[
+        int,
+        Field(
+            ge=SCORE_MIN,
+            le=SCORE_MAX,
+            description=_v1_description("ai_readiness_score"),
+        ),
+    ]
+
+    personalized_pitch_angle: Annotated[
+        MediumText, Field(description=_v1_description("personalized_pitch_angle"))
+    ]
+
+    reasoning: Annotated[LongText, Field(description=_v1_description("reasoning"))]
+
+    @field_validator("pain_points_detected")
+    @classmethod
+    def reject_duplicate_pain_points(cls, v: list[str]) -> list[str]:
+        return _reject_duplicate_pain_points(v)
+
+    @field_validator("source_quotes")
+    @classmethod
+    def reject_duplicate_citations(cls, v: list[QuoteCitation]) -> list[QuoteCitation]:
+        seen: set[tuple[int, str]] = set()
+        for citation in v:
+            key = (citation.document_index, citation.text.casefold())
+            if key in seen:
+                raise ValueError(
+                    "Validation failed for 'source_quotes': Duplicate item found. "
+                    "Each (document_index, text) pair must be unique."
+                )
+            seen.add(key)
+        return v
+
+    @model_validator(mode="after")
+    def require_pain_points_if_automation_needed(self) -> Self:
+        if self.needs_automation and not self.pain_points_detected:
+            raise ValueError(
+                "Validation failed: 'pain_points_detected' must contain at least "
+                "one item when 'needs_automation' is True."
+            )
+        return self
+
+
+class SourceQuote(InternalContract):
+    """A quote with where it came from, resolved by Python and never by the model."""
+
+    text: QuoteText
+    url: SourceUrl
+    is_first_party: bool
+
+
+class CompanyQualificationV2(InternalContract):
+    """The stored form of a prompt v2 qualification."""
+
+    # The v1 field order, so a stored row of either version reads alike.
+    company_name: ShortText
+    estimated_tech_maturity: Literal["Legacy", "Modern", "AI-Native"]
+    ai_readiness_score: Annotated[int, Field(ge=SCORE_MIN, le=SCORE_MAX)]
+    needs_automation: bool
+    pain_points_detected: Annotated[list[QuoteText], Field(max_length=MAX_PAIN_POINTS)]
+    source_quotes: Annotated[
+        list[SourceQuote],
+        Field(min_length=MIN_LIST_ITEMS, max_length=MAX_QUOTES),
+    ]
+    personalized_pitch_angle: MediumText
+    reasoning: LongText
+
+    @field_validator("pain_points_detected")
+    @classmethod
+    def reject_duplicate_pain_points(cls, v: list[str]) -> list[str]:
+        return _reject_duplicate_pain_points(v)
+
+    @model_validator(mode="after")
+    def require_pain_points_if_automation_needed(self) -> Self:
+        if self.needs_automation and not self.pain_points_detected:
+            raise ValueError(
+                "Validation failed: 'pain_points_detected' must contain at least "
+                "one item when 'needs_automation' is True."
+            )
+        return self
+
+
+type StoredQualification = CompanyQualification | CompanyQualificationV2
+
+
+def parse_stored_qualification(
+    raw: Mapping[str, object], prompt_version: str
+) -> StoredQualification:
+    """Read a stored qualification with the contract of the prompt that wrote it."""
+    if prompt_version == "v1":
+        return CompanyQualification.model_validate(raw)
+    return CompanyQualificationV2.model_validate(raw)
+
+
+class SourceQuoteView(ApiResponse):
+    """A quote as the API shows it; ``url`` and ``is_first_party`` are null for v1."""
+
+    text: str
+    url: str | None
+    is_first_party: bool | None
+
+
+def _legacy_quotes(v: object) -> object:
+    """Show v1 string quotes as objects with no known source."""
+    if not isinstance(v, list):
+        return v
+    return [
+        {"text": q, "url": None, "is_first_party": None} if isinstance(q, str) else q
+        for q in v
+    ]
+
+
+class QualificationView(ApiResponse):
+    """A stored qualification of either prompt version, as the API shows it."""
+
+    company_name: str
+    estimated_tech_maturity: Literal["Legacy", "Modern", "AI-Native"]
+    ai_readiness_score: Annotated[int, Field(ge=SCORE_MIN, le=SCORE_MAX)]
+    needs_automation: bool
+    pain_points_detected: list[str]
+    source_quotes: Annotated[list[SourceQuoteView], BeforeValidator(_legacy_quotes)]
+    personalized_pitch_angle: str
+    reasoning: str
+
+
 class DiscoveryQuery(LLMContract):
     """
     A single search query proposed by the AI to find potential company leads.
@@ -493,7 +707,7 @@ class QualificationResult(InternalContract):
     The final output, decision, and audit metadata of an AI qualification run.
     """
 
-    qualification: CompanyQualification
+    qualification: StoredQualification
     outcome: Literal[LeadStatus.QUALIFIED, LeadStatus.DISQUALIFIED]
     prompt_version: PromptVersion
     model_name: ModelName
@@ -926,7 +1140,7 @@ class LeadRead(ApiResponse):
     domain: NormalizedDomain
     status: LeadStatus
     ai_readiness_score: Annotated[int, Field(ge=SCORE_MIN, le=SCORE_MAX)] | None
-    qualification: CompanyQualification | None
+    qualification: QualificationView | None
     created_at: AwareDatetime
     updated_at: AwareDatetime
     indexed_at: AwareDatetime | None
@@ -1103,6 +1317,7 @@ __all__ = [
     "MAX_DISCOVERY_QUERIES",
     "MAX_ERROR_MESSAGE_CHARS",
     "MAX_ERROR_TYPE_CHARS",
+    "MAX_EVIDENCE_DOCUMENTS",
     "MAX_EXCLUDE_DOMAINS",
     "MAX_KEYWORDS",
     "MAX_PAGE_SIZE",
@@ -1113,6 +1328,7 @@ __all__ = [
     "MAX_RUN_DOMAINS",
     "MAX_SEARCH_LIMIT",
     "MAX_SEED_DOMAINS",
+    "MAX_SOURCE_URL_CHARS",
     "MEDIUM_TEXT_MAX",
     "MIN_LIST_ITEMS",
     "MIN_NON_EMPTY_CHARS",
@@ -1142,6 +1358,8 @@ __all__ = [
     "ApiResponse",
     "BudgetUsage",
     "CompanyQualification",
+    "CompanyQualificationV2",
+    "CompanyQualificationV2Output",
     "ContactCandidate",
     "ContactList",
     "ContactRead",
@@ -1167,6 +1385,8 @@ __all__ = [
     "Page",
     "PromptVersion",
     "QualificationResult",
+    "QualificationView",
+    "QuoteCitation",
     "QuoteText",
     "RunCreateRequest",
     "RunCreateResponse",
@@ -1178,7 +1398,12 @@ __all__ = [
     "SeedRunRequest",
     "Sha256Hex",
     "ShortText",
+    "SourceQuote",
+    "SourceQuoteView",
+    "SourceUrl",
+    "StoredQualification",
     "SystemMeta",
     "VerifiedContact",
     "WorkEmail",
+    "parse_stored_qualification",
 ]

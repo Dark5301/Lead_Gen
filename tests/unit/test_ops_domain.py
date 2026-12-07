@@ -134,3 +134,14 @@ def test_lead_filters() -> None:
     assert params.contacts_status is ContactSearchStatus.FOUND
     with pytest.raises(ValidationError):
         LeadListParams.model_validate({"contacts_status": "MAYBE"})
+
+
+def test_host_unrecorded_error_tells_the_operator_to_adopt() -> None:
+    error = VectorStoreProvenanceError("qualified_leads", reason="host_unrecorded")
+
+    assert error.reason == "host_unrecorded"
+    assert error.name == "qualified_leads"
+    assert str(error) == (
+        "vector collection qualified_leads has no recorded embedding host; "
+        "run: leadgen index adopt --collection qualified_leads --yes"
+    )

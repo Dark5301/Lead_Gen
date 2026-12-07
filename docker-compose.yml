@@ -1,23 +1,30 @@
 x-app: &app
   build: .
   image: leadgen-app:local
-  env_file: .env
+  env_file:
+    - path: ${APP_ENV_FILE:-.env}
+      required: true
 
 x-app-depends: &app-depends
   migrate:
     condition: service_completed_successfully
   redis:
     condition: service_healthy
+    required: false
   qdrant:
-    condition: service_started
+    condition: service_healthy
+    required: false
 
 services:
   postgres:
+    profiles: ["local-infra"]
     image: postgres:17-alpine
     env_file:
-      - compose.env
+      - path: ${INFRA_ENV_FILE:-compose.env}
+        required: true
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -28,10 +35,12 @@ services:
     #   - "127.0.0.1:5432:5432"
 
   redis:
+    profiles: ["local-infra"]
     image: redis:7.4.2-alpine
     command: redis-server --appendonly yes --maxmemory-policy noeviction
     volumes:
       - redis_data:/data
+    restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -39,21 +48,34 @@ services:
       retries: 10
 
   qdrant:
+    profiles: ["local-infra"]
     image: qdrant/qdrant:v1.20.0
     environment:
       QDRANT__SERVICE__API_KEY: ${LEADGEN_QDRANT__API_KEY}
     volumes:
       - qdrant_data:/qdrant/storage
+    restart: unless-stopped
+    healthcheck:
+      # The image ships bash but no curl/wget; /readyz needs no API key.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /readyz HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && IFS= read -r line <&3 && [[ $$line == *' 200 '* ]]"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
 
   migrate:
     <<: *app
     env_file:
-      - .env
-      - compose.env
+      - path: ${APP_ENV_FILE:-.env}
+        required: true
+      - path: ${INFRA_ENV_FILE:-compose.env}
+        required: true
     command: alembic upgrade head
+    restart: "no"
     depends_on:
       postgres:
         condition: service_healthy
+        required: false
 
   api:
     <<: *app
@@ -61,11 +83,13 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     depends_on: *app-depends
+    restart: unless-stopped
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"]
-      interval: 10s
+      # /healthz never touches Postgres, so a scale-to-zero database stays asleep.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 30s
       timeout: 5s
-      retries: 5
+      retries: 3
       start_period: 20s
 
   worker:
@@ -73,10 +97,24 @@ services:
     command: taskiq worker leadgen.workers.broker:broker --ack-type when_executed --max-async-tasks ${LEADGEN_WORKER__MAX_ASYNC_TASKS:-20} --workers 1
     depends_on: *app-depends
     stop_grace_period: 60s
+    restart: unless-stopped
+    healthcheck:
+      # Healthy while the heartbeat file was touched within 3 intervals.
+      test: ["CMD", "python", "-c", "import os,sys,time; lim=3*float(os.environ.get('LEADGEN_WORKER__HEARTBEAT_INTERVAL_S','60')); sys.exit(0 if time.time()-os.stat('/tmp/leadgen-worker.heartbeat').st_mtime < lim else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
 
   scheduler:
     <<: *app
     command: taskiq scheduler leadgen.workers.scheduler:scheduler
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+        required: false
     deploy:
       replicas: 1
     restart: unless-stopped
@@ -85,7 +123,8 @@ services:
     build: ./frontend
     image: leadgen-ui:local
     env_file:
-      - ui.env
+      - path: ${UI_ENV_FILE:-ui.env}
+        required: true
     environment:
       LEADGEN_API_URL: http://api:8000
       LEADGEN_API_KEY: ${LEADGEN_API__API_KEY:?set LEADGEN_API__API_KEY in .env}
@@ -103,6 +142,7 @@ services:
     depends_on:
       api:
         condition: service_started
+    restart: unless-stopped
     healthcheck:
       test:
         - CMD

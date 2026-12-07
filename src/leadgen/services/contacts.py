@@ -196,10 +196,22 @@ async def _verify_all(
 async def _affordable(
     budget: BudgetGuard, items: Sequence[RankedCandidate]
 ) -> list[RankedCandidate]:
-    """Reserve one verification per candidate, in rank order, while allowed."""
+    """
+    Reserve one verification per candidate, in rank order, while allowed.
+
+    The paid search has already happened, so a Redis failure stops reserving and
+    leaves the remaining candidates unverified instead of losing the result.
+    """
     reserved: list[RankedCandidate] = []
     for item in items:
-        if not await budget.reserve("hunter_verify"):
+        try:
+            if not await budget.reserve("hunter_verify"):
+                break
+        except RedisError as exc:
+            _logger.warning(
+                "verify budget unavailable; verification stopped error_type=%s",
+                type(exc).__name__,
+            )
             break
         reserved.append(item)
     return reserved
@@ -295,7 +307,8 @@ async def enrich_contacts(deps: PipelineDeps, lead_id: uuid.UUID) -> ContactsOut
     enricher = deps.contact_enricher
     if enricher is None:
         return _skipped(lead_id)
-    if await deps.budget.is_exhausted("hunter_search"):
+    units = deps.settings.contacts.candidate_limit
+    if await deps.budget.is_exhausted("hunter_search", need=units):
         return await _defer_for_budget(deps, lead_id)
 
     key = _lock_key(lead_id)
@@ -316,17 +329,19 @@ async def _search_contacts(
     lead_id: uuid.UUID,
 ) -> ContactsOutcome:
     cfg = deps.settings.contacts
-    if not await deps.budget.reserve("hunter_search"):
+    # Hunter bills one credit per email returned, so reserve the most it can cost.
+    units = cfg.candidate_limit
+    if not await deps.budget.reserve("hunter_search", units):
         return await _defer_for_budget(deps, lead_id)
 
     try:
         async with session_scope(deps.session_factory) as session:
             claim = await ContactRepository(session).claim(lead_id)
     except BaseException:
-        await deps.budget.release("hunter_search")
+        await deps.budget.release("hunter_search", units)
         raise
     if claim is None:
-        await deps.budget.release("hunter_search")
+        await deps.budget.release("hunter_search", units)
         return _skipped(lead_id)
 
     persona = persona_for(claim.company_size)
@@ -336,7 +351,7 @@ async def _search_contacts(
         if exc.error_type != HUNTER_QUOTA_EXHAUSTED:
             raise
         await _halt_quietly(deps.budget, "hunter_search")
-        await deps.budget.release("hunter_search")
+        await deps.budget.release("hunter_search", units)
         async with session_scope(deps.session_factory) as session:
             await ContactRepository(session).refund_attempt(lead_id)
         return ContactsOutcome(
@@ -347,8 +362,12 @@ async def _search_contacts(
             deferred=True,
         )
 
+    unbilled = units - min(found.billed, units)
+    if unbilled:
+        await deps.budget.release("hunter_search", unbilled)
+
     ranked = select_candidates(
-        found,
+        found.candidates,
         domain=claim.domain,
         persona=persona,
         min_confidence=cfg.min_provider_confidence,

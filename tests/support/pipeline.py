@@ -20,12 +20,18 @@ from taskiq.message import BrokerMessage
 from leadgen import main as main_mod
 from leadgen.agents.discovery import build_discovery_agent
 from leadgen.agents.qualification import build_qualification_agent
+from leadgen.clients.probe import HostProbe
 from leadgen.clients.qdrant import LeadHit, LeadPointPayload, lead_point_id
 from leadgen.clients.tavily import SearchResult, SourceDocument
 from leadgen.config.settings import Settings
 from leadgen.domain.schemas import DiscoveryQuery, NormalizedDomain
 from leadgen.services.budget import BudgetGuard
-from leadgen.services.deps import MeteredSearchClient, PipelineDeps
+from leadgen.services.deps import (
+    MeteredSearchClient,
+    PipelineDeps,
+    Qualifier,
+    QualifierV1,
+)
 from tests.support.infra import UnlimitedBudget, memory_redis
 
 SessionFactory = async_sessionmaker[AsyncSession]
@@ -164,6 +170,8 @@ def make_deps(
     budget: BudgetGuard | None = None,
     enricher: Any | None = None,
     verifier: Any | None = None,
+    qualifier: Qualifier | None = None,
+    host_probe: HostProbe | None = None,
 ) -> PipelineDeps:
     """With a real ``budget``, searches are counted as in production."""
     guard = budget or UnlimitedBudget()
@@ -176,10 +184,10 @@ def make_deps(
         vector_store=store or MemoryQdrant().store(),
         model=model or forbidden_model(),
         discovery_agent=build_discovery_agent(settings.llm, "discovery prompt"),
-        qualification_agent=build_qualification_agent(
-            settings.llm, "qualification prompt"
-        ),
+        qualifier=qualifier
+        or QualifierV1(build_qualification_agent(settings.llm, "qualification prompt")),
         llm_semaphore=asyncio.Semaphore(2),
+        host_probe=host_probe,
         redis=redis or memory_redis(),
         budget=guard,
         contact_enricher=enricher,

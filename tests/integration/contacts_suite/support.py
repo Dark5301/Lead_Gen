@@ -13,6 +13,7 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from taskiq import Context, TaskiqMessage
 
+from leadgen.clients.contacts import CandidateSearch
 from leadgen.config.settings import ContactsConfig, Settings
 from leadgen.db.engine import session_scope
 from leadgen.db.models import Lead, Run
@@ -24,7 +25,7 @@ from leadgen.domain.enums import LeadStatus
 from leadgen.domain.personas import PersonaSpec
 from leadgen.domain.schemas import ContactCandidate, NormalizedDomain
 from leadgen.services.budget import BudgetGuard
-from leadgen.services.deps import PipelineDeps
+from leadgen.services.deps import PipelineDeps, QualifierV1
 from tests.support.infra import UnlimitedBudget, memory_redis
 
 SessionFactory = async_sessionmaker[AsyncSession]
@@ -65,20 +66,23 @@ class FakeEnricher:
         self,
         candidates: list[ContactCandidate] | None = None,
         errors: list[Exception] | None = None,
+        billed: int | None = None,
     ) -> None:
         self.candidates = candidates or []
+        self.billed = billed
         self.errors = list(errors or [])
         self.calls = 0
         self.personas: list[PersonaSpec] = []
 
     async def find_candidates(
         self, domain: NormalizedDomain, *, persona: PersonaSpec
-    ) -> list[ContactCandidate]:
+    ) -> CandidateSearch:
         self.calls += 1
         self.personas.append(persona)
         if self.errors:
             raise self.errors.pop(0)
-        return list(self.candidates)
+        billed = len(self.candidates) if self.billed is None else self.billed
+        return CandidateSearch(candidates=list(self.candidates), billed=billed)
 
     async def aclose(self) -> None:
         return None
@@ -163,7 +167,7 @@ def build_deps(
         vector_store=vector_store or unused,
         model=unused,
         discovery_agent=unused,
-        qualification_agent=unused,
+        qualifier=QualifierV1(unused),
         llm_semaphore=asyncio.Semaphore(1),
         redis=redis or memory_redis(),
         budget=budget or UnlimitedBudget(),

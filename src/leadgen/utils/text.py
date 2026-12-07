@@ -1,6 +1,7 @@
 import hashlib
 import re
 import unicodedata
+from typing import Final
 
 # Matches "(...)" and allows ONE level of nested parentheses inside,
 # e.g. (https://en.wikipedia.org/wiki/Python_(language))
@@ -101,6 +102,81 @@ def quote_in_context(quote: str, normalized_context: str) -> bool:
         return False
 
     return norm_quote in normalized_context
+
+
+LEGAL_SUFFIXES: Final[tuple[str, ...]] = (
+    "pty ltd",
+    "pty. ltd.",
+    "pty limited",
+    "pvt ltd",
+    "pvt. ltd.",
+    "private limited",
+    "co., ltd.",
+    "co. ltd",
+    "l.l.c.",
+    "llc",
+    "inc.",
+    "inc",
+    "incorporated",
+    "ltd.",
+    "ltd",
+    "limited",
+    "corp.",
+    "corp",
+    "corporation",
+    "co.",
+    "co",
+    "l.l.p.",
+    "llp",
+    "lp",
+    "plc",
+    "gmbh",
+    "ag",
+    "s.a.",
+    "s.a.s.",
+    "sas",
+    "sarl",
+    "s.r.l.",
+    "srl",
+    "b.v.",
+    "bv",
+    "n.v.",
+    "nv",
+    "oy",
+    "ab",
+)
+
+_SUFFIXES_LONGEST_FIRST: Final[tuple[str, ...]] = tuple(
+    sorted(LEGAL_SUFFIXES, key=len, reverse=True)
+)
+_NAME_TRIM: Final[str] = " ,.-"
+_MIN_NAME_CHARS: Final[int] = 2
+
+
+def _without_one_suffix(name: str) -> str | None:
+    for suffix in _SUFFIXES_LONGEST_FIRST:
+        cut = len(name) - len(suffix)
+        # Whole words only: a separator must come before the suffix.
+        if cut > 0 and name[cut:].lower() == suffix and name[cut - 1] in " ,":
+            return name[:cut].strip(_NAME_TRIM)
+    return None
+
+
+def strip_legal_suffix(name: str) -> str:
+    """
+    Remove trailing legal-form words ("LLC", "Pty Ltd", "GmbH") from a name.
+
+    Strips repeatedly, longest suffix first, whole words only and ignoring case.
+    Never strips "Company", "Group" or "Holdings". Gives back the trimmed
+    original when nothing would be left of the name.
+    """
+    original = name.strip()
+    current = original
+    while (stripped := _without_one_suffix(current)) is not None:
+        current = stripped
+    if len(current) < _MIN_NAME_CHARS:
+        return original
+    return current
 
 
 def sha256_hex(text: str) -> str:

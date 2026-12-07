@@ -3,7 +3,7 @@
 import { ExternalLink } from "lucide-react";
 import { ContactStatusBadge, LeadStatusBadge, MaturityBadge, ScoreBadge } from "@/components/common/status-badges";
 import { ErrorState, RowSkeletons, errorMessage } from "@/components/common/states";
-import { useLeadDetail } from "@/lib/api/queries";
+import { useLeadDetail, useSystem } from "@/lib/api/queries";
 import type { LeadDetail } from "@/lib/api/schemas";
 import { domainHref, formatDateTime } from "@/lib/format";
 import { ContactsPanel } from "./contacts-panel";
@@ -40,6 +40,7 @@ function Header({ lead }: { lead: LeadDetail }) {
 
 export function LeadDossier({ leadId }: { leadId: string }) {
   const query = useLeadDetail(leadId);
+  const { data: system } = useSystem();
 
   if (query.isPending) return <RowSkeletons rows={5} />;
   if (!query.data) {
@@ -62,7 +63,11 @@ export function LeadDossier({ leadId }: { leadId: string }) {
       ) : (
         <p className="text-muted-foreground">This lead has no qualification yet.</p>
       )}
-      <ContactsPanel leadId={leadId} />
+      <ContactsPanel
+        leadId={leadId}
+        leadStatus={lead.status}
+        contactsEnabled={system?.meta?.contacts_enabled ?? null}
+      />
       <ErrorLogs entries={lead.error_logs} />
     </article>
   );

@@ -40,7 +40,6 @@ function resolve(schema: JsonSchema): JsonSchema {
 
 const objects: [string, z.ZodObject][] = [
   ["BudgetUsage", schemas.budgetUsageSchema],
-  ["CompanyQualification", schemas.companyQualificationSchema],
   ["ContactList", schemas.contactListSchema],
   ["ContactRead", schemas.contactReadSchema],
   ["ContactRequestResponse", schemas.contactRequestResponseSchema],
@@ -50,12 +49,14 @@ const objects: [string, z.ZodObject][] = [
   ["LeadRead", schemas.leadReadSchema],
   ["Page_LeadRead_", schemas.leadPageSchema],
   ["Page_RunListItem_", schemas.runPageSchema],
+  ["QualificationView", schemas.companyQualificationSchema],
   ["RunCreateResponse", schemas.runCreateResponseSchema],
   ["RunListItem", schemas.runListItemSchema],
   ["RunRead", schemas.runReadSchema],
   ["RunSummary", schemas.runSummarySchema],
   ["SectorRunRequest", schemas.sectorRunRequestSchema],
   ["SeedRunRequest", schemas.seedRunRequestSchema],
+  ["SourceQuoteView", schemas.sourceQuoteSchema],
   ["SystemMeta", schemas.systemMetaSchema],
 ];
 

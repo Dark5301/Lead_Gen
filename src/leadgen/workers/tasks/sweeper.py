@@ -228,7 +228,7 @@ async def sweep_stale(
 
     contacts_enabled = pipeline.contact_enricher is not None
     contacts_blocked = contacts_enabled and await pipeline.budget.is_exhausted(
-        "hunter_search"
+        "hunter_search", need=pipeline.settings.contacts.candidate_limit
     )
     if contacts_blocked:
         deferred_phases.append("contacts")

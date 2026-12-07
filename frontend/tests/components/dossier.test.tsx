@@ -5,9 +5,23 @@ import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ContactsPanel } from "@/components/dossier/contacts-panel";
 import { DossierDrawer } from "@/components/dossier/dossier-drawer";
+import { ErrorLogs } from "@/components/dossier/error-logs";
 import { LeadDossier } from "@/components/dossier/lead-dossier";
-import type { ContactList } from "@/lib/api/schemas";
-import { CONTACT_ID, EMAIL, LEAD_ID, PHONE, SCRIPT, contacts, lead } from "./fixtures";
+import { SourceQuotes } from "@/components/dossier/qualification-sections";
+import type { ContactList, LeadDetail, SourceQuote } from "@/lib/api/schemas";
+import {
+  CONTACT_ID,
+  EMAIL,
+  LEAD_ID,
+  PHONE,
+  SCRIPT,
+  V1_QUOTE,
+  V2_FIRST_PARTY,
+  V2_THIRD_PARTY,
+  contacts,
+  lead,
+  systemStatus,
+} from "./fixtures";
 import { json, mockBff, renderWithClient, type Call } from "./harness";
 
 vi.mock("sonner", () => ({
@@ -17,8 +31,16 @@ vi.mock("sonner", () => ({
 const isContacts = (call: Call) => call.url.endsWith("/contacts");
 const contactsKey = ["contacts", LEAD_ID];
 
+const enabled = { leadStatus: "INDEXED", contactsEnabled: true } as const;
+
 const standard = (call: Call) =>
-  isContacts(call) ? json(contacts) : call.url.endsWith("/detail") ? json(lead) : json({}, 404);
+  isContacts(call)
+    ? json(contacts)
+    : call.url.endsWith("/detail")
+      ? json(lead)
+      : call.url.endsWith("/system")
+        ? json(systemStatus(true))
+        : json({}, 404);
 
 const toastText = () =>
   JSON.stringify([
@@ -70,7 +92,7 @@ describe("T9 contacts lifecycle", () => {
     const logs = (["log", "info", "warn", "error"] as const).map((level) => vi.spyOn(console, level));
     const user = userEvent.setup();
     const write = vi.spyOn(navigator.clipboard, "writeText");
-    renderWithClient(<ContactsPanel leadId={LEAD_ID} />);
+    renderWithClient(<ContactsPanel leadId={LEAD_ID} {...enabled} />);
 
     await user.click(await screen.findByRole("button", { name: "Copy email" }));
     await user.click(screen.getByRole("button", { name: "Copy phone" }));
@@ -98,7 +120,7 @@ describe("T9 contacts lifecycle", () => {
       items: contacts.items.map((item) => ({ ...item, linkedin_url: "javascript:alert(1)", phone: "call me" })),
     };
     mockBff(() => json(bad));
-    renderWithClient(<ContactsPanel leadId={LEAD_ID} />);
+    renderWithClient(<ContactsPanel leadId={LEAD_ID} {...enabled} />);
 
     await screen.findByText(EMAIL);
 
@@ -109,7 +131,7 @@ describe("T9 contacts lifecycle", () => {
 describe("T9 delete and suppress", () => {
   it("focuses Cancel and sends nothing when cancelled", async () => {
     const calls = mockBff(standard);
-    renderWithClient(<ContactsPanel leadId={LEAD_ID} />);
+    renderWithClient(<ContactsPanel leadId={LEAD_ID} {...enabled} />);
 
     await userEvent.click(await screen.findByRole("button", { name: "Delete & suppress" }));
     const dialog = screen.getByRole("alertdialog");
@@ -127,7 +149,7 @@ describe("T9 delete and suppress", () => {
       reads += 1;
       return reads === 1 ? json(contacts) : new Promise<Response>(() => {});
     });
-    renderWithClient(<ContactsPanel leadId={LEAD_ID} />);
+    renderWithClient(<ContactsPanel leadId={LEAD_ID} {...enabled} />);
 
     await userEvent.click(await screen.findByRole("button", { name: "Delete & suppress" }));
     await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete & suppress" }));
@@ -157,14 +179,14 @@ describe("T9 contact states", () => {
     ["FAILED", "Retry search"],
   ] as const)("offers the right action for %s", async (status, label) => {
     mockBff(() => json(state(status)));
-    renderWithClient(<ContactsPanel leadId={LEAD_ID} />);
+    renderWithClient(<ContactsPanel leadId={LEAD_ID} {...enabled} />);
 
     expect(await screen.findByRole("button", { name: label })).toBeEnabled();
   });
 
   it("explains a 403", async () => {
     mockBff(() => json({ detail: "contacts require api key" }, 403));
-    renderWithClient(<ContactsPanel leadId={LEAD_ID} />);
+    renderWithClient(<ContactsPanel leadId={LEAD_ID} {...enabled} />);
 
     expect(await screen.findByText(/Contacts are locked/)).toBeInTheDocument();
   });
@@ -173,7 +195,7 @@ describe("T9 contact states", () => {
     mockBff((call) =>
       call.method === "POST" ? json({ detail: "contacts disabled" }, 409) : json(state("NOT_REQUESTED")),
     );
-    renderWithClient(<ContactsPanel leadId={LEAD_ID} />);
+    renderWithClient(<ContactsPanel leadId={LEAD_ID} {...enabled} />);
 
     await userEvent.click(await screen.findByRole("button", { name: "Find decision-makers" }));
 
@@ -184,7 +206,7 @@ describe("T9 contact states", () => {
   it("stops polling after 36 polls", async () => {
     vi.useFakeTimers();
     const calls = mockBff(() => json(state("SEARCHING")));
-    renderWithClient(<ContactsPanel leadId={LEAD_ID} />);
+    renderWithClient(<ContactsPanel leadId={LEAD_ID} {...enabled} />);
 
     for (let step = 0; step < 45; step += 1) {
       await act(async () => {
@@ -199,5 +221,148 @@ describe("T9 contact states", () => {
       await vi.advanceTimersByTimeAsync(100);
     });
     expect(calls).toHaveLength(38);
+  });
+});
+
+// T12-T16: source quotes and contact gating (LG-013, R25).
+const withQuotes = (source_quotes: SourceQuote[]): LeadDetail => ({
+  ...lead,
+  qualification: { ...lead.qualification!, source_quotes },
+});
+
+const leadWith = (quotes: SourceQuote[]) => (call: Call) =>
+  call.url.endsWith("/detail") ? json(withQuotes(quotes)) : standard(call);
+
+describe("T12 v2 source quotes", () => {
+  it("renders a safe link and a first- or third-party badge", async () => {
+    mockBff(leadWith([V2_FIRST_PARTY, V2_THIRD_PARTY]));
+    renderWithClient(<LeadDossier leadId={LEAD_ID} />);
+
+    const first = await screen.findByRole("link", { name: /www\.acme\.com/ });
+    expect(first).toHaveAttribute("href", "https://www.acme.com/about?ref=a");
+    expect(first).toHaveAttribute("target", "_blank");
+    expect(first).toHaveAttribute("rel", "noopener noreferrer nofollow");
+    const second = screen.getByRole("link", { name: /news\.example\.org/ });
+    expect(second).toHaveAttribute("rel", "noopener noreferrer nofollow");
+    expect(screen.getByText("First-party")).toBeInTheDocument();
+    expect(screen.getByText("Third-party")).toBeInTheDocument();
+    expect(screen.queryByText("Source not recorded")).not.toBeInTheDocument();
+  });
+});
+
+describe("T13 v1 source quotes", () => {
+  it("shows the text, says the source is not recorded and adds no badge", async () => {
+    mockBff(leadWith([V1_QUOTE]));
+    const { container } = renderWithClient(<LeadDossier leadId={LEAD_ID} />);
+
+    expect(await screen.findByText(V1_QUOTE.text)).toBeInTheDocument();
+    expect(screen.getByText("Source not recorded")).toBeInTheDocument();
+    expect(screen.queryByText("First-party")).not.toBeInTheDocument();
+    expect(screen.queryByText("Third-party")).not.toBeInTheDocument();
+    expect(container.querySelector("ol a")).toBeNull();
+  });
+});
+
+describe("T14 contacts need a qualified lead", () => {
+  const notRequested: ContactList = { lead_id: LEAD_ID, contacts_status: "NOT_REQUESTED", items: [] };
+
+  it.each(["DISQUALIFIED", "FAILED", "DISCOVERED", "ENRICHING"] as const)(
+    "offers no search for a %s lead",
+    async (leadStatus) => {
+      mockBff(() => json(notRequested));
+      renderWithClient(<ContactsPanel leadId={LEAD_ID} leadStatus={leadStatus} contactsEnabled />);
+
+      expect(await screen.findByRole("note")).toHaveTextContent(
+        "Only qualified leads can be searched for decision-makers.",
+      );
+      expect(screen.queryByRole("button", { name: "Find decision-makers" })).not.toBeInTheDocument();
+    },
+  );
+
+  it.each(["QUALIFIED", "INDEXED"] as const)("offers the search for a %s lead", async (leadStatus) => {
+    mockBff(() => json(notRequested));
+    renderWithClient(<ContactsPanel leadId={LEAD_ID} leadStatus={leadStatus} contactsEnabled />);
+
+    expect(await screen.findByRole("button", { name: "Find decision-makers" })).toBeEnabled();
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+  });
+
+  it("still lists and deletes the contacts of a lead that is no longer eligible", async () => {
+    mockBff(() => json(contacts));
+    renderWithClient(<ContactsPanel leadId={LEAD_ID} leadStatus="FAILED" contactsEnabled />);
+
+    expect(await screen.findByText(EMAIL)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete & suppress" })).toBeEnabled();
+  });
+});
+
+describe("T15 contacts need the feature on", () => {
+  const notRequested: ContactList = { lead_id: LEAD_ID, contacts_status: "NOT_REQUESTED", items: [] };
+
+  it.each([
+    [false, "Contact discovery is turned off on the server."],
+    [null, "Contact discovery status is unavailable."],
+  ] as const)("offers no search when contactsEnabled is %s", async (contactsEnabled, text) => {
+    mockBff(() => json(notRequested));
+    renderWithClient(<ContactsPanel leadId={LEAD_ID} leadStatus="QUALIFIED" contactsEnabled={contactsEnabled} />);
+
+    expect(await screen.findByRole("note")).toHaveTextContent(text);
+    expect(screen.queryByRole("button", { name: "Find decision-makers" })).not.toBeInTheDocument();
+  });
+
+  it("takes the dossier's setting from the system status", async () => {
+    mockBff((call) => (call.url.endsWith("/system") ? json(systemStatus(false)) : standard(call)));
+    renderWithClient(<LeadDossier leadId={LEAD_ID} />);
+
+    await screen.findByText(EMAIL);
+
+    expect(screen.queryByRole("button", { name: /Find decision-makers|Retry search/ })).not.toBeInTheDocument();
+  });
+
+  it("treats an unreadable system status as unknown, not as enabled", async () => {
+    mockBff((call) => (call.url.endsWith("/system") ? json({}, 502) : json({ ...contacts, items: [], contacts_status: "NOT_REQUESTED" })));
+    renderWithClient(<ContactsPanel leadId={LEAD_ID} leadStatus="QUALIFIED" contactsEnabled={null} />);
+
+    expect(await screen.findByRole("note")).toHaveTextContent("unavailable");
+  });
+});
+
+describe("T16 unsafe source URLs", () => {
+  it.each([
+    "javascript:alert(1)",
+    "data:text/html,<script>alert(1)</script>",
+    "vbscript:msgbox(1)",
+    "//evil.example/x",
+    "not a url",
+    "",
+  ])("never renders %j as a link", (url) => {
+    const { container } = renderWithClient(
+      <SourceQuotes quotes={[{ text: "quote", url, is_first_party: true }]} />,
+    );
+
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.querySelector('[href^="javascript:"]')).toBeNull();
+    expect(screen.getByText("Source not recorded")).toBeInTheDocument();
+  });
+});
+
+describe("error log labels", () => {
+  const entry = (error_type: string): LeadDetail["error_logs"][number] => ({
+    at: "2026-12-04T10:00:00Z",
+    stage: "enrichment",
+    error_type,
+    message: "msg",
+    retryable: false,
+    attempt: 1,
+  });
+
+  it("shows a plain label for identity failures and the raw type for others", async () => {
+    renderWithClient(<ErrorLogs entries={[entry("DomainRedirected"), entry("UpstreamError")]} />);
+
+    await userEvent.click(screen.getByRole("button", { name: /Error log/ }));
+
+    expect(screen.getByText("Redirects to another domain")).toBeInTheDocument();
+    expect(screen.queryByText("DomainRedirected")).not.toBeInTheDocument();
+    expect(screen.getByText("UpstreamError")).toBeInTheDocument();
   });
 });

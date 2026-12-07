@@ -52,90 +52,6 @@
         "title": "BudgetUsage",
         "type": "object"
       },
-      "CompanyQualification": {
-        "additionalProperties": false,
-        "description": "Evaluates a company's suitability for AI automation services.",
-        "properties": {
-          "ai_readiness_score": {
-            "description": "A score from 1 (completely manual/analog operations) to 10 (highly optimized, data-ready architecture) indicating how easily AI can be integrated.",
-            "maximum": 10.0,
-            "minimum": 1.0,
-            "title": "Ai Readiness Score",
-            "type": "integer"
-          },
-          "company_name": {
-            "description": "The clean, official name of the company without legal suffixes like LLC or Inc.",
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Company Name",
-            "type": "string"
-          },
-          "estimated_tech_maturity": {
-            "description": "Categorize the company's tech stack. 'Legacy' means outdated web presence, 'Modern' means standard cloud/SaaS usage, and 'AI-Native' means they actively build or use AI.",
-            "enum": [
-              "Legacy",
-              "Modern",
-              "AI-Native"
-            ],
-            "title": "Estimated Tech Maturity",
-            "type": "string"
-          },
-          "needs_automation": {
-            "description": "Set to true if the company exhibits repetitive, manual processes or pain points that AI automation can solve. Otherwise, false.",
-            "title": "Needs Automation",
-            "type": "boolean"
-          },
-          "pain_points_detected": {
-            "description": "A list of specific operational struggles or inefficiencies discovered during the evaluation.",
-            "items": {
-              "maxLength": 500,
-              "minLength": 1,
-              "type": "string"
-            },
-            "maxItems": 10,
-            "title": "Pain Points Detected",
-            "type": "array"
-          },
-          "personalized_pitch_angle": {
-            "description": "A customized, persuasive angle on how to pitch our AI services to this specific company based on their profile.",
-            "maxLength": 1000,
-            "minLength": 1,
-            "title": "Personalized Pitch Angle",
-            "type": "string"
-          },
-          "reasoning": {
-            "description": "A detailed explanation of why this company received its scores and classifications, outlining the logic used.",
-            "maxLength": 2000,
-            "minLength": 1,
-            "title": "Reasoning",
-            "type": "string"
-          },
-          "source_quotes": {
-            "description": "Direct quotes from the company's website or materials that justify the evaluation. At least one quote is required.",
-            "items": {
-              "maxLength": 500,
-              "minLength": 1,
-              "type": "string"
-            },
-            "maxItems": 10,
-            "minItems": 1,
-            "title": "Source Quotes",
-            "type": "array"
-          }
-        },
-        "required": [
-          "company_name",
-          "estimated_tech_maturity",
-          "ai_readiness_score",
-          "needs_automation",
-          "pain_points_detected",
-          "source_quotes",
-          "personalized_pitch_angle",
-          "reasoning"
-        ],
-        "title": "CompanyQualification",
-        "type": "object"
-      },
       "ContactList": {
         "additionalProperties": false,
         "description": "The saved contacts of one lead, in rank order.",
@@ -559,7 +475,7 @@
           "qualification": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/CompanyQualification"
+                "$ref": "#/components/schemas/QualificationView"
               },
               {
                 "type": "null"
@@ -658,7 +574,7 @@
           "qualification": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/CompanyQualification"
+                "$ref": "#/components/schemas/QualificationView"
               },
               {
                 "type": "null"
@@ -773,6 +689,69 @@
           "next_cursor"
         ],
         "title": "Page[RunListItem]",
+        "type": "object"
+      },
+      "QualificationView": {
+        "additionalProperties": false,
+        "description": "A stored qualification of either prompt version, as the API shows it.",
+        "properties": {
+          "ai_readiness_score": {
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Ai Readiness Score",
+            "type": "integer"
+          },
+          "company_name": {
+            "title": "Company Name",
+            "type": "string"
+          },
+          "estimated_tech_maturity": {
+            "enum": [
+              "Legacy",
+              "Modern",
+              "AI-Native"
+            ],
+            "title": "Estimated Tech Maturity",
+            "type": "string"
+          },
+          "needs_automation": {
+            "title": "Needs Automation",
+            "type": "boolean"
+          },
+          "pain_points_detected": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Pain Points Detected",
+            "type": "array"
+          },
+          "personalized_pitch_angle": {
+            "title": "Personalized Pitch Angle",
+            "type": "string"
+          },
+          "reasoning": {
+            "title": "Reasoning",
+            "type": "string"
+          },
+          "source_quotes": {
+            "items": {
+              "$ref": "#/components/schemas/SourceQuoteView"
+            },
+            "title": "Source Quotes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "company_name",
+          "estimated_tech_maturity",
+          "ai_readiness_score",
+          "needs_automation",
+          "pain_points_detected",
+          "source_quotes",
+          "personalized_pitch_angle",
+          "reasoning"
+        ],
+        "title": "QualificationView",
         "type": "object"
       },
       "RunCreateResponse": {
@@ -1151,6 +1130,45 @@
           "seed_domains"
         ],
         "title": "SeedRunRequest",
+        "type": "object"
+      },
+      "SourceQuoteView": {
+        "additionalProperties": false,
+        "description": "A quote as the API shows it; ``url`` and ``is_first_party`` are null for v1.",
+        "properties": {
+          "is_first_party": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is First Party"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "text",
+          "url",
+          "is_first_party"
+        ],
+        "title": "SourceQuoteView",
         "type": "object"
       },
       "SystemMeta": {

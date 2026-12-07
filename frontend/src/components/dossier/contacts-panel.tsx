@@ -11,7 +11,7 @@ import { Card, CardTitle } from "@/components/ui/card";
 import { ApiError } from "@/lib/api/client";
 import { queryKeys, useContacts, useDeleteContact, useRequestContacts } from "@/lib/api/queries";
 import type { ContactList } from "@/lib/api/schemas";
-import { isSearchingContacts } from "@/lib/status";
+import { isSearchingContacts, type LeadStatus } from "@/lib/status";
 import { ContactCard } from "./contact-card";
 
 const LOCKED = "Contacts are locked: the API has no API key configured.";
@@ -26,6 +26,14 @@ function Notice({ children }: { children: React.ReactNode }) {
   );
 }
 
+/** Why the search action is not offered, or null when it may be. Never actionable. */
+function unavailableReason(contactsEnabled: boolean | null, eligible: boolean): string | null {
+  if (contactsEnabled === false) return "Contact discovery is turned off on the server.";
+  if (contactsEnabled === null) return "Contact discovery status is unavailable.";
+  if (!eligible) return "Only qualified leads can be searched for decision-makers.";
+  return null;
+}
+
 function requestNotice(error: ApiError): string | null {
   if (error.status === 403) return error.message === "csrf" ? "Request refused. This address is not in the console's allowed origins." : LOCKED;
   if (error.status === 409 && error.message === "contacts disabled") return DISABLED;
@@ -33,7 +41,13 @@ function requestNotice(error: ApiError): string | null {
   return null;
 }
 
-export function ContactsPanel({ leadId }: { leadId: string }) {
+interface ContactsPanelProps {
+  leadId: string;
+  leadStatus: LeadStatus;
+  contactsEnabled: boolean | null;
+}
+
+export function ContactsPanel({ leadId, leadStatus, contactsEnabled }: ContactsPanelProps) {
   const client = useQueryClient();
   const { query, capped, restart } = useContacts(leadId);
   const request = useRequestContacts(leadId);
@@ -74,11 +88,19 @@ export function ContactsPanel({ leadId }: { leadId: string }) {
     });
   }
 
-  const action = (label: string) => (
-    <Button disabled={request.isPending || notice === DISABLED} onClick={search}>
-      {request.isPending ? "Requesting…" : label}
-    </Button>
-  );
+  const eligible = leadStatus === "QUALIFIED" || leadStatus === "INDEXED";
+  const unavailable = unavailableReason(contactsEnabled, eligible);
+
+  const action = (label: string) =>
+    unavailable ? (
+      <p role="note" className="text-muted-foreground">
+        {unavailable}
+      </p>
+    ) : (
+      <Button disabled={request.isPending || notice === DISABLED} onClick={search}>
+        {request.isPending ? "Requesting…" : label}
+      </Button>
+    );
 
   function body(data: ContactList) {
     if (isSearchingContacts(data.contacts_status)) {

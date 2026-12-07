@@ -23,6 +23,7 @@ from leadgen.domain.schemas import (
     LeadDetail,
     LeadRead,
     QualificationResult,
+    QualificationView,
     RunSummary,
 )
 
@@ -251,7 +252,9 @@ async def test_lead_read_and_detail_from_orm(
         read = LeadRead.model_validate(lead)
         detail = LeadDetail.model_validate(lead)
     assert read.status is LeadStatus.QUALIFIED
-    assert read.qualification == _QUAL
+    assert read.qualification == QualificationView.model_validate(
+        _QUAL.model_dump(mode="json")
+    )
     assert detail.attempt_count == 1
     assert len(detail.error_logs) == 2
     assert detail.error_logs[0].at.tzinfo is not None

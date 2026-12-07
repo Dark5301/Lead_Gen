@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from leadgen.clients.embeddings import Embedder
 from leadgen.clients.qdrant import LeadPointPayload
-from leadgen.config.settings import Settings
+from leadgen.config.settings import Settings, embedding_host
 from leadgen.db.engine import session_scope
 from leadgen.db.models import VectorCollection
 from leadgen.db.repositories.collections import VectorCollectionRepository
@@ -33,6 +33,7 @@ class Provenance:
     embedding_model: str
     dimension: int
     distance: str
+    embedding_host: str | None
 
 
 class CountableStore(Protocol):
@@ -93,6 +94,7 @@ def expected_provenance(settings: Settings) -> Provenance:
         embedding_model=settings.embedding.model,
         dimension=settings.embedding.dimension,
         distance=settings.qdrant.distance,
+        embedding_host=embedding_host(settings.embedding),
     )
 
 
@@ -101,6 +103,7 @@ def _provenance_of(row: VectorCollection) -> Provenance:
         embedding_model=row.embedding_model,
         dimension=row.dimension,
         distance=row.distance,
+        embedding_host=row.embedding_host,
     )
 
 
@@ -120,6 +123,7 @@ async def _record(
             embedding_model=expected.embedding_model,
             dimension=expected.dimension,
             distance=expected.distance,
+            embedding_host=expected.embedding_host,
         )
     if await _recorded(session_factory, name) != expected:
         raise VectorStoreProvenanceError(name)
@@ -134,12 +138,14 @@ async def check_provenance(
     Check an existing collection without writing anything.
 
     Raises:
-        VectorStoreProvenanceError: if the record differs, or the collection
-            holds points but has no record.
+        VectorStoreProvenanceError: if the record differs, a legacy record has
+            no embedding host, or the collection holds points but has no record.
     """
     name = store.collection_name
     recorded = await _recorded(session_factory, name)
     if recorded is not None:
+        if recorded.embedding_host is None:
+            raise VectorStoreProvenanceError(name, reason="host_unrecorded")
         if recorded != expected:
             raise VectorStoreProvenanceError(name)
         return "recorded"
@@ -168,13 +174,27 @@ async def adopt(
     Declare that an existing collection was built with the current settings.
 
     The collection's vector size and distance are verified; the embedding model
-    cannot be, which is why this is an explicit operator action. An existing
-    different record is never overwritten.
+    and host cannot be, which is why this is an explicit operator action. A
+    legacy record without a host is stamped when everything else matches. An
+    existing different record, or a recorded host, is never overwritten.
     """
     name = store.collection_name
     if not await store.collection_exists():
         raise VectorStoreSchemaError(f"collection {name} does not exist")
     await store.ensure_collection()
+    recorded = await _recorded(session_factory, name)
+    if (
+        recorded is not None
+        and recorded.embedding_host is None
+        and expected.embedding_host is not None
+        and recorded.embedding_model == expected.embedding_model
+        and recorded.dimension == expected.dimension
+        and recorded.distance == expected.distance
+    ):
+        async with session_scope(session_factory) as session:
+            await VectorCollectionRepository(session).stamp_host(
+                name, expected.embedding_host
+            )
     await _record(session_factory, name, expected)
 
 

@@ -11,6 +11,7 @@ from leadgen.domain.schemas import (
     SectorRunRequest,
     Sha256Hex,
 )
+from leadgen.utils.domains import normalize_domain
 from leadgen.utils.text import normalize_for_match, sha256_hex
 
 MAX_CONTEXT_CHARS: Final[int] = 60_000
@@ -26,28 +27,36 @@ def _defang(text: str) -> str:
     return _TAG_RE.sub(r"< \1", text)
 
 
+def _render_document(i: int, doc: SourceDocument) -> str:
+    safe_url = html.escape(str(doc.url), quote=True)
+
+    safe_title = _defang(doc.title)
+
+    safe_text = _defang(doc.text)
+
+    return (
+        f'<document index="{i}" url="{safe_url}">\n'
+        f"<title>{safe_title}</title>\n"
+        f"{safe_text}\n"
+        "</document>"
+    )
+
+
 def render_context(documents: Sequence[SourceDocument]) -> str:
-    rendered: list[str] = []
-
-    for i, doc in enumerate(documents):
-        safe_url = html.escape(str(doc.url), quote=True)
-
-        safe_title = _defang(doc.title)
-
-        safe_text = _defang(doc.text)
-
-        block = (
-            f'<document index="{i}" url="{safe_url}">\n'
-            f"<title>{safe_title}</title>\n"
-            f"{safe_text}\n"
-            "</document>"
-        )
-
-        rendered.append(block)
+    rendered = [_render_document(i, doc) for i, doc in enumerate(documents)]
 
     joined_docs = "\n".join(rendered)
 
     return f"<untrusted_web_content>\n{joined_docs}\n</untrusted_web_content>"
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceDocument:
+    """One document as the grounding check sees it (prompt v2)."""
+
+    url: str
+    normalized_text: str
+    is_first_party: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +66,7 @@ class QualificationDeps:
     normalized_context: str
     context_sha256: Sha256Hex
     min_source_quotes: int
+    documents: tuple[EvidenceDocument, ...]
 
     @classmethod
     def from_documents(
@@ -76,12 +86,22 @@ class QualificationDeps:
                 f"Context exceeds maximum of {MAX_CONTEXT_CHARS} characters"
             )
 
+        evidence = tuple(
+            EvidenceDocument(
+                url=str(doc.url),
+                normalized_text=normalize_for_match(_render_document(i, doc)),
+                is_first_party=normalize_domain(str(doc.url)) == domain,
+            )
+            for i, doc in enumerate(documents)
+        )
+
         return cls(
             domain=domain,
             context=context,
             normalized_context=normalize_for_match(context),
             context_sha256=sha256_hex(context),
             min_source_quotes=min_source_quotes,
+            documents=evidence,
         )
 
 

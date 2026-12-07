@@ -11,11 +11,7 @@ Run scheduler (exactly one instance):
 from typing import TYPE_CHECKING, Any
 
 from taskiq import AsyncBroker
-from taskiq_redis import (
-    ListRedisScheduleSource,
-    RedisAsyncResultBackend,
-    RedisStreamBroker,
-)
+from taskiq_redis import RedisStreamBroker
 
 from leadgen.config.settings import Settings, get_settings
 from leadgen.workers.lifecycle import register_lifecycle
@@ -38,7 +34,9 @@ from leadgen.workers.names import (
     TASK_PURGE,
     TASK_QUALIFY,
     TASK_SWEEP,
+    sweep_cron,
 )
+from leadgen.workers.schedule_source import LeadgenScheduleSource
 from leadgen.workers.tasks.contacts import enrich_contacts_task
 from leadgen.workers.tasks.discovery import discover_run_task
 from leadgen.workers.tasks.indexing import index_lead_task
@@ -49,32 +47,25 @@ from leadgen.workers.tasks.sweeper import sweep_stale
 
 def build_broker(settings: Settings) -> AsyncBroker:
     redis_url = settings.redis.url.get_secret_value()
-    schedule_source = ListRedisScheduleSource(
-        url=redis_url,
-        prefix="leadgen:schedules",
-    )
+    schedule_source = LeadgenScheduleSource(url=redis_url)
 
-    new_broker = (
-        RedisStreamBroker(
-            url=redis_url,
-            queue_name=settings.worker.queue_name,
-            consumer_group_name=settings.worker.consumer_group,
-            idle_timeout=settings.worker.stream_idle_timeout_s * 1000,
-        )
-        .with_result_backend(
-            RedisAsyncResultBackend(
-                redis_url=redis_url,
-                result_ex_time=settings.redis.result_ttl_s,
-            )
-        )
-        .with_middlewares(
-            TaskLabelsMiddleware(),
-            TraceContextMiddleware(),
-            ClassifiedRetryMiddleware(
-                settings.worker,
-                schedule_source=schedule_source,
-            ),
-        )
+    # No result backend: nothing in src/ reads task results, so Taskiq falls back
+    # to DummyResultBackend and Redis never holds a pickled result (R13, F3).
+    new_broker = RedisStreamBroker(
+        url=redis_url,
+        queue_name=settings.worker.queue_name,
+        consumer_group_name=settings.worker.consumer_group,
+        idle_timeout=settings.worker.stream_idle_timeout_s * 1000,
+        xread_block=settings.worker.xread_block_ms,
+        maxlen=settings.worker.stream_maxlen,
+        approximate=True,
+    ).with_middlewares(
+        TaskLabelsMiddleware(),
+        TraceContextMiddleware(),
+        ClassifiedRetryMiddleware(
+            settings.worker,
+            schedule_source=schedule_source,
+        ),
     )
     new_broker.state.schedule_source = schedule_source
     return new_broker
@@ -117,7 +108,7 @@ def register_tasks(broker: AsyncBroker, settings: Settings | None = None) -> Non
         retry_on_error=False,
         max_retries=cfg.worker.max_retries,
         timeout=SWEEP_TIMEOUT_S,
-        schedule=[{"cron": f"*/{cfg.sweeper.interval_minutes} * * * *"}],
+        schedule=[{"cron": sweep_cron(cfg.sweeper.interval_minutes)}],
     )
     broker.register_task(
         purge_contacts_task,

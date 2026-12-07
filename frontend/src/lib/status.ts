@@ -125,3 +125,13 @@ export const isActiveRun = (status: RunStatus): boolean =>
 
 export const isSearchingContacts = (status: ContactStatus): boolean =>
   status === "PENDING" || status === "SEARCHING";
+
+const ERROR_TYPE_LABELS: Readonly<Record<string, string>> = {
+  DomainRedirected: "Redirects to another domain",
+  ParkedDomain: "Parked or for-sale domain",
+  DomainUnresolvable: "Domain does not resolve",
+  UnsafeAddress: "Non-public address",
+};
+
+/** Plain-language label for the error types the identity probe produces; others stay raw. */
+export const errorTypeLabel = (errorType: string): string => ERROR_TYPE_LABELS[errorType] ?? errorType;

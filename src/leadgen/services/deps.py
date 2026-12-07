@@ -12,12 +12,16 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from leadgen.agents.deps import DiscoveryDeps, QualificationDeps
-from leadgen.agents.discovery import build_discovery_agent
+from leadgen.agents.discovery import DISCOVERY_PROMPT_VERSION, build_discovery_agent
 from leadgen.agents.models import build_chat_model
 from leadgen.agents.prompts import load_prompt
-from leadgen.agents.qualification import build_qualification_agent
-from leadgen.clients.contacts import build_contact_clients
+from leadgen.agents.qualification import (
+    build_qualification_agent,
+    build_qualification_agent_v2,
+)
+from leadgen.clients.contacts import CandidateSearch, build_contact_clients
 from leadgen.clients.embeddings import Embedder, build_embedder
+from leadgen.clients.probe import HostProbe, build_host_probe
 from leadgen.clients.qdrant import (
     LeadHit,
     LeadPointPayload,
@@ -31,7 +35,7 @@ from leadgen.domain.contacts import ContactVerificationStatus
 from leadgen.domain.personas import PersonaSpec
 from leadgen.domain.schemas import (
     CompanyQualification,
-    ContactCandidate,
+    CompanyQualificationV2Output,
     DiscoveryPlan,
     DiscoveryQuery,
     NormalizedDomain,
@@ -78,7 +82,7 @@ class ContactEnricher(Protocol):
         domain: NormalizedDomain,
         *,
         persona: PersonaSpec,
-    ) -> list[ContactCandidate]: ...
+    ) -> CandidateSearch: ...
 
     async def aclose(self) -> None: ...
 
@@ -118,6 +122,19 @@ async def _safe_close(name: str, fn: Callable[[], Awaitable[Any]]) -> None:
 
 
 @dataclass(frozen=True, slots=True)
+class QualifierV1:
+    agent: Agent[QualificationDeps, CompanyQualification]
+
+
+@dataclass(frozen=True, slots=True)
+class QualifierV2:
+    agent: Agent[QualificationDeps, CompanyQualificationV2Output]
+
+
+type Qualifier = QualifierV1 | QualifierV2
+
+
+@dataclass(frozen=True, slots=True)
 class PipelineDeps:
     settings: Settings
     session_factory: async_sessionmaker[AsyncSession]
@@ -126,21 +143,32 @@ class PipelineDeps:
     vector_store: VectorStore
     model: Model
     discovery_agent: Agent[DiscoveryDeps, DiscoveryPlan]
-    qualification_agent: Agent[QualificationDeps, CompanyQualification]
+    qualifier: Qualifier
     llm_semaphore: asyncio.Semaphore
     redis: Redis
     budget: BudgetGuard
+    host_probe: HostProbe | None = None
     contact_enricher: ContactEnricher | None = None
     email_verifier: EmailVerifier | None = None
     _closer: AsyncExitStack = field(default_factory=AsyncExitStack, repr=False)
 
 
 async def build_pipeline_deps(
-    settings: Settings, *, on_engine: Callable[[AsyncEngine], None] | None = None
+    settings: Settings,
+    *,
+    on_engine: Callable[[AsyncEngine], None] | None = None,
+    prepare_store: bool = True,
 ) -> PipelineDeps:
+    """
+    Build every client and agent once per process.
+
+    ``prepare_store=False`` skips creating the Qdrant collection and recording
+    its provenance. Only ``leadgen eval`` uses it: that command must write
+    nothing, and it never reads or writes the vector store.
+    """
     warm_psl()
 
-    discovery_prompt = load_prompt("discovery", settings.qualification.prompt_version)
+    discovery_prompt = load_prompt("discovery", DISCOVERY_PROMPT_VERSION)
     qualification_prompt = load_prompt(
         "qualification", settings.qualification.prompt_version
     )
@@ -169,6 +197,10 @@ async def build_pipeline_deps(
         vector_store = build_vector_store(settings.qdrant, settings.embedding.dimension)
         stack.push_async_callback(_safe_close, "vector_store", vector_store.aclose)
 
+        host_probe = build_host_probe(settings.pipeline)
+        if host_probe is not None:
+            stack.push_async_callback(_safe_close, "host_probe", host_probe.aclose)
+
         contact_enricher: ContactEnricher | None = None
         email_verifier: EmailVerifier | None = None
         contact_clients = build_contact_clients(settings.contacts)
@@ -183,16 +215,23 @@ async def build_pipeline_deps(
                     _safe_close, "email_verifier", email_verifier.aclose
                 )
 
-        await vector_store.ensure_collection()
-        await verify_provenance(
-            session_factory, vector_store, expected_provenance(settings)
-        )
+        if prepare_store:
+            await vector_store.ensure_collection()
+            await verify_provenance(
+                session_factory, vector_store, expected_provenance(settings)
+            )
 
         model = build_chat_model(settings.llm)
         discovery_agent = build_discovery_agent(settings.llm, discovery_prompt)
-        qualification_agent = build_qualification_agent(
-            settings.llm, qualification_prompt
-        )
+        qualifier: Qualifier
+        if settings.qualification.prompt_version == "v1":
+            qualifier = QualifierV1(
+                build_qualification_agent(settings.llm, qualification_prompt)
+            )
+        else:
+            qualifier = QualifierV2(
+                build_qualification_agent_v2(settings.llm, qualification_prompt)
+            )
         llm_semaphore = asyncio.Semaphore(settings.llm.max_concurrency)
 
         closer = stack.pop_all()
@@ -205,7 +244,8 @@ async def build_pipeline_deps(
             vector_store=vector_store,
             model=model,
             discovery_agent=discovery_agent,
-            qualification_agent=qualification_agent,
+            qualifier=qualifier,
+            host_probe=host_probe,
             llm_semaphore=llm_semaphore,
             redis=redis,
             budget=budget,

@@ -7,6 +7,7 @@
 !.env.example
 .env.local
 compose.env
+eval-report*.json
 
 # Bytecode and caches
 __pycache__/
@@ -26,3 +27,7 @@ frontend/.next/
 frontend/coverage/
 frontend/next-env.d.ts
 frontend/*.tsbuildinfo
+
+# Committed, non-secret fixtures for scripts/gate_boot.sh (fake values only)
+!tests/gate/compose.env
+!tests/gate/ui.env

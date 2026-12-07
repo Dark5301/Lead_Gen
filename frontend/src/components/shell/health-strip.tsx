@@ -20,7 +20,7 @@ const LEVEL_CLASS: Record<Level, string> = {
 };
 
 const METER_LABELS: Record<BudgetUsage["meter"], string> = {
-  hunter_search: "Hunter searches",
+  hunter_search: "Hunter search credits",
   hunter_verify: "Hunter verifications",
   tavily: "Tavily",
   llm: "LLM requests",

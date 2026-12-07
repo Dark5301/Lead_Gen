@@ -490,6 +490,8 @@ class VectorCollection(Base):
 
     distance: Mapped[str] = mapped_column(String(8), nullable=False)
 
+    embedding_host: Mapped[str | None] = mapped_column(String(253))
+
     created_at: Mapped[datetime.datetime] = mapped_column(
         server_default=func.now(), nullable=False
     )
@@ -499,5 +501,10 @@ class VectorCollection(Base):
         CheckConstraint("dimension BETWEEN 64 AND 4096", name="dimension_range"),
         CheckConstraint(
             "distance IN ('Cosine', 'Euclid', 'Dot')", name="distance_valid"
+        ),
+        CheckConstraint(
+            "embedding_host IS NULL OR "
+            "embedding_host ~ '^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$'",
+            name="embedding_host_shape",
         ),
     )

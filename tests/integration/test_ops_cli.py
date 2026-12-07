@@ -269,6 +269,7 @@ async def test_index_adopt_reindex_status_and_drop(
     status = capsys.readouterr().out
     assert "qualified_leads active=yes exists=yes points=0" in status
     assert "next_one active=no exists=yes points=1" in status
+    assert "host=api.openai.com" in status
     assert "matches_settings=yes" in status
 
     active = ("--collection", "qualified_leads", "--confirm", "qualified_leads")
@@ -463,6 +464,7 @@ async def test_preflight_passes_and_writes_nothing(
         ["ok", "qdrant:"],
     ]
     assert "provenance=unrecorded_empty" in lines[-1]
+    assert "embedding_host=api.openai.com" in lines[4]
     assert {r.url.host for r in upstreams.openai} == {"api.openai.com"}
     embedding, chat = (json.loads(r.content) for r in upstreams.openai)
     assert embedding["input"] == ["preflight"]
@@ -536,6 +538,7 @@ async def test_preflight_prints_only_the_host_of_custom_base_urls(
         "host  llm: llm.example.test",
         "host  embedding: embed.example.test",
     ]
+    assert "embedding_host=embed.example.test" in output.out
     everything = output.out + output.err
     for hidden in ("-user", "-pass", "private-", "8443", "https://", "/v1"):
         assert hidden not in everything

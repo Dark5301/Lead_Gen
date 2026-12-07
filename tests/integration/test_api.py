@@ -32,7 +32,7 @@ from leadgen.domain.schemas import (
     DiscoveryQuery,
     NormalizedDomain,
 )
-from leadgen.services.deps import PipelineDeps
+from leadgen.services.deps import PipelineDeps, QualifierV1
 from leadgen.workers.broker import build_broker, register_tasks
 from leadgen.workers.middleware import (
     ClassifiedRetryMiddleware,
@@ -195,8 +195,8 @@ def _make_deps(
         vector_store=vector_store,
         model=TestModel(),
         discovery_agent=build_discovery_agent(settings.llm, "discovery prompt"),
-        qualification_agent=build_qualification_agent(
-            settings.llm, "qualification prompt"
+        qualifier=QualifierV1(
+            build_qualification_agent(settings.llm, "qualification prompt")
         ),
         llm_semaphore=asyncio.Semaphore(1),
     )

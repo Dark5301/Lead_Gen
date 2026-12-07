@@ -1,0 +1,151 @@
+from dataclasses import dataclass
+
+from leadgen.agents.deps import QualificationDeps
+from leadgen.agents.qualification import run_qualification, run_qualification_v2
+from leadgen.domain.policies import decide_outcome
+from leadgen.domain.schemas import (
+    MAX_ERROR_MESSAGE_CHARS,
+    CompanyQualificationV2,
+    CompanyQualificationV2Output,
+    NormalizedDomain,
+    QualificationResult,
+    SourceQuote,
+    StoredQualification,
+)
+from leadgen.services.compliance import match_disqualifiers
+from leadgen.services.deps import PipelineDeps, QualifierV1, QualifierV2
+from leadgen.services.enrichment import gather_documents, select_documents
+from leadgen.services.identity import judge_identity
+from leadgen.utils.text import strip_legal_suffix
+
+
+@dataclass(frozen=True, slots=True)
+class AssessmentFailed:
+    error_type: str
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
+class AssessmentDone:
+    result: QualificationResult
+    agent_requests: int
+    searches: int
+
+
+type Assessment = AssessmentFailed | AssessmentDone
+
+
+def _resolve_citations(
+    out: CompanyQualificationV2Output, qdeps: QualificationDeps
+) -> CompanyQualificationV2:
+    """Python, not the model, decides where each quote came from."""
+    quotes = [
+        SourceQuote(
+            text=citation.text,
+            url=qdeps.documents[citation.document_index].url,
+            is_first_party=qdeps.documents[citation.document_index].is_first_party,
+        )
+        for citation in out.source_quotes
+    ]
+    return CompanyQualificationV2(
+        company_name=out.company_name,
+        estimated_tech_maturity=out.estimated_tech_maturity,
+        source_quotes=quotes,
+        pain_points_detected=out.pain_points_detected,
+        needs_automation=out.needs_automation,
+        ai_readiness_score=out.ai_readiness_score,
+        personalized_pitch_angle=out.personalized_pitch_angle,
+        reasoning=out.reasoning,
+    )
+
+
+def _clean_company_name(q: StoredQualification) -> StoredQualification:
+    cleaned = strip_legal_suffix(q.company_name)
+    if cleaned == q.company_name:
+        return q
+    # A model copy with updates skips validation, so rebuild and revalidate.
+    return type(q).model_validate(q.model_dump() | {"company_name": cleaned})
+
+
+async def assess_domain(deps: PipelineDeps, domain: NormalizedDomain) -> Assessment:
+    """
+    Judge one domain end to end. Reads and calls providers; never touches the
+    database, so the evaluation suite can run it without writing anything.
+    """
+    settings = deps.settings
+    pipeline_cfg = settings.pipeline
+
+    if deps.host_probe is not None:
+        probe = await deps.host_probe.probe(domain)
+        failure = judge_identity(domain, probe)
+        if failure is not None:
+            return AssessmentFailed(failure.error_type, failure.message)
+
+    documents, _ = await gather_documents(
+        deps.search_client,
+        domain,
+        queries=pipeline_cfg.enrichment_queries_per_domain,
+    )
+    searches = pipeline_cfg.enrichment_queries_per_domain
+
+    matched = match_disqualifiers(
+        documents,
+        lead_domain=domain,
+        tokens=pipeline_cfg.disqualifier_tokens,
+        min_matches=pipeline_cfg.disqualifier_min_matches,
+    )
+    if matched:
+        message = "disqualifier tokens: " + ", ".join(matched)
+        # Many long tokens could exceed what an error entry holds.
+        return AssessmentFailed("ComplianceExcluded", message[:MAX_ERROR_MESSAGE_CHARS])
+
+    selected = select_documents(
+        documents, max_documents=pipeline_cfg.enrichment_max_documents
+    )
+    if not selected:
+        return AssessmentFailed("NoEvidence", "no usable documents")
+
+    qdeps = QualificationDeps.from_documents(
+        domain=domain,
+        documents=selected,
+        min_source_quotes=settings.qualification.min_source_quotes,
+    )
+
+    stored: StoredQualification
+    async with deps.llm_semaphore:
+        match deps.qualifier:
+            case QualifierV1(agent=agent):
+                run_v1 = await run_qualification(
+                    agent, model=deps.model, cfg=settings.llm, deps=qdeps
+                )
+                stored = run_v1.output
+                requests, model_name = run_v1.requests, run_v1.model_name
+            case QualifierV2(agent=agent):
+                run_v2 = await run_qualification_v2(
+                    agent, model=deps.model, cfg=settings.llm, deps=qdeps
+                )
+                stored = _resolve_citations(run_v2.output, qdeps)
+                requests, model_name = run_v2.requests, run_v2.model_name
+
+    await deps.budget.record("llm", requests)
+
+    stored = _clean_company_name(stored)
+
+    outcome = decide_outcome(
+        stored,
+        min_score=settings.qualification.min_ai_readiness_score,
+        require_needs_automation=settings.qualification.require_needs_automation,
+        min_source_quotes=settings.qualification.min_source_quotes,
+    )
+
+    return AssessmentDone(
+        result=QualificationResult(
+            qualification=stored,
+            outcome=outcome,
+            prompt_version=settings.qualification.prompt_version,
+            model_name=model_name,
+            context_sha256=qdeps.context_sha256,
+        ),
+        agent_requests=requests,
+        searches=searches,
+    )

@@ -22,6 +22,7 @@ from leadgen.config.settings import (
     LLMConfig,
     PostgresConfig,
     QdrantConfig,
+    QualificationConfig,
     RedisConfig,
     Settings,
     TavilyConfig,
@@ -127,6 +128,7 @@ def worker_settings(postgres_url: str, redis_url: str) -> Settings:
             url=HttpUrl("http://localhost:6333"),
             api_key=SecretStr("qdrant-test"),
         ),
+        qualification=QualificationConfig(prompt_version="v1"),
     )
 
 

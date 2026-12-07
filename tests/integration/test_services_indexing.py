@@ -35,12 +35,14 @@ from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import LeadNotFoundError, UpstreamError
 from leadgen.domain.schemas import (
     CompanyQualification,
+    CompanyQualificationV2,
     DiscoveryQuery,
     ErrorLogEntry,
     NormalizedDomain,
     QualificationResult,
+    SourceQuote,
 )
-from leadgen.services.deps import PipelineDeps, VectorStore
+from leadgen.services.deps import PipelineDeps, QualifierV1, VectorStore
 from leadgen.services.indexing import build_index_text, index_lead
 from tests.support.infra import UnlimitedBudget, memory_redis
 
@@ -152,7 +154,7 @@ def _make_deps(
             url=HttpUrl("http://localhost:6333"),
             api_key=SecretStr("test-qdrant"),
         ),
-        qualification=QualificationConfig(),
+        qualification=QualificationConfig(prompt_version="v1"),
         worker=WorkerConfig(),
         telemetry=TelemetryConfig(),
         pipeline=PipelineConfig(),
@@ -167,7 +169,9 @@ def _make_deps(
         vector_store=vector_store,
         model=TestModel(),
         discovery_agent=build_discovery_agent(cfg.llm, "discovery prompt"),
-        qualification_agent=build_qualification_agent(cfg.llm, "qualification prompt"),
+        qualifier=QualifierV1(
+            build_qualification_agent(cfg.llm, "qualification prompt")
+        ),
         llm_semaphore=asyncio.Semaphore(cfg.llm.max_concurrency),
     )
 
@@ -318,3 +322,53 @@ async def test_index_lead_embedder_upstream_error_leaves_lead_qualified(
         assert lead is not None
         assert lead.status is LeadStatus.QUALIFIED
         assert lead.error_logs == []
+
+
+async def test_a_v2_lead_is_indexed_from_its_stored_quotes(
+    session_factory: Factory, run_id: uuid.UUID
+) -> None:
+    """LG-013 I26: indexing reads a v2 row with the v2 contract."""
+    q = CompanyQualificationV2(
+        company_name="Acme",
+        estimated_tech_maturity="Legacy",
+        source_quotes=[
+            SourceQuote(
+                text="We invoice by hand.",
+                url="https://acme.com/about",
+                is_first_party=True,
+            )
+        ],
+        pain_points_detected=["Manual invoicing"],
+        needs_automation=True,
+        ai_readiness_score=9,
+        personalized_pitch_angle="Automate invoicing.",
+        reasoning="Manual process.",
+    )
+    async with session_scope(session_factory) as s:
+        repo = LeadRepository(s)
+        lead_id = (await repo.insert_discovered(["acme.com"], run_id=run_id))[
+            "acme.com"
+        ]
+        await repo.claim_for_enrichment(lead_id)
+        await repo.record_qualification(
+            lead_id,
+            QualificationResult(
+                qualification=q,
+                outcome=LeadStatus.QUALIFIED,
+                prompt_version="v2",
+                model_name="openai:gpt-4o-mini",
+                context_sha256="b" * 64,
+            ),
+        )
+    embedder = _FakeEmbedder()
+    store = _FakeVectorStore()
+    deps = _make_deps(session_factory, embedder=embedder, vector_store=store)
+
+    outcome = await index_lead(deps, lead_id)
+
+    assert outcome.indexed is True
+    assert embedder.calls == [[build_index_text("acme.com", q)]]
+    _, _, payload = store.upserts[0]
+    assert payload.company_name == "Acme"
+    assert payload.ai_readiness_score == 9
+    assert payload.prompt_version == "v2"

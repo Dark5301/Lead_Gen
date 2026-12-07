@@ -30,7 +30,7 @@ from leadgen.domain.schemas import (
     QualificationResult,
     SeedRunRequest,
 )
-from leadgen.services.deps import PipelineDeps
+from leadgen.services.deps import PipelineDeps, QualifierV1
 from leadgen.workers.names import TASK_DISCOVER, TASK_INDEX, TASK_QUALIFY, TASK_SWEEP
 from tests.support.infra import UnlimitedBudget, memory_redis
 
@@ -103,9 +103,11 @@ def _sweeper_deps(
             settings.llm,
             load_prompt("discovery", settings.qualification.prompt_version),
         ),
-        qualification_agent=build_qualification_agent(
-            settings.llm,
-            load_prompt("qualification", settings.qualification.prompt_version),
+        qualifier=QualifierV1(
+            build_qualification_agent(
+                settings.llm,
+                load_prompt("qualification", settings.qualification.prompt_version),
+            )
         ),
         llm_semaphore=asyncio.Semaphore(1),
     )

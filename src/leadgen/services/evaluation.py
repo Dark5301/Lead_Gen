@@ -1,0 +1,432 @@
+"""
+Opt-in evaluation of the real pipeline against operator-labelled domains.
+
+Runs ``assess_domain`` in process and writes nothing to Postgres or Qdrant, so it
+can be repeated freely. It is a pre-outreach gate, not a CI gate: it spends real
+Tavily and LLM requests.
+"""
+
+import tomllib
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import date
+from pathlib import Path
+from typing import Annotated, Final, Literal, Self
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
+
+from leadgen.domain.enums import LeadStatus
+from leadgen.domain.errors import DomainError
+from leadgen.domain.schemas import CompanyQualificationV2, NormalizedDomain
+from leadgen.services.assessment import AssessmentDone, AssessmentFailed, assess_domain
+from leadgen.services.deps import PipelineDeps
+from leadgen.utils.domains import normalize_domain
+from leadgen.utils.text import strip_legal_suffix
+
+SCHEMA_VERSION: Final[int] = 1
+MIN_CASES: Final[int] = 30
+
+type Category = Literal[
+    "positive_target",
+    "not_a_fit",
+    "parked",
+    "redirect",
+    "registered_agent_or_placeholder",
+    "directory",
+    "blog_media",
+]
+type Expected = Literal["QUALIFIED", "NOT_QUALIFIED", "FAILED"]
+type IdentityError = Literal[
+    "DomainRedirected", "ParkedDomain", "DomainUnresolvable", "UnsafeAddress"
+]
+type CaseStatus = Literal["QUALIFIED", "DISQUALIFIED", "FAILED", "ERROR"]
+type VerdictName = Literal["PASS", "FAIL", "INCOMPLETE"]
+type CriterionId = Literal["P1", "P2", "P3", "P4", "P5", "P6", "P7"]
+
+CATEGORIES: Final[tuple[Category, ...]] = (
+    "positive_target",
+    "not_a_fit",
+    "parked",
+    "redirect",
+    "registered_agent_or_placeholder",
+    "directory",
+    "blog_media",
+)
+
+# Minimum number of cases per category.
+QUOTAS: Final[Mapping[Category, int]] = {
+    "positive_target": 10,
+    "not_a_fit": 4,
+    "parked": 3,
+    "redirect": 3,
+    "registered_agent_or_placeholder": 3,
+    "directory": 4,
+    "blog_media": 3,
+}
+
+# What each category must expect: (expected, expected_error_type).
+CATEGORY_EXPECTATION: Final[Mapping[Category, tuple[Expected, str | None]]] = {
+    "positive_target": ("QUALIFIED", None),
+    "not_a_fit": ("NOT_QUALIFIED", None),
+    "parked": ("FAILED", "ParkedDomain"),
+    "redirect": ("FAILED", "DomainRedirected"),
+    "registered_agent_or_placeholder": ("NOT_QUALIFIED", None),
+    "directory": ("NOT_QUALIFIED", None),
+    "blog_media": ("NOT_QUALIFIED", None),
+}
+
+IDENTITY_ERRORS: Final[frozenset[str]] = frozenset(
+    {"DomainRedirected", "ParkedDomain", "DomainUnresolvable", "UnsafeAddress"}
+)
+
+RECALL_MIN: Final[float] = 0.70
+PRECISION_MIN: Final[float] = 0.80
+FIRST_PARTY_MIN: Final[float] = 0.90
+SEARCH_BUDGET_PER_CASE: Final[int] = 3
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+class EvalCase(_Model):
+    domain: NormalizedDomain
+    category: Category
+    expected: Expected
+    expected_error_type: IdentityError | None = None
+    reviewed: bool
+    verified_on: date
+    note: Annotated[str, Field(min_length=10, max_length=500)]
+
+    @field_validator("domain", mode="before")
+    @classmethod
+    def normalize(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        normalized = normalize_domain(value)
+        if normalized is None:
+            raise ValueError("domain is not valid")
+        return normalized
+
+    @model_validator(mode="after")
+    def check_expectation(self) -> Self:
+        if self.expected == "FAILED" and self.expected_error_type is None:
+            raise ValueError("expected FAILED requires expected_error_type")
+        if self.expected != "FAILED" and self.expected_error_type is not None:
+            raise ValueError("expected_error_type is only for expected FAILED")
+        want = CATEGORY_EXPECTATION[self.category]
+        if (self.expected, self.expected_error_type) != want:
+            raise ValueError(f"category {self.category} must expect {want[0]}")
+        return self
+
+
+class EvalSet(_Model):
+    schema_version: Literal[1]
+    cases: Annotated[list[EvalCase], Field(validation_alias="case")]
+
+    @model_validator(mode="after")
+    def check_set(self) -> Self:
+        if len(self.cases) < MIN_CASES:
+            raise ValueError(f"at least {MIN_CASES} cases are required")
+        seen: set[str] = set()
+        for case in self.cases:
+            if case.domain in seen:
+                raise ValueError(f"duplicate domain {case.domain}")
+            seen.add(case.domain)
+        counts = {c: sum(1 for k in self.cases if k.category == c) for c in CATEGORIES}
+        short = [c for c, minimum in QUOTAS.items() if counts[c] < minimum]
+        if short:
+            raise ValueError("category quota not met: " + ", ".join(short))
+        return self
+
+    def select(
+        self, *, category: Category | None = None, limit: int | None = None
+    ) -> list[EvalCase]:
+        cases = [c for c in self.cases if category in (None, c.category)]
+        return cases if limit is None else cases[:limit]
+
+
+def load_eval_set(path: Path) -> EvalSet:
+    """Parse and validate a labels file. Raises ValueError or tomllib errors."""
+    with path.open("rb") as handle:
+        raw = tomllib.load(handle)
+    return EvalSet.model_validate(raw)
+
+
+class CaseOutcome(_Model):
+    domain: NormalizedDomain
+    category: Category
+    expected: Expected
+    expected_error_type: IdentityError | None
+    reviewed: bool
+    status: CaseStatus
+    error_type: str | None
+    score: int | None
+    quotes_total: int
+    quotes_first_party: int
+    company_name: str | None
+
+
+class EvalReport(_Model):
+    prompt_version: str
+    cases_planned: int
+    filtered: bool
+    outcomes: list[CaseOutcome]
+    tavily_searches: int
+    llm_requests: int
+    aborted: str | None = None
+
+
+class Criterion(_Model):
+    id: CriterionId
+    passed: bool
+    detail: str
+
+
+class EvalVerdict(_Model):
+    verdict: VerdictName
+    criteria: list[Criterion]
+    reasons: list[str]
+
+
+def _searches_for(failure: AssessmentFailed, queries: int) -> int:
+    # An identity failure ends before the first search; the others come after it.
+    return 0 if failure.error_type in IDENTITY_ERRORS else queries
+
+
+def _quote_counts(done: AssessmentDone) -> tuple[int, int]:
+    q = done.result.qualification
+    if isinstance(q, CompanyQualificationV2):
+        return len(q.source_quotes), sum(s.is_first_party for s in q.source_quotes)
+    return len(q.source_quotes), 0
+
+
+def _outcome_of(case: EvalCase, status: CaseStatus, **fields: object) -> CaseOutcome:
+    return CaseOutcome.model_validate(
+        {
+            "domain": case.domain,
+            "category": case.category,
+            "expected": case.expected,
+            "expected_error_type": case.expected_error_type,
+            "reviewed": case.reviewed,
+            "status": status,
+            "error_type": None,
+            "score": None,
+            "quotes_total": 0,
+            "quotes_first_party": 0,
+            "company_name": None,
+        }
+        | fields
+    )
+
+
+async def run_eval(
+    deps: PipelineDeps, cases: Sequence[EvalCase], *, filtered: bool = False
+) -> EvalReport:
+    """Assess every case in order. Never touches the database."""
+    settings = deps.settings
+    queries = settings.pipeline.enrichment_queries_per_domain
+    max_searches = SEARCH_BUDGET_PER_CASE * len(cases)
+    max_requests = (1 + settings.llm.agent_retries) * len(cases)
+
+    outcomes: list[CaseOutcome] = []
+    searches = 0
+    requests = 0
+    aborted: str | None = None
+
+    for case in cases:
+        try:
+            assessment = await assess_domain(deps, case.domain)
+        except DomainError as exc:
+            # A provider failure says nothing about the domain; it is reported
+            # as ERROR and keeps the verdict from passing.
+            outcomes.append(_outcome_of(case, "ERROR", error_type=type(exc).__name__))
+            searches += queries
+        else:
+            if isinstance(assessment, AssessmentFailed):
+                searches += _searches_for(assessment, queries)
+                outcomes.append(
+                    _outcome_of(case, "FAILED", error_type=assessment.error_type)
+                )
+            else:
+                searches += assessment.searches
+                requests += assessment.agent_requests
+                total, first_party = _quote_counts(assessment)
+                q = assessment.result.qualification
+                status: CaseStatus = (
+                    "QUALIFIED"
+                    if assessment.result.outcome is LeadStatus.QUALIFIED
+                    else "DISQUALIFIED"
+                )
+                outcomes.append(
+                    _outcome_of(
+                        case,
+                        status,
+                        score=q.ai_readiness_score,
+                        quotes_total=total,
+                        quotes_first_party=first_party,
+                        company_name=q.company_name,
+                    )
+                )
+
+        if searches > max_searches:
+            aborted = f"tavily searches {searches} exceed {max_searches}"
+        elif requests > max_requests:
+            aborted = f"llm requests {requests} exceed {max_requests}"
+        if aborted is not None:
+            break
+
+    return EvalReport(
+        prompt_version=settings.qualification.prompt_version,
+        cases_planned=len(cases),
+        filtered=filtered,
+        outcomes=outcomes,
+        tavily_searches=searches,
+        llm_requests=requests,
+        aborted=aborted,
+    )
+
+
+def _ratio(numerator: int, denominator: int) -> float:
+    return numerator / denominator if denominator else 0.0
+
+
+def _of(outcomes: Iterable[CaseOutcome], *categories: Category) -> list[CaseOutcome]:
+    return [o for o in outcomes if o.category in categories]
+
+
+def score(report: EvalReport) -> EvalVerdict:
+    """Apply P1-P7 to the reviewed cases. Pure."""
+    reviewed = [o for o in report.outcomes if o.reviewed]
+    criteria: list[Criterion] = []
+
+    def add(cid: CriterionId, passed: bool, detail: str) -> None:
+        criteria.append(Criterion(id=cid, passed=passed, detail=detail))
+
+    # P1: parked and redirect cases fail with the expected error.
+    identity_cases = _of(reviewed, "parked", "redirect")
+    wrong = [
+        o.domain
+        for o in identity_cases
+        if not (o.status == "FAILED" and o.error_type == o.expected_error_type)
+    ]
+    add(
+        "P1",
+        bool(identity_cases) and not wrong,
+        f"{len(identity_cases) - len(wrong)}/{len(identity_cases)} correct"
+        + (f"; wrong: {', '.join(wrong)}" if wrong else ""),
+    )
+
+    # P2: a real company must never be failed by an identity check.
+    false_identity = [
+        o.domain
+        for o in _of(reviewed, "positive_target", "not_a_fit")
+        if o.status == "FAILED" and o.error_type in IDENTITY_ERRORS
+    ]
+    add(
+        "P2",
+        bool(_of(reviewed, "positive_target", "not_a_fit")) and not false_identity,
+        f"{len(false_identity)} identity failures"
+        + (f": {', '.join(false_identity)}" if false_identity else ""),
+    )
+
+    positives = _of(reviewed, "positive_target")
+    qualified = [o for o in reviewed if o.status == "QUALIFIED"]
+    qualified_positive = [o for o in qualified if o.category == "positive_target"]
+
+    recall = _ratio(len(qualified_positive), len(positives))
+    add(
+        "P3",
+        bool(positives) and recall >= RECALL_MIN,
+        f"recall {recall:.2f} ({len(qualified_positive)}/{len(positives)}) "
+        f"needs >= {RECALL_MIN:.2f}",
+    )
+
+    precision = _ratio(len(qualified_positive), len(qualified))
+    add(
+        "P4",
+        bool(qualified) and precision >= PRECISION_MIN,
+        f"precision {precision:.2f} ({len(qualified_positive)}/{len(qualified)}) "
+        f"needs >= {PRECISION_MIN:.2f}",
+    )
+
+    leaked = [
+        o.domain
+        for o in qualified
+        if o.category in ("directory", "registered_agent_or_placeholder", "blog_media")
+    ]
+    add(
+        "P5",
+        not leaked,
+        f"{len(leaked)} unwanted QUALIFIED"
+        + (f": {', '.join(leaked)}" if leaked else ""),
+    )
+
+    total_quotes = sum(o.quotes_total for o in qualified)
+    first_party_quotes = sum(o.quotes_first_party for o in qualified)
+    share = _ratio(first_party_quotes, total_quotes)
+    add(
+        "P6",
+        report.prompt_version == "v2" and total_quotes > 0 and share >= FIRST_PARTY_MIN,
+        f"first-party share {share:.2f} ({first_party_quotes}/{total_quotes}) "
+        f"needs >= {FIRST_PARTY_MIN:.2f} with prompt v2 (ran {report.prompt_version})",
+    )
+
+    unclean = [
+        o.domain
+        for o in reviewed
+        if o.company_name is not None
+        and strip_legal_suffix(o.company_name) != o.company_name
+    ]
+    add(
+        "P7",
+        not unclean,
+        f"{len(unclean)} company names keep a legal suffix"
+        + (f": {', '.join(unclean)}" if unclean else ""),
+    )
+
+    reasons: list[str] = []
+    unreviewed = sum(1 for o in report.outcomes if not o.reviewed)
+    if unreviewed:
+        reasons.append(f"{unreviewed} unreviewed cases")
+    errors = sum(1 for o in report.outcomes if o.status == "ERROR")
+    if errors:
+        reasons.append(f"{errors} cases ended in a provider error")
+    if report.aborted is not None:
+        reasons.append(f"aborted: {report.aborted}")
+    if len(report.outcomes) < report.cases_planned:
+        reasons.append(f"ran {len(report.outcomes)} of {report.cases_planned} cases")
+    if report.filtered:
+        reasons.append("filtered run")
+
+    verdict: VerdictName
+    if reasons:
+        verdict = "INCOMPLETE"
+    elif all(c.passed for c in criteria):
+        verdict = "PASS"
+    else:
+        verdict = "FAIL"
+    return EvalVerdict(verdict=verdict, criteria=criteria, reasons=reasons)
+
+
+__all__ = [
+    "CATEGORIES",
+    "CATEGORY_EXPECTATION",
+    "IDENTITY_ERRORS",
+    "MIN_CASES",
+    "QUOTAS",
+    "CaseOutcome",
+    "Criterion",
+    "EvalCase",
+    "EvalReport",
+    "EvalSet",
+    "EvalVerdict",
+    "load_eval_set",
+    "run_eval",
+    "score",
+]

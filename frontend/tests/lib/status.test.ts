@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { domainHref, linkedInHref, processedPercent, telHref } from "@/lib/format";
-import { CONTACT_TOKENS, LEAD_TOKENS, RUN_TOKENS, VERIFICATION_TOKENS, scoreToken } from "@/lib/status";
+import {
+  CONTACT_TOKENS,
+  LEAD_TOKENS,
+  RUN_TOKENS,
+  VERIFICATION_TOKENS,
+  errorTypeLabel,
+  scoreToken,
+} from "@/lib/status";
 
 describe("status tokens", () => {
   it("uses the specified lead colours", () => {
@@ -53,5 +60,21 @@ describe("format", () => {
 
     expect(processedPercent(counts)).toBe(33);
     expect(processedPercent({ ...counts, discovered: 0, enriching: 0, qualified: 0 })).toBe(0);
+  });
+});
+
+describe("errorTypeLabel", () => {
+  it.each([
+    ["DomainRedirected", "Redirects to another domain"],
+    ["ParkedDomain", "Parked or for-sale domain"],
+    ["DomainUnresolvable", "Domain does not resolve"],
+    ["UnsafeAddress", "Non-public address"],
+  ])("labels %s", (type, label) => {
+    expect(errorTypeLabel(type)).toBe(label);
+  });
+
+  it("leaves other types as they are", () => {
+    expect(errorTypeLabel("UpstreamError")).toBe("UpstreamError");
+    expect(errorTypeLabel("ComplianceExcluded")).toBe("ComplianceExcluded");
   });
 });

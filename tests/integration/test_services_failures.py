@@ -37,7 +37,7 @@ from leadgen.domain.schemas import (
     NormalizedDomain,
     SeedRunRequest,
 )
-from leadgen.services.deps import PipelineDeps
+from leadgen.services.deps import PipelineDeps, QualifierV1
 from leadgen.services.failures import fail_lead, fail_run, note_lead_error
 from tests.support.infra import UnlimitedBudget, memory_redis
 
@@ -106,7 +106,7 @@ def _make_deps(session_factory: Factory) -> PipelineDeps:
             url=HttpUrl("http://localhost:6333"),
             api_key=SecretStr("test-qdrant"),
         ),
-        qualification=QualificationConfig(),
+        qualification=QualificationConfig(prompt_version="v1"),
         worker=WorkerConfig(),
         telemetry=TelemetryConfig(),
         pipeline=PipelineConfig(),
@@ -121,7 +121,9 @@ def _make_deps(session_factory: Factory) -> PipelineDeps:
         vector_store=_NoopVectorStore(),
         model=TestModel(),
         discovery_agent=build_discovery_agent(cfg.llm, "discovery prompt"),
-        qualification_agent=build_qualification_agent(cfg.llm, "qualification prompt"),
+        qualifier=QualifierV1(
+            build_qualification_agent(cfg.llm, "qualification prompt")
+        ),
         llm_semaphore=asyncio.Semaphore(cfg.llm.max_concurrency),
     )
 

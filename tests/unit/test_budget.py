@@ -11,6 +11,7 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from leadgen.config.settings import BudgetConfig
 from leadgen.services.budget import (
+    _RESERVE_LUA,
     METERS,
     TTL_GRACE_S,
     BudgetGuard,
@@ -79,6 +80,7 @@ async def test_keys_use_the_utc_date_and_expire_after_it() -> None:
         "leadgen:budget:hunter_search:20261204:halt",
         100,
         12_600 + TTL_GRACE_S,
+        1,
     )
     assert record == ("leadgen:budget:tavily:20261204", 2, 12_600 + TTL_GRACE_S)
     assert redis.sets == [
@@ -141,3 +143,36 @@ def test_redis_outages_are_retryable(error: type[Exception]) -> None:
 
 def test_meters_are_complete() -> None:
     assert METERS == ("hunter_search", "hunter_verify", "tavily", "llm")
+
+
+# --- LG-013 U28: multi-unit reservations (Redis behaviour: I27) ---
+
+
+def test_the_reserve_script_compares_the_whole_request_and_uses_incrby() -> None:
+    assert "used + units > cap" in _RESERVE_LUA
+    assert "INCRBY" in _RESERVE_LUA
+    assert "ARGV[3]" in _RESERVE_LUA
+    # The halt flag is still checked first.
+    assert _RESERVE_LUA.index("EXISTS") < _RESERVE_LUA.index("used + units > cap")
+
+
+@pytest.mark.parametrize("units", [0, -1, -10])
+async def test_reserving_fewer_than_one_unit_is_refused_before_redis(
+    units: int,
+) -> None:
+    redis = _RecordingRedis()
+    guard = _guard(redis, datetime(2026, 12, 4, tzinfo=UTC))
+
+    with pytest.raises(ValueError, match="at least 1"):
+        await guard.reserve("hunter_search", units)
+
+    assert redis.evals == []
+
+
+async def test_the_unit_count_is_the_last_script_argument() -> None:
+    redis = _RecordingRedis()
+    guard = _guard(redis, datetime(2026, 12, 4, tzinfo=UTC))
+
+    assert await guard.reserve("hunter_search", 7)
+
+    assert redis.evals[0][-1] == 7

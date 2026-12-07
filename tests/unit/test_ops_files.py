@@ -57,17 +57,30 @@ def test_compose_env_example_holds_the_database_keys() -> None:
 def test_postgres_reads_compose_env() -> None:
     postgres = _service("postgres")
 
-    assert "env_file:\n      - compose.env" in postgres
+    assert (
+        "env_file:\n"
+        "      - path: ${INFRA_ENV_FILE:-compose.env}\n"
+        "        required: true"
+    ) in postgres
     assert "environment:" not in postgres
     assert "${POSTGRES_" not in postgres.replace("$${POSTGRES_", "")
 
 
 def test_migrate_reads_both_env_files() -> None:
-    assert "env_file:\n      - .env\n      - compose.env" in _service("migrate")
+    block = _service("migrate")
+
+    assert (
+        "env_file:\n"
+        "      - path: ${APP_ENV_FILE:-.env}\n"
+        "        required: true\n"
+        "      - path: ${INFRA_ENV_FILE:-compose.env}\n"
+        "        required: true"
+    ) in block
 
 
 @pytest.mark.parametrize("name", ["api", "worker", "scheduler"])
 def test_application_services_do_not_read_database_container_keys(name: str) -> None:
+    assert "INFRA_ENV_FILE" not in _service(name)
     assert "compose.env" not in _service(name)
 
 
@@ -77,6 +90,7 @@ def test_local_secret_files_are_ignored(name: str) -> None:
 
     assert "compose.env" in lines
     assert ".env.local" in lines
+    assert "eval-report*.json" in lines
 
 
 def test_cli_entry_point_is_declared() -> None:

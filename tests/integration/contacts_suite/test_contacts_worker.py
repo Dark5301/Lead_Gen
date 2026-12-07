@@ -14,7 +14,7 @@ from leadgen.domain.contacts import ContactSearchStatus
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import UpstreamError
 from leadgen.domain.schemas import CompanyQualification
-from leadgen.services import qualification as qualification_service
+from leadgen.services import assessment as qualification_service
 from leadgen.services.qualification import QualifyOutcome, enrich_and_qualify
 from leadgen.workers import names
 from leadgen.workers.exceptions import TerminalTaskError

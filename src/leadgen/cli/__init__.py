@@ -19,6 +19,7 @@ from leadgen.cli.commands import (
     budget,
     contacts,
     err,
+    eval,
     index,
     preflight,
 )
@@ -32,7 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="leadgen", description="Operate the lead generation service."
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    for module in (preflight, contacts, index, budget):
+    for module in (preflight, contacts, index, budget, eval):
         module.register(commands)
     return parser
 

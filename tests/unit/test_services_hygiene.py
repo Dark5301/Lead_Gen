@@ -66,7 +66,7 @@ def _make_settings() -> Settings:
             url=HttpUrl("http://localhost:6333"),
             api_key=SecretStr("test-qdrant"),
         ),
-        qualification=QualificationConfig(),
+        qualification=QualificationConfig(prompt_version="v1"),
         worker=WorkerConfig(),
         telemetry=TelemetryConfig(),
         pipeline=PipelineConfig(),

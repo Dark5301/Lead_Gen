@@ -4,6 +4,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from leadgen.clients.contacts import CandidateSearch
 from leadgen.config.settings import Settings
 from leadgen.db.engine import session_scope
 from leadgen.db.models import Lead
@@ -281,7 +282,7 @@ async def test_indexing_during_the_search_does_not_disturb_it(
     class _IndexingEnricher(FakeEnricher):
         async def find_candidates(
             self, domain: NormalizedDomain, *, persona: PersonaSpec
-        ) -> list[ContactCandidate]:
+        ) -> CandidateSearch:
             async with session_scope(session_factory) as session:
                 await session.execute(
                     text(

@@ -31,17 +31,18 @@ RESERVE_HALTED: Final[int] = -1
 RESERVE_OVER_CAP: Final[int] = 0
 RESERVE_OK: Final[int] = 1
 
-# KEYS: counter, halt flag. ARGV: cap (-1 means none), ttl seconds.
+# KEYS: counter, halt flag. ARGV: cap (-1 means none), ttl seconds, units.
 _RESERVE_LUA: Final[str] = """
 if redis.call('EXISTS', KEYS[2]) == 1 then
   return -1
 end
 local used = tonumber(redis.call('GET', KEYS[1]) or '0')
 local cap = tonumber(ARGV[1])
-if cap >= 0 and used >= cap then
+local units = tonumber(ARGV[3])
+if cap >= 0 and used + units > cap then
   return 0
 end
-redis.call('INCR', KEYS[1])
+redis.call('INCRBY', KEYS[1], units)
 redis.call('EXPIRE', KEYS[1], ARGV[2])
 return 1
 """
@@ -112,15 +113,20 @@ class BudgetGuard:
     async def _eval(self, script: str, keys: list[str], args: list[int]) -> int:
         return int(await self._redis.eval(script, len(keys), *keys, *args))
 
-    async def reserve(self, meter: Meter) -> bool:
-        """Atomically take one unit. False when halted or over the cap."""
+    async def reserve(self, meter: Meter, units: int = 1) -> bool:
+        """
+        Atomically take ``units``. False when halted or when they do not all fit
+        under the cap; nothing is taken then.
+        """
+        if units < 1:
+            raise ValueError("units must be at least 1")
         now = self._clock()
         counter, halt = self._keys(meter, now)
         cap = self._caps[meter]
         code = await self._eval(
             _RESERVE_LUA,
             [counter, halt],
-            [_NO_CAP if cap is None else cap, budget_ttl_s(now)],
+            [_NO_CAP if cap is None else cap, budget_ttl_s(now), units],
         )
         return code == RESERVE_OK
 
@@ -159,11 +165,11 @@ class BudgetGuard:
         raw, halted = await self._redis.mget(counter, halt)
         return int(raw or 0), halted is not None
 
-    async def is_exhausted(self, meter: Meter) -> bool:
-        """True when halted or at the cap."""
+    async def is_exhausted(self, meter: Meter, need: int = 1) -> bool:
+        """True when halted, or when ``need`` more units would not fit the cap."""
         used, halted = await self._read(meter, self._clock())
         cap = self._caps[meter]
-        return halted or (cap is not None and used >= cap)
+        return halted or (cap is not None and used + need > cap)
 
     async def halt(self, meter: Meter) -> None:
         """Stop all spending on a meter until the next UTC midnight."""

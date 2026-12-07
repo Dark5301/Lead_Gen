@@ -25,13 +25,19 @@ export const verificationStatusSchema = z.enum(VERIFICATION_STATUSES);
 export const senioritySchema = z.enum(SENIORITIES);
 export const contactProviderSchema = z.enum(["hunter"]);
 
+export const sourceQuoteSchema = z.object({
+  text: z.string(),
+  url: z.string().url().nullable(),
+  is_first_party: z.boolean().nullable(),
+});
+
 export const companyQualificationSchema = z.object({
   company_name: z.string(),
   estimated_tech_maturity: z.enum(MATURITIES),
   ai_readiness_score: score,
   needs_automation: z.boolean(),
   pain_points_detected: z.array(z.string()),
-  source_quotes: z.array(z.string()),
+  source_quotes: z.array(sourceQuoteSchema),
   personalized_pitch_angle: z.string(),
   reasoning: z.string(),
 });
@@ -193,6 +199,7 @@ export const pageSchema = <T extends z.ZodType>(item: T) =>
 export const runPageSchema = pageSchema(runListItemSchema);
 export const leadPageSchema = pageSchema(leadReadSchema);
 
+export type SourceQuote = z.infer<typeof sourceQuoteSchema>;
 export type CompanyQualification = z.infer<typeof companyQualificationSchema>;
 export type ErrorLogEntry = z.infer<typeof errorLogEntrySchema>;
 export type RunInput = z.infer<typeof runInputSchema>;

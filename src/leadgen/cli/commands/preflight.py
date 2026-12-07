@@ -27,6 +27,7 @@ from leadgen.clients.embeddings import build_embedder
 from leadgen.config.settings import (
     OPENAI_DEFAULT_BASE_URL,
     Settings,
+    embedding_host,
     is_reasoning_model,
 )
 from leadgen.domain.errors import DomainError
@@ -61,7 +62,10 @@ async def _embeddings(settings: Settings) -> str:
         vectors = await embedder.embed(["preflight"])
     finally:
         await embedder.aclose()
-    return f"model={settings.embedding.model} dimension={len(vectors[0])}"
+    return (
+        f"model={settings.embedding.model} dimension={len(vectors[0])} "
+        f"embedding_host={embedding_host(settings.embedding)}"
+    )
 
 
 async def _chat(settings: Settings) -> str:

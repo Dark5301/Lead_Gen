@@ -89,10 +89,10 @@ async def test_http_spans_are_suppressed_for_contact_calls(
 ) -> None:
     client = _instrumented_client(exporter)
     await client.verify(_EMAIL)
-    candidates = await client.find_candidates("example.com", persona=persona_for("smb"))
+    found = await client.find_candidates("example.com", persona=persona_for("smb"))
     await client.aclose()
 
-    assert [c.email for c in candidates] == [_EMAIL]
+    assert [c.email for c in found.candidates] == [_EMAIL]
     spans = exporter.get_finished_spans()
     assert {s.name for s in spans} == {"contacts.verify", "contacts.find"}
     dump = _dump(spans)

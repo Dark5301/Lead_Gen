@@ -8,7 +8,11 @@ from leadgen.db.models import Lead
 from leadgen.db.repositories.leads import LeadRepository
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import LeadNotFoundError, StaleStateError
-from leadgen.domain.schemas import CompanyQualification, NormalizedDomain
+from leadgen.domain.schemas import (
+    NormalizedDomain,
+    StoredQualification,
+    parse_stored_qualification,
+)
 
 if TYPE_CHECKING:
     # Only for annotations: importing it at run time would close the cycle
@@ -16,7 +20,7 @@ if TYPE_CHECKING:
     from leadgen.services.deps import PipelineDeps
 
 
-def build_index_text(domain: NormalizedDomain, q: CompanyQualification) -> str:
+def build_index_text(domain: NormalizedDomain, q: StoredQualification) -> str:
     pain_points = (
         "; ".join(q.pain_points_detected) if q.pain_points_detected else "none stated"
     )
@@ -45,7 +49,9 @@ class LeadPoint:
 def build_point(lead: Lead) -> LeadPoint:
     if lead.prompt_version is None:
         raise RuntimeError("invariant violated: qualified lead without prompt_version")
-    q = CompanyQualification.model_validate(lead.qualification)
+    if lead.qualification is None:
+        raise RuntimeError("invariant violated: qualified lead without qualification")
+    q = parse_stored_qualification(lead.qualification, lead.prompt_version)
     return LeadPoint(
         domain=lead.domain,
         text=build_index_text(lead.domain, q),

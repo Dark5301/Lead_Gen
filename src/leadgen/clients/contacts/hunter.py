@@ -188,6 +188,15 @@ def _to_candidate(item: HunterEmail) -> ContactCandidate | None:
         return None
 
 
+@dataclass(frozen=True, slots=True)
+class CandidateSearch:
+    """The result of one domain search, with what Hunter billed for it."""
+
+    candidates: list[ContactCandidate]
+    # One credit per email returned, counted before candidates are filtered.
+    billed: int
+
+
 class HunterContactClient:
     """
     Hunter.io client: finds decision-maker candidates and verifies emails.
@@ -238,7 +247,7 @@ class HunterContactClient:
         domain: NormalizedDomain,
         *,
         persona: PersonaSpec,
-    ) -> list[ContactCandidate]:
+    ) -> CandidateSearch:
         with contacts_span("find") as span:
             response = await self._get(
                 "domain-search",
@@ -262,7 +271,9 @@ class HunterContactClient:
                 if (candidate := _to_candidate(item)) is not None
             ]
             span.set("contacts.candidate_count", len(candidates))
-            return candidates
+            return CandidateSearch(
+                candidates=candidates, billed=len(parsed.data.emails)
+            )
 
     async def verify(self, email: str) -> ContactVerificationStatus:
         with contacts_span("verify") as span:

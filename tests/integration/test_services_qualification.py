@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 import pytest
 from pydantic import HttpUrl, SecretStr
 from pydantic_ai.messages import (
@@ -20,6 +21,7 @@ from sqlalchemy.pool import QueuePool
 
 from leadgen.agents.discovery import build_discovery_agent
 from leadgen.agents.qualification import build_qualification_agent
+from leadgen.clients.probe import HostProbe, build_host_probe
 from leadgen.clients.qdrant import LeadHit, LeadPointPayload, lead_point_id
 from leadgen.clients.tavily import SearchResult, SourceDocument
 from leadgen.config.settings import (
@@ -42,7 +44,7 @@ from leadgen.db.repositories.leads import LeadRepository
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import LeadNotFoundError
 from leadgen.domain.schemas import DiscoveryQuery, ErrorLogEntry, NormalizedDomain
-from leadgen.services.deps import PipelineDeps, SearchClient
+from leadgen.services.deps import PipelineDeps, QualifierV1, SearchClient
 from leadgen.services.qualification import enrich_and_qualify
 from tests.support.infra import UnlimitedBudget, memory_redis
 
@@ -132,6 +134,7 @@ def _make_deps(
     search_client: SearchClient,
     model: Model | None = None,
     pipeline: PipelineConfig | None = None,
+    host_probe: HostProbe | None = None,
 ) -> PipelineDeps:
     cfg = Settings.model_construct(
         app=AppConfig(),
@@ -144,7 +147,7 @@ def _make_deps(
             url=HttpUrl("http://localhost:6333"),
             api_key=SecretStr("test-qdrant"),
         ),
-        qualification=QualificationConfig(),
+        qualification=QualificationConfig(prompt_version="v1"),
         worker=WorkerConfig(),
         telemetry=TelemetryConfig(),
         pipeline=pipeline or PipelineConfig(),
@@ -159,8 +162,11 @@ def _make_deps(
         vector_store=_NoopVectorStore(),
         model=model or TestModel(),
         discovery_agent=build_discovery_agent(cfg.llm, "discovery prompt"),
-        qualification_agent=build_qualification_agent(cfg.llm, "qualification prompt"),
+        qualifier=QualifierV1(
+            build_qualification_agent(cfg.llm, "qualification prompt")
+        ),
         llm_semaphore=asyncio.Semaphore(cfg.llm.max_concurrency),
+        host_probe=host_probe,
     )
 
 
@@ -434,3 +440,202 @@ async def test_enrich_and_qualify_concurrent_race_single_winner(
         lead = await s.get(Lead, lead_id)
         assert lead is not None
         assert lead.status is LeadStatus.QUALIFIED
+
+
+_PUBLIC_IP = "93.184.216.34"
+
+
+async def _public_resolver(host: str) -> list[str]:
+    return [_PUBLIC_IP]
+
+
+def _probe(handler: Callable[[httpx.Request], httpx.Response]) -> HostProbe:
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), follow_redirects=False
+    )
+    return HostProbe(client, timeout_s=5.0, resolver=_public_resolver)
+
+
+async def _lead_row(session_factory: Factory, lead_id: uuid.UUID) -> Lead:
+    async with session_scope(session_factory) as s:
+        lead = await s.get(Lead, lead_id)
+        assert lead is not None
+        return lead
+
+
+async def test_a_cross_domain_redirect_fails_the_lead_before_any_search(
+    session_factory: Factory, run_id: uuid.UUID, docs: list[SourceDocument]
+) -> None:
+    """LG-013 I24: the identity check costs no Tavily and no LLM spend."""
+    lead_id = await _seed(session_factory, run_id)
+    search = _FakeSearch(docs)
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(request.url.host)
+        return httpx.Response(
+            302, headers={"Location": "https://northwestregisteredagent.com/"}
+        )
+
+    llm_calls = 0
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal llm_calls
+        llm_calls += 1
+        return ModelResponse(parts=[])
+
+    deps = _make_deps(
+        session_factory,
+        search_client=search,
+        model=FunctionModel(respond),
+        host_probe=_probe(handler),
+    )
+
+    outcome = await enrich_and_qualify(deps, lead_id)
+
+    assert outcome.status is LeadStatus.FAILED
+    assert outcome.agent_requests == 0
+    assert search.calls == []
+    assert llm_calls == 0
+    assert "northwestregisteredagent.com" not in requested
+    lead = await _lead_row(session_factory, lead_id)
+    assert lead.status is LeadStatus.FAILED
+    assert lead.domain == "example.com"
+    assert lead.error_logs[0]["error_type"] == "DomainRedirected"
+    assert lead.error_logs[0]["message"] == "redirects to northwestregisteredagent.com"
+    assert lead.error_logs[0]["retryable"] is False
+    assert lead.error_logs[0]["stage"] == "enrichment"
+
+
+async def test_a_parked_page_fails_the_lead_before_any_search(
+    session_factory: Factory, run_id: uuid.UUID, docs: list[SourceDocument]
+) -> None:
+    lead_id = await _seed(session_factory, run_id)
+    search = _FakeSearch(docs)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, text="<h1>This domain is for sale</h1><p>Related searches</p>"
+        )
+
+    deps = _make_deps(session_factory, search_client=search, host_probe=_probe(handler))
+
+    outcome = await enrich_and_qualify(deps, lead_id)
+
+    assert outcome.status is LeadStatus.FAILED
+    assert search.calls == []
+    lead = await _lead_row(session_factory, lead_id)
+    assert lead.error_logs[0]["error_type"] == "ParkedDomain"
+
+
+async def test_an_unreachable_host_does_not_stop_enrichment(
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    docs: list[SourceDocument],
+    qual_args: dict[str, Any],
+) -> None:
+    """Fail-open: a probe that cannot reach the host proves nothing."""
+    lead_id = await _seed(session_factory, run_id)
+    search = _FakeSearch(docs)
+    high_score = {**qual_args, "ai_readiness_score": 8}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[ToolCallPart("submit_qualification", high_score)])
+
+    deps = _make_deps(
+        session_factory,
+        search_client=search,
+        model=FunctionModel(respond),
+        host_probe=_probe(handler),
+    )
+
+    outcome = await enrich_and_qualify(deps, lead_id)
+
+    assert outcome.status is LeadStatus.QUALIFIED
+    assert search.calls != []
+
+
+async def test_an_ordinary_site_passes_the_probe(
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    docs: list[SourceDocument],
+    qual_args: dict[str, Any],
+) -> None:
+    lead_id = await _seed(session_factory, run_id)
+    search = _FakeSearch(docs)
+    high_score = {**qual_args, "ai_readiness_score": 8}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<h1>Example Dental</h1>")
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[ToolCallPart("submit_qualification", high_score)])
+
+    deps = _make_deps(
+        session_factory,
+        search_client=search,
+        model=FunctionModel(respond),
+        host_probe=_probe(handler),
+    )
+
+    outcome = await enrich_and_qualify(deps, lead_id)
+
+    assert outcome.status is LeadStatus.QUALIFIED
+
+
+async def test_host_probe_disabled_skips_the_probe(
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    docs: list[SourceDocument],
+    qual_args: dict[str, Any],
+) -> None:
+    lead_id = await _seed(session_factory, run_id)
+    search = _FakeSearch(docs)
+    high_score = {**qual_args, "ai_readiness_score": 8}
+
+    assert build_host_probe(PipelineConfig(host_probe=False)) is None
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[ToolCallPart("submit_qualification", high_score)])
+
+    deps = _make_deps(
+        session_factory,
+        search_client=search,
+        model=FunctionModel(respond),
+        pipeline=PipelineConfig(host_probe=False),
+        host_probe=None,
+    )
+
+    outcome = await enrich_and_qualify(deps, lead_id)
+
+    assert outcome.status is LeadStatus.QUALIFIED
+    assert deps.host_probe is None
+
+
+async def test_company_name_legal_suffix_is_stripped_before_storing(
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    docs: list[SourceDocument],
+    qual_args: dict[str, Any],
+) -> None:
+    """LG-013 R18 applies to v1 results too; stored rows are never rewritten."""
+    lead_id = await _seed(session_factory, run_id)
+    args = {**qual_args, "ai_readiness_score": 8, "company_name": "Example Dental LLC"}
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[ToolCallPart("submit_qualification", args)])
+
+    deps = _make_deps(
+        session_factory,
+        search_client=_FakeSearch(docs),
+        model=FunctionModel(respond),
+    )
+
+    await enrich_and_qualify(deps, lead_id)
+
+    lead = await _lead_row(session_factory, lead_id)
+    assert lead.qualification is not None
+    assert lead.qualification["company_name"] == "Example Dental"

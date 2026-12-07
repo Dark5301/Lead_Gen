@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Final
 
 TASK_DISCOVER: Final[str] = "leadgen.discover_run"
@@ -15,3 +16,11 @@ SWEEP_TIMEOUT_S: Final[int] = 120
 PURGE_TIMEOUT_S: Final[int] = 300
 # Daily, outside busy hours (UTC).
 PURGE_CRON: Final[str] = "23 3 * * *"
+
+# Touched by the worker heartbeat; the compose health check reads its mtime.
+HEARTBEAT_PATH: Final = Path("/tmp/leadgen-worker.heartbeat")  # noqa: S108 - container-local tmp, not shared
+
+
+def sweep_cron(interval_minutes: int) -> str:
+    """Cron for the sweeper; hourly is the portable "0 * * * *", not "*/60"."""
+    return "0 * * * *" if interval_minutes == 60 else f"*/{interval_minutes} * * * *"

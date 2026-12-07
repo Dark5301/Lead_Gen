@@ -45,6 +45,7 @@ from leadgen.domain.schemas import (
     NormalizedDomain,
     Page,
     QualificationResult,
+    QualificationView,
     RunRead,
     RunSummary,
     SectorRunRequest,
@@ -569,7 +570,9 @@ def test_lead_read_and_detail_from_transient_orm_lead() -> None:
         contacts_status=ContactSearchStatus.NOT_REQUESTED,
     )
     read = LeadRead.model_validate(lead)
-    assert read.qualification == q
+    assert read.qualification == QualificationView.model_validate(
+        q.model_dump(mode="json")
+    )
     assert read.status is LeadStatus.QUALIFIED
 
     detailed = Lead(

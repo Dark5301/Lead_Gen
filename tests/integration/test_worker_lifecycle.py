@@ -1,6 +1,7 @@
 import asyncio
 import uuid
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -16,7 +17,7 @@ from leadgen.clients.tavily import SearchResult
 from leadgen.config.settings import Settings
 from leadgen.config.telemetry import instrument_engine
 from leadgen.domain.schemas import DiscoveryQuery, NormalizedDomain
-from leadgen.services.deps import PipelineDeps
+from leadgen.services.deps import PipelineDeps, QualifierV1
 from leadgen.workers import lifecycle
 from tests.support.infra import UnlimitedBudget, memory_redis
 
@@ -76,7 +77,10 @@ async def test_worker_lifecycle_startup_and_shutdown(
     session_factory: async_sessionmaker[AsyncSession],
     worker_settings: Settings,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
+    heartbeat_path = tmp_path / "heartbeat"
+    monkeypatch.setattr(lifecycle, "HEARTBEAT_PATH", heartbeat_path)
     broker = InMemoryBroker()
     broker.is_worker_process = True
 
@@ -96,9 +100,13 @@ async def test_worker_lifecycle_startup_and_shutdown(
             worker_settings.llm,
             load_prompt("discovery", worker_settings.qualification.prompt_version),
         ),
-        qualification_agent=build_qualification_agent(
-            worker_settings.llm,
-            load_prompt("qualification", worker_settings.qualification.prompt_version),
+        qualifier=QualifierV1(
+            build_qualification_agent(
+                worker_settings.llm,
+                load_prompt(
+                    "qualification", worker_settings.qualification.prompt_version
+                ),
+            )
         ),
         llm_semaphore=asyncio.Semaphore(1),
     )
@@ -130,5 +138,16 @@ async def test_worker_lifecycle_startup_and_shutdown(
     assert engine_hooks == [instrument_engine]
     assert lifecycle.get_pipeline(broker.state) is fake_deps
 
+    # LG-013 I28: the heartbeat task runs from startup and is cleaned up on shutdown.
+    task = broker.state.heartbeat
+    assert isinstance(task, asyncio.Task)
+    deadline = asyncio.get_running_loop().time() + 3
+    while not heartbeat_path.exists():
+        assert asyncio.get_running_loop().time() < deadline, "no heartbeat written"
+        await asyncio.sleep(0.01)
+    assert not task.done()
+
     await broker.shutdown()
     close_mock.assert_awaited_once_with(fake_deps)
+    assert task.cancelled()
+    assert not heartbeat_path.exists()

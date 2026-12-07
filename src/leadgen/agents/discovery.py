@@ -14,6 +14,8 @@ from leadgen.agents.models import AgentRun, model_settings, usage_limits
 from leadgen.config.settings import LLMConfig
 from leadgen.domain.schemas import DiscoveryPlan
 
+DISCOVERY_PROMPT_VERSION: Final = "v1"
+
 _RUN_TAG_RE: Final = re.compile(r"(?i)<\s*(/?run_parameters)")
 
 

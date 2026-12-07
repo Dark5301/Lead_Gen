@@ -1,7 +1,7 @@
 import re
 from functools import lru_cache
 from typing import Annotated, Final, Literal, Self
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from pydantic import (
     BaseModel,
@@ -23,10 +23,23 @@ _CONTACTS_TIMEOUT_S: Final[int] = 180
 # Passed explicitly so an OPENAI_BASE_URL in the process env can never redirect
 # traffic: the OpenAI SDK reads that variable whenever base_url is None.
 OPENAI_DEFAULT_BASE_URL: Final = "https://api.openai.com/v1"
+OPENAI_DEFAULT_HOST: Final = "api.openai.com"
 
 _REASONING_MODEL_RE: Final[re.Pattern[str]] = re.compile(
-    r"openai:(o\d|gpt-5)[a-z0-9.\-]*"
+    r"openai:(o\d|gpt-[5-9])[a-z0-9.\-]*"
 )
+
+# Same shape as the CHECK constraint on vector_collections.embedding_host
+# (migration 0005): a lowercase DNS name or IPv4 literal, at most 253 characters.
+_EMBEDDING_HOST_RE: Final[re.Pattern[str]] = re.compile(
+    r"[a-z0-9]([a-z0-9.\-]{0,251}[a-z0-9])?"
+)
+
+_DSN_SHAPE_MESSAGE: Final = "dsn must be a postgresql+asyncpg:// URL with a host"
+_DSN_LIBPQ_KEYS_MESSAGE: Final = (
+    "dsn must not contain sslmode or channel_binding; asyncpg takes ?ssl=require"
+)
+_DSN_LIBPQ_ONLY_KEYS: Final[frozenset[str]] = frozenset({"sslmode", "channel_binding"})
 
 ExcludedDomain = Annotated[str, StringConstraints(pattern=DOMAIN_PATTERN)]
 DisqualifierToken = Annotated[
@@ -37,6 +50,22 @@ DisqualifierToken = Annotated[
 def is_reasoning_model(model: str) -> bool:
     """True for OpenAI reasoning models, which reject sampling parameters."""
     return bool(_REASONING_MODEL_RE.fullmatch(model)) and "-chat" not in model
+
+
+def check_asyncpg_dsn(url: str) -> None:
+    """Reject the libpq-only query keys that asyncpg cannot take (R14).
+
+    Pure and secret-safe: the URL is never echoed. ``urlsplit`` can put the whole
+    netloc, credentials included, into its own error text, so that failure is
+    replaced by a fixed message.
+    """
+    try:
+        query = urlsplit(url).query
+    except ValueError:
+        raise ValueError("dsn is not a valid URL") from None
+    keys = {key.lower() for key, _ in parse_qsl(query, keep_blank_values=True)}
+    if keys & _DSN_LIBPQ_ONLY_KEYS:
+        raise ValueError(_DSN_LIBPQ_KEYS_MESSAGE)
 
 
 class AppConfig(BaseModel):
@@ -60,9 +89,15 @@ class PostgresConfig(BaseModel):
     @field_validator("dsn")
     @classmethod
     def require_async_driver(cls, value: SecretStr) -> SecretStr:
-        parts = urlsplit(value.get_secret_value())
+        raw = value.get_secret_value()
+        try:
+            parts = urlsplit(raw)
+        except ValueError:
+            # urlsplit's own message can contain the netloc, credentials included.
+            raise ValueError(_DSN_SHAPE_MESSAGE) from None
         if parts.scheme != "postgresql+asyncpg" or not parts.hostname:
-            raise ValueError("dsn must be a postgresql+asyncpg:// URL with a host")
+            raise ValueError(_DSN_SHAPE_MESSAGE)
+        check_asyncpg_dsn(raw)
         return value
 
 
@@ -70,7 +105,14 @@ class RedisConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     url: Annotated[SecretStr, Field(min_length=1)]
-    result_ttl_s: Annotated[int, Field(ge=60, le=604800)] = 86400
+    result_ttl_s: Annotated[
+        int,
+        Field(
+            ge=60,
+            le=604800,
+            description="deprecated since LG-013; ignored (no result backend)",
+        ),
+    ] = 86400
 
     @field_validator("url")
     @classmethod
@@ -129,6 +171,27 @@ class EmbeddingConfig(BaseModel):
     dimension: Annotated[int, Field(ge=64, le=4096)] = 1536
     batch_size: Annotated[int, Field(ge=1, le=256)] = 32
 
+    @field_validator("base_url")
+    @classmethod
+    def require_recordable_host(cls, value: HttpUrl | None) -> HttpUrl | None:
+        if value is not None and not _EMBEDDING_HOST_RE.fullmatch(
+            (value.host or "").lower()
+        ):
+            raise ValueError(
+                "embedding.base_url host must be a DNS name or IPv4 address"
+            )
+        return value
+
+
+def embedding_host(cfg: EmbeddingConfig) -> str:
+    """Hostname that serves embeddings: lowercase, no scheme, port or credentials."""
+    if cfg.base_url is None:
+        return OPENAI_DEFAULT_HOST
+    host = cfg.base_url.host
+    if host is None:  # unreachable: require_recordable_host rejects it
+        raise ValueError("embedding.base_url has no host")
+    return host.lower()
+
 
 class QdrantConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -147,8 +210,16 @@ class QualificationConfig(BaseModel):
 
     min_ai_readiness_score: Annotated[int, Field(ge=1, le=10)] = 7
     require_needs_automation: bool = True
-    min_source_quotes: Annotated[int, Field(ge=1, le=10)] = 1
-    prompt_version: Annotated[str, Field(pattern=r"^v\d+(\.\d+){0,2}$")] = "v1"
+    min_source_quotes: Annotated[
+        int,
+        Field(
+            ge=1,
+            le=10,
+            description="v1: minimum verbatim quotes; "
+            "v2: minimum first-party quotes for QUALIFIED",
+        ),
+    ] = 1
+    prompt_version: Literal["v1", "v2"] = "v2"
 
 
 class WorkerConfig(BaseModel):
@@ -171,6 +242,10 @@ class WorkerConfig(BaseModel):
         "leadgen-workers"
     )
     stream_idle_timeout_s: Annotated[int, Field(ge=60, le=7200)] = 900
+    xread_block_ms: Annotated[int, Field(ge=1000, le=30000)] = 10000
+    stream_maxlen: Annotated[int, Field(ge=1000, le=1_000_000)] = 10000
+    heartbeat_interval_s: Annotated[int, Field(ge=10, le=60)] = 60
+    heartbeat_max_failures: Annotated[int, Field(ge=1, le=20)] = 5
 
     @model_validator(mode="after")
     def check_delay_order(self) -> Self:
@@ -198,6 +273,8 @@ class PipelineConfig(BaseModel):
         tuple[DisqualifierToken, ...], Field(max_length=50)
     ] = ()
     disqualifier_min_matches: Annotated[int, Field(ge=1, le=10)] = 1
+    host_probe: bool = True
+    host_probe_timeout_s: Annotated[float, Field(ge=5.0, le=60.0)] = 20.0
 
     @field_validator("disqualifier_tokens")
     @classmethod
@@ -213,7 +290,7 @@ class PipelineConfig(BaseModel):
 class SweeperConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    interval_minutes: Literal[1, 2, 5, 10, 15, 30] = 5
+    interval_minutes: Literal[1, 2, 5, 10, 15, 30, 60] = 5
     batch_size: Annotated[int, Field(ge=1, le=1000)] = 200
     run_stale_s: Annotated[int, Field(ge=300, le=86400)] = 1800
     discovered_stale_s: Annotated[int, Field(ge=300, le=86400)] = 1800
@@ -278,8 +355,22 @@ class BudgetConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    hunter_search_daily: Annotated[int, Field(ge=0, le=100_000)] = 100
-    hunter_verify_daily: Annotated[int, Field(ge=0, le=100_000)] = 300
+    hunter_search_daily: Annotated[
+        int,
+        Field(
+            ge=0,
+            le=100_000,
+            description="Hunter credits per UTC day (1 per email returned)",
+        ),
+    ] = 100
+    hunter_verify_daily: Annotated[
+        int,
+        Field(
+            ge=0,
+            le=100_000,
+            description="Hunter verifications per UTC day (0.5 credit each)",
+        ),
+    ] = 300
     tavily_daily: Annotated[int, Field(ge=0, le=1_000_000)] | None = None
     llm_requests_daily: Annotated[int, Field(ge=0, le=1_000_000)] | None = None
 
@@ -370,6 +461,17 @@ class Settings(BaseSettings):
             )
         return self
 
+    @model_validator(mode="after")
+    def check_hunter_credit_cap(self) -> Self:
+        if (
+            self.contacts.enabled
+            and 0 < self.budget.hunter_search_daily < self.contacts.candidate_limit
+        ):
+            raise ValueError(
+                "budget.hunter_search_daily must be 0 or >= contacts.candidate_limit"
+            )
+        return self
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
@@ -377,6 +479,7 @@ def get_settings() -> Settings:
 
 
 __all__ = [
+    "OPENAI_DEFAULT_HOST",
     "ApiConfig",
     "AppConfig",
     "BudgetConfig",
@@ -393,6 +496,8 @@ __all__ = [
     "TavilyConfig",
     "TelemetryConfig",
     "WorkerConfig",
+    "check_asyncpg_dsn",
+    "embedding_host",
     "get_settings",
     "is_reasoning_model",
 ]

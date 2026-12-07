@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from leadgen.db.repositories.leads import LeadRepository
 from leadgen.domain.contacts import ContactSearchStatus
 from leadgen.domain.enums import LeadStatus
+from leadgen.domain.schemas import CompanyQualificationV2, SourceQuote
 from leadgen.services.exports import CSV_COLUMNS, render_csv
 
 _LEAD_ID = uuid.UUID("11111111-1111-1111-1111-111111111111")
@@ -183,3 +184,32 @@ async def test_the_export_query_reads_only_the_exported_values() -> None:
         "indexed_at",
         *_QUALIFICATION_KEYS,
     ]
+
+
+def test_a_v2_qualification_exports_the_same_thirteen_columns() -> None:
+    """LG-013 U34: v2 rows differ only in ``source_quotes``, which is not exported."""
+    v2 = CompanyQualificationV2(
+        company_name="Acme",
+        estimated_tech_maturity="Legacy",
+        source_quotes=[
+            SourceQuote(
+                text="We still invoice by hand.",
+                url="https://acme.com/about",
+                is_first_party=True,
+            )
+        ],
+        pain_points_detected=["Manual invoices", "No CRM"],
+        needs_automation=True,
+        ai_readiness_score=8,
+        personalized_pitch_angle="Automate invoicing",
+        reasoning="Manual process.",
+    ).model_dump(mode="json")
+
+    header, row = _parse(render_csv([_lead(qualification=v2)]))
+
+    assert len(header) == len(CSV_COLUMNS) == 13
+    assert header == list(CSV_COLUMNS)
+    assert row[4] == "Acme"
+    assert row[5] == "Legacy"
+    assert row[7] == "Manual invoices | No CRM"
+    assert "acme.com/about" not in ",".join(row)

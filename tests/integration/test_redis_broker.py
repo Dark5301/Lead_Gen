@@ -97,3 +97,54 @@ async def test_kick_enqueues_once_with_trace_and_task_labels(
     finally:
         await client.aclose()
         await broker.shutdown()
+
+
+async def test_the_stream_is_trimmed_to_the_configured_maxlen_and_stays_ordered(
+    worker_settings: Settings,
+    redis_url: str,
+) -> None:
+    queue_name = f"trim-{uuid.uuid4().hex[:8]}"
+    settings = worker_settings.model_copy(
+        update={
+            "worker": WorkerConfig(
+                queue_name=queue_name,
+                consumer_group="trim-workers",
+                stream_maxlen=1000,
+            )
+        }
+    )
+    broker = build_broker(settings)
+    assert isinstance(broker, RedisStreamBroker)
+    assert broker.maxlen == 1000
+    assert broker.approximate is True
+    register_tasks(broker, settings)
+    await broker.startup()
+    client = Redis.from_url(redis_url)
+    run_ids = [uuid.uuid4() for _ in range(3000)]
+
+    try:
+        for run_id in run_ids:
+            await kick_discovery(broker, run_id)
+
+        length = await client.xlen(queue_name)
+        assert length <= 1100, "approximate trimming keeps the stream near maxlen"
+        assert length >= 1000
+
+        seen: list[str] = []
+
+        async def _read(count: int) -> None:
+            async for msg in broker.listen():
+                ack_res = msg.ack()
+                if ack_res is not None:
+                    await ack_res
+                seen.append(broker.formatter.loads(msg.data).args[0])
+                if len(seen) == count:
+                    return
+
+        await asyncio.wait_for(_read(10), timeout=10.0)
+
+        retained = [str(run_id) for run_id in run_ids[-length:]]
+        assert seen == retained[:10], "oldest retained entries are read first, in order"
+    finally:
+        await client.aclose()
+        await broker.shutdown()

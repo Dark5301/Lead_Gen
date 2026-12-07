@@ -1,5 +1,10 @@
+from datetime import UTC, datetime
+from typing import get_args
+
 import pytest
 from pydantic import HttpUrl, SecretStr, ValidationError
+from taskiq import InMemoryBroker
+from taskiq.cli.scheduler.run import is_cron_task_now
 
 from leadgen.config import settings as settings_mod
 from leadgen.config.settings import (
@@ -14,6 +19,7 @@ from leadgen.config.settings import (
     WorkerConfig,
 )
 from leadgen.workers import names
+from leadgen.workers.broker import register_tasks
 
 
 def _base_settings(
@@ -88,3 +94,50 @@ def test_sweeper_config_bounds() -> None:
 
     with pytest.raises(ValidationError):
         SweeperConfig.model_validate({"unknown_field": 1})
+
+
+# --- LG-013 U15: sweeper cadence ---
+
+_INTERVALS = get_args(SweeperConfig.model_fields["interval_minutes"].annotation)
+
+
+def _fire_minutes(cron: str) -> list[int]:
+    base = datetime(2026, 12, 7, 10, 0, tzinfo=UTC)
+    return [
+        minute
+        for minute in range(60)
+        if is_cron_task_now(
+            cron_value=cron, now=base.replace(minute=minute), offset=None, last_run=None
+        )
+    ]
+
+
+def test_every_allowed_interval_is_covered() -> None:
+    assert _INTERVALS == (1, 2, 5, 10, 15, 30, 60)
+
+
+@pytest.mark.parametrize("minutes", [1, 2, 5, 10, 15, 30])
+def test_sweep_cron_steps_through_the_hour(minutes: int) -> None:
+    cron = names.sweep_cron(minutes)
+
+    assert cron == f"*/{minutes} * * * *"
+    assert _fire_minutes(cron) == list(range(0, 60, minutes))
+
+
+def test_sweep_cron_for_sixty_minutes_runs_once_an_hour_on_the_hour() -> None:
+    cron = names.sweep_cron(60)
+
+    assert cron == "0 * * * *"
+    assert _fire_minutes(cron) == [0]
+
+
+@pytest.mark.parametrize("minutes", _INTERVALS)
+def test_register_tasks_wires_the_sweeper_cron(minutes: int) -> None:
+    settings = _base_settings(sweeper=SweeperConfig(interval_minutes=minutes))
+    broker = InMemoryBroker()
+
+    register_tasks(broker, settings)
+
+    task = broker.find_task(names.TASK_SWEEP)
+    assert task is not None
+    assert task.labels["schedule"] == [{"cron": names.sweep_cron(minutes)}]

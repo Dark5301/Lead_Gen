@@ -34,6 +34,9 @@ class MemoryRedis:
         del self.data[key]
         return 1
 
+    async def ping(self) -> bool:
+        return True
+
     async def aclose(self) -> None:
         return None
 
@@ -48,7 +51,7 @@ class UnlimitedBudget(BudgetGuard):
     def __init__(self) -> None:
         super().__init__(memory_redis(), BudgetConfig())
 
-    async def reserve(self, meter: Meter) -> bool:
+    async def reserve(self, meter: Meter, units: int = 1) -> bool:
         return True
 
     async def release(self, meter: Meter, amount: int = 1) -> None:
@@ -57,7 +60,7 @@ class UnlimitedBudget(BudgetGuard):
     async def record(self, meter: Meter, amount: int = 1) -> None:
         return None
 
-    async def is_exhausted(self, meter: Meter) -> bool:
+    async def is_exhausted(self, meter: Meter, need: int = 1) -> bool:
         return False
 
     async def halt(self, meter: Meter) -> None:

@@ -5,8 +5,13 @@ search index in a new Qdrant collection. Postgres is not modified, and the old
 collection stays untouched until step 8, so rollback is a settings change.
 
 Vectors from different embedding models must never share a collection. Every
-collection records what produced it, and the service refuses to start when the
-record does not match the settings.
+collection records what produced it: the model, the dimension, the distance and
+the embedding **host** (for example `api.openai.com`). The service refuses to
+start when the record does not match the settings.
+
+Changing only the embedding host, with the same model and dimension, also fails
+closed. Use a new collection plus `reindex`. Use `adopt` for that case only when
+you are certain the vectors are identical.
 
 All commands run from the project folder.
 
@@ -40,7 +45,13 @@ docker compose run --rm api leadgen index adopt --collection qualified_leads --y
 docker compose run --rm api leadgen index status
 ```
 
-`status` must show `matches_settings=yes` for the old collection.
+`adopt` also stamps the embedding host (`host=` in its output). A collection
+created before LG-013 has no recorded host, and the service refuses to start
+against it (`host_unrecorded`) until this step has run. A recorded host is never
+overwritten.
+
+`status` must show `matches_settings=yes` for the old collection, with the
+expected `host=`.
 
 If you are upgrading without changing models, stop here and run
 `docker compose up -d`.
@@ -105,8 +116,9 @@ docker compose run --rm api leadgen preflight
 docker compose run --rm api leadgen index status
 ```
 
-- The new collection is `active=yes` and `matches_settings=yes`. The old one
-  shows `matches_settings=no`, which is expected.
+- The new collection is `active=yes` and `matches_settings=yes`, with
+  `host=api.openai.com`. The old one shows `matches_settings=no`, which is
+  expected.
 - `GET /v1/meta` shows the new models and collection.
 - `GET /v1/leads/search?q=...` returns sensible results.
 - `docker compose logs worker` shows no repeated upstream errors.

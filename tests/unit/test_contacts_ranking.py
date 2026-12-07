@@ -1,11 +1,14 @@
 from datetime import UTC, datetime
+from typing import cast
 
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from leadgen.domain.contacts import ContactVerificationStatus
 from leadgen.domain.errors import UpstreamError
 from leadgen.domain.personas import persona_for
 from leadgen.domain.schemas import ContactCandidate
+from leadgen.services.budget import BudgetGuard
 from leadgen.services.contacts import (
     RankedCandidate,
     select_candidates,
@@ -197,3 +200,62 @@ async def test_retryable_verifier_error_is_raised() -> None:
     )
     with pytest.raises(UpstreamError):
         await verify_candidates(_FakeVerifier({"a@example.com": err}), ranked, top_n=1)
+
+
+# --- LG-013 U30 (R22): the paid search result survives a budget outage ---
+
+
+class _FlakyBudget:
+    """Allows the first reservation, then loses Redis."""
+
+    def __init__(self, *, fail_on: int) -> None:
+        self._fail_on = fail_on
+        self.calls: list[str] = []
+
+    async def reserve(self, meter: str, units: int = 1) -> bool:
+        self.calls.append(meter)
+        if len(self.calls) == self._fail_on:
+            raise RedisConnectionError("redis is down")
+        return True
+
+
+async def test_a_redis_error_on_the_second_reservation_leaves_the_rest_unverified() -> (
+    None
+):
+    ranked = _ranked("a@example.com", "b@example.com", "c@example.com")
+    verifier = _FakeVerifier(
+        {e: ContactVerificationStatus.VALID for e in ("a@example.com",)}
+    )
+    budget = _FlakyBudget(fail_on=2)
+
+    final = await verify_candidates(
+        verifier, ranked, top_n=3, budget=cast("BudgetGuard", budget)
+    )
+
+    assert verifier.calls == ["a@example.com"]
+    assert [item.candidate.email for item in final] == [
+        "a@example.com",
+        "b@example.com",
+        "c@example.com",
+    ]
+    assert [item.status for item in final] == [
+        ContactVerificationStatus.VALID,
+        ContactVerificationStatus.UNVERIFIED,
+        ContactVerificationStatus.UNVERIFIED,
+    ]
+    assert final[0].verified_at is not None
+    assert all(item.verified_at is None for item in final[1:])
+    assert budget.calls == ["hunter_verify", "hunter_verify"]
+
+
+async def test_a_redis_error_on_the_first_reservation_verifies_nothing() -> None:
+    ranked = _ranked("a@example.com", "b@example.com")
+    verifier = _FakeVerifier({})
+
+    final = await verify_candidates(
+        verifier, ranked, top_n=2, budget=cast("BudgetGuard", _FlakyBudget(fail_on=1))
+    )
+
+    assert verifier.calls == []
+    assert {item.status for item in final} == {ContactVerificationStatus.UNVERIFIED}
+    assert len(final) == 2

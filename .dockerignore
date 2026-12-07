@@ -10,3 +10,4 @@ tests
 compose.env
 ui.env
 frontend
+eval-report*.json
