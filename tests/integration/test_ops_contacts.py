@@ -226,17 +226,16 @@ async def test_a_rate_limit_is_retried(
 
     assert info.value.retryable
     assert await _state(session_factory, lead_id) == ("SEARCHING", 1)
-    limit = worker_settings.contacts.candidate_limit
-    # LG-013: a search reserves candidate_limit credits; a failed call keeps them.
-    assert (await _used(deps))["hunter_search"] == (limit, False)
+    # LG-013 R21: an HTTP 403 bills nothing, so the reservation is given back.
+    assert (await _used(deps))["hunter_search"] == (0, False)
 
     outcome = await enrich_contacts(deps, lead_id)
 
     assert outcome.saved_count == 3
-    # The second search reserved candidate_limit again and gave back what Hunter
-    # did not bill: one credit per email returned.
+    # The retry reserved candidate_limit and gave back what Hunter did not bill:
+    # one credit per email returned.
     billed = len(_candidates())
-    assert (await _used(deps))["hunter_search"] == (limit + billed, False)
+    assert (await _used(deps))["hunter_search"] == (billed, False)
 
 
 async def test_nothing_claimable_gives_the_reservation_back(

@@ -534,6 +534,118 @@ async def test_quota_exhausted_releases_every_reserved_credit_and_halts(
     assert usage["hunter_search"].halted
 
 
+async def _failing_search(
+    settings: Settings,
+    factory: Factory,
+    redis: Redis,
+    run_id: uuid.UUID,
+    error: UpstreamError,
+    *,
+    limit: int,
+) -> BudgetGuard:
+    lead_id = await seed_lead(
+        factory,
+        run_id,
+        domain="contacts.com",
+        status=LeadStatus.INDEXED,
+        contacts_status=ContactSearchStatus.PENDING,
+    )
+    guard = _guard(redis, hunter_search_daily=20)
+    deps = make_deps(
+        contacts_settings(settings, candidate_limit=limit),
+        factory,
+        redis=redis,
+        budget=guard,
+        enricher=FakeEnricher([], errors=[error]),
+    )
+    with pytest.raises(UpstreamError) as info:
+        await enrich_contacts(deps, lead_id)
+    assert info.value is error
+    return guard
+
+
+async def test_an_http_error_status_bills_nothing_so_its_reservation_is_released(
+    worker_settings: Settings,
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    redis_client: Redis,
+) -> None:
+    rate_limited = UpstreamError(
+        service="contacts",
+        retryable=True,
+        status_code=403,
+        error_type="RateLimited",
+    )
+
+    guard = await _failing_search(
+        worker_settings, session_factory, redis_client, run_id, rate_limited, limit=10
+    )
+
+    usage = {item.meter: item for item in await guard.usage()}
+    assert usage["hunter_search"].used == 0
+    assert not usage["hunter_search"].halted
+
+
+async def test_a_5xx_status_also_releases_the_reservation(
+    worker_settings: Settings,
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    redis_client: Redis,
+) -> None:
+    unavailable = UpstreamError(
+        service="contacts",
+        retryable=True,
+        status_code=503,
+        error_type="HttpStatusError",
+    )
+
+    guard = await _failing_search(
+        worker_settings, session_factory, redis_client, run_id, unavailable, limit=10
+    )
+
+    assert (await _used(guard))["hunter_search"] == 0
+
+
+async def test_a_timeout_keeps_the_reservation_because_billing_is_unknown(
+    worker_settings: Settings,
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    redis_client: Redis,
+) -> None:
+    timeout = UpstreamError(
+        service="contacts",
+        retryable=True,
+        status_code=None,
+        error_type="Timeout",
+    )
+
+    guard = await _failing_search(
+        worker_settings, session_factory, redis_client, run_id, timeout, limit=10
+    )
+
+    assert (await _used(guard))["hunter_search"] == 10
+
+
+async def test_a_malformed_200_keeps_the_reservation_because_it_may_have_billed(
+    worker_settings: Settings,
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    redis_client: Redis,
+) -> None:
+    malformed = UpstreamError(
+        service="contacts",
+        retryable=True,
+        status_code=200,
+        error_type="MalformedResponse",
+    )
+
+    guard = await _failing_search(
+        worker_settings, session_factory, redis_client, run_id, malformed, limit=10
+    )
+
+    assert (await _used(guard))["hunter_search"] == 10
+
+
 async def test_a_search_that_does_not_fit_is_deferred_without_calling_hunter(
     worker_settings: Settings,
     session_factory: Factory,

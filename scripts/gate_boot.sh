@@ -83,6 +83,10 @@ log "step 5: stop redis; the worker must turn unhealthy (180 s)"
 $DC stop redis
 worker_unhealthy() { [[ "$(health worker 2>/dev/null)" == unhealthy ]]; }
 wait_for 180 "worker health == unhealthy while redis is down" worker_unhealthy
+log "worker RestartCount=$(restart_count worker)"
+log "worker health log: $(docker inspect -f '{{json .State.Health.Log}}' "$(cid worker)")"
+hb_fails=$($DC logs worker 2>&1 | grep -c "worker heartbeat failed" || true)
+log "worker heartbeat failed count=$hb_fails"
 
 log "step 6: start redis; the worker must recover (240 s)"
 $DC start redis

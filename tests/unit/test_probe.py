@@ -402,6 +402,24 @@ async def test_an_ip_literal_redirect_target_is_unreachable_and_not_fetched() ->
     ]
 
 
+@pytest.mark.parametrize("location", ["http://[bad/", "https://[::1/x", "http://[/"])
+async def test_a_malformed_location_is_unreachable_and_raises_nothing(
+    location: str,
+) -> None:
+    net = _Net(lambda _r: _redirect(location, 302))
+
+    result = await _probe(net)
+
+    assert result.kind == "unreachable"
+    assert result.final_domain is None
+    # Every candidate was tried once; nothing was fetched at the bad target.
+    assert net.urls == [
+        "https://acme.com/",
+        "https://www.acme.com/",
+        "http://acme.com/",
+    ]
+
+
 # --- the factory ---
 
 

@@ -6,6 +6,7 @@ from typing import Any, ClassVar
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from leadgen.clients.tavily import SourceDocument
 from leadgen.config.settings import Settings
 from leadgen.db.engine import session_scope
 from leadgen.db.models import Lead
@@ -20,6 +21,7 @@ from leadgen.workers import names
 from leadgen.workers.exceptions import TerminalTaskError
 from leadgen.workers.tasks import qualification as qualification_task
 from leadgen.workers.tasks.contacts import enrich_contacts_task
+from tests.support.pipeline import document
 
 from .support import (
     QUALIFICATION,
@@ -363,8 +365,8 @@ async def test_both_kicks_fail_task_still_returns(
 
 
 def _patch_qualification(monkeypatch: pytest.MonkeyPatch, outcome: LeadStatus) -> None:
-    async def _gather(*_a: Any, **_k: Any) -> tuple[list[str], None]:
-        return (["doc"], None)
+    async def _gather(*_a: Any, **_k: Any) -> tuple[list[SourceDocument], None]:
+        return ([document("https://example.com/about")], None)
 
     async def _run(*_a: Any, **_k: Any) -> SimpleNamespace:
         return SimpleNamespace(

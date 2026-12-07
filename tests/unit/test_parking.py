@@ -54,6 +54,11 @@ def test_a_parking_name_that_is_not_the_host_of_a_url_attribute_is_ignored(
     assert not looks_parked(f"<html><body>{markup}</body></html>")
 
 
+def test_a_malformed_url_attribute_is_ignored_and_raises_nothing() -> None:
+    assert not looks_parked('<a href="http://[bad/">click</a>')
+    assert not looks_parked('<img src="https://[::1/x"><a href="http://[/">x</a>')
+
+
 def test_an_ordinary_company_page_is_not_parked() -> None:
     body = (
         "<html><head><title>Acme Industrial Supply</title></head><body>"

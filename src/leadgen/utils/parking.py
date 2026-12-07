@@ -66,7 +66,11 @@ def _attribute_hosts_a_parking_domain(body: str) -> bool:
             url = f"https:{url}"
         if "://" not in url:
             continue  # a relative URL points at the page's own host
-        if normalize_domain(url) in PARKING_DOMAINS:
+        try:
+            domain = normalize_domain(url)
+        except ValueError:
+            continue
+        if domain in PARKING_DOMAINS:
             return True
     return False
 

@@ -5,6 +5,7 @@ from leadgen.agents.qualification import run_qualification, run_qualification_v2
 from leadgen.domain.policies import decide_outcome
 from leadgen.domain.schemas import (
     MAX_ERROR_MESSAGE_CHARS,
+    MAX_SOURCE_URL_CHARS,
     CompanyQualificationV2,
     CompanyQualificationV2Output,
     NormalizedDomain,
@@ -99,6 +100,8 @@ async def assess_domain(deps: PipelineDeps, domain: NormalizedDomain) -> Assessm
         # Many long tokens could exceed what an error entry holds.
         return AssessmentFailed("ComplianceExcluded", message[:MAX_ERROR_MESSAGE_CHARS])
 
+    # A URL the stored form cannot hold would fail validation after the LLM call.
+    documents = [d for d in documents if len(str(d.url)) <= MAX_SOURCE_URL_CHARS]
     selected = select_documents(
         documents, max_documents=pipeline_cfg.enrichment_max_documents
     )

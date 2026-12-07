@@ -349,6 +349,10 @@ async def _search_contacts(
         found = await enricher.find_candidates(claim.domain, persona=persona)
     except UpstreamError as exc:
         if exc.error_type != HUNTER_QUOTA_EXHAUSTED:
+            # An HTTP error status (403, 5xx, ...) bills nothing. Without a
+            # status the call may still have been billed: keep the reservation.
+            if exc.status_code is not None and exc.status_code != 200:
+                await deps.budget.release("hunter_search", units)
             raise
         await _halt_quietly(deps.budget, "hunter_search")
         await deps.budget.release("hunter_search", units)

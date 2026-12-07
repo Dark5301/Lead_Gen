@@ -113,8 +113,11 @@ class HostProbe:
                     location = response.headers.get("location")
                     if response.status_code in _REDIRECT_STATUS and location:
                         hops += 1
-                        target = urljoin(url, location)
-                        final = normalize_domain(target)
+                        try:
+                            target = urljoin(url, location)
+                            final = normalize_domain(target)
+                        except ValueError:
+                            return _result("unreachable", hops)
                         if final is None:
                             return _result("unreachable", hops)
                         if final != domain:

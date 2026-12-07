@@ -175,6 +175,31 @@ async def test_the_first_party_minimum_is_a_setting(
     assert outcome.status is LeadStatus.QUALIFIED
 
 
+async def test_a_source_url_too_long_to_store_is_dropped_before_qualification(
+    worker_settings: Settings, session_factory: Factory, run_id: uuid.UUID
+) -> None:
+    lead_id = await _seed(session_factory, run_id)
+    long_url = "https://example.com/" + "a" * 2040
+    assert len(long_url) == 2060
+    docs = [
+        document(long_url, "We also keep every invoice in a binder on a shelf."),
+        document("https://example.com/about", _FIRST),
+    ]
+    # Index 0 is the normal document: the long one was removed before the
+    # model saw the list, so no quote can cite it.
+    args = _args([{"document_index": 0, "text": "process invoices by hand"}])
+    deps = _deps(_v2_settings(worker_settings), session_factory, FakeSearch(docs), args)
+
+    outcome = await enrich_and_qualify(deps, lead_id)
+
+    assert outcome.status is LeadStatus.QUALIFIED
+    lead = await _row(session_factory, lead_id)
+    assert lead.qualification is not None
+    urls = [q["url"] for q in lead.qualification["source_quotes"]]
+    assert urls == ["https://example.com/about"]
+    assert all(len(u) <= 2048 for u in urls)
+
+
 async def test_the_api_detail_returns_quote_objects_for_v2_and_v1(
     worker_settings: Settings, session_factory: Factory, run_id: uuid.UUID
 ) -> None:
