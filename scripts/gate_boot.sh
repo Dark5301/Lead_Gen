@@ -17,7 +17,7 @@ log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 fail() {
   log "G9 FAIL: $*"
   $DC ps -a || true
-  $DC logs --tail=40 || true
+  $DC logs --no-color --timestamps --tail=400 || true
   exit 1
 }
 
@@ -76,8 +76,10 @@ sleep 60
 for svc in api worker scheduler; do
   [[ "$(restart_count "$svc")" == 0 ]] || fail "$svc restarted (RestartCount=$(restart_count "$svc"))"
 done
+reloads=$($DC logs worker 2>&1 | grep -c "is dead. Scheduling reload" || true)
+[[ "$reloads" == 0 ]] || fail "worker child reloaded $reloads times with redis up"
 is_healthy api && is_healthy worker && is_running scheduler || fail "a service is not healthy after 60 s"
-log "ok: api, worker, scheduler healthy and RestartCount == 0"
+log "ok: api, worker, scheduler healthy, RestartCount == 0, reloads == 0"
 
 log "step 5: stop redis; the worker must turn unhealthy (180 s)"
 $DC stop redis
@@ -87,6 +89,8 @@ log "worker RestartCount=$(restart_count worker)"
 log "worker health log: $(docker inspect -f '{{json .State.Health.Log}}' "$(cid worker)")"
 hb_fails=$($DC logs worker 2>&1 | grep -c "worker heartbeat failed" || true)
 log "worker heartbeat failed count=$hb_fails"
+reloads=$($DC logs worker 2>&1 | grep -c "is dead. Scheduling reload" || true)
+log "worker child reloads=$reloads"
 
 log "step 6: start redis; the worker must recover (240 s)"
 $DC start redis

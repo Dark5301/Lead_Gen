@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import pytest
 from pydantic import HttpUrl, SecretStr
 from taskiq.serializers import JSONSerializer
 from taskiq_redis import ListRedisScheduleSource, RedisStreamBroker
@@ -16,7 +17,7 @@ from leadgen.config.settings import (
     TavilyConfig,
     WorkerConfig,
 )
-from leadgen.workers.broker import build_broker
+from leadgen.workers.broker import XREAD_SOCKET_MARGIN_S, build_broker
 from leadgen.workers.middleware import ClassifiedRetryMiddleware
 from leadgen.workers.schedule_source import (
     SCHEDULE_LOOKBACK_MINUTES,
@@ -54,6 +55,16 @@ def test_the_stream_broker_takes_its_read_and_trim_settings() -> None:
     assert broker.maxlen == 4321
     assert broker.approximate is True
     assert broker.idle_timeout == worker.stream_idle_timeout_s * 1000
+
+
+@pytest.mark.parametrize("block_ms", [1000, 10_000, 30_000])
+def test_the_broker_socket_timeout_outlasts_the_blocking_read(block_ms: int) -> None:
+    broker = build_broker(_settings(WorkerConfig(xread_block_ms=block_ms)))
+
+    assert isinstance(broker, RedisStreamBroker)
+    timeout = broker.connection_pool.connection_kwargs["socket_timeout"]
+    assert timeout == block_ms / 1000 + XREAD_SOCKET_MARGIN_S
+    assert timeout > block_ms / 1000
 
 
 def test_the_broker_defaults_are_the_documented_ones() -> None:

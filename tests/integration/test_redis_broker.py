@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import uuid
 
 import pytest
@@ -51,6 +52,50 @@ async def test_redis_stream_broker_kick_listen_and_ack(
         assert parsed.task_name == TASK_DISCOVER
         assert parsed.args == [str(run_id)]
     finally:
+        await broker.shutdown()
+
+
+async def test_an_idle_listen_outlives_the_default_socket_timeout(
+    worker_settings: Settings,
+) -> None:
+    settings = worker_settings.model_copy(
+        update={
+            "worker": WorkerConfig(
+                queue_name=f"idle-{uuid.uuid4().hex[:8]}",
+                consumer_group="idle-workers",
+                xread_block_ms=7000,
+            )
+        }
+    )
+    broker = build_broker(settings)
+    assert isinstance(broker, RedisStreamBroker)
+    register_tasks(broker, settings)
+    await broker.startup()
+
+    async def _read_one() -> bytes:
+        async for msg in broker.listen():
+            ack_res = msg.ack()
+            if ack_res is not None:
+                await ack_res
+            return msg.data
+        raise AssertionError("stream ended unexpectedly")
+
+    reader = asyncio.create_task(_read_one())
+    try:
+        # Past redis-py's 5 s default socket timeout, inside the 7 s block.
+        await asyncio.sleep(7.5)
+        assert not reader.done()
+
+        run_id = uuid.uuid4()
+        await kick_discovery(broker, run_id)
+
+        raw = await asyncio.wait_for(reader, 10)
+        assert broker.formatter.loads(raw).args == [str(run_id)]
+    finally:
+        if not reader.done():
+            reader.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await reader
         await broker.shutdown()
 
 

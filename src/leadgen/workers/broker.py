@@ -8,7 +8,7 @@ Run scheduler (exactly one instance):
     taskiq scheduler leadgen.workers.scheduler:scheduler
 """  # noqa: E501
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from taskiq import AsyncBroker
 from taskiq_redis import RedisStreamBroker
@@ -44,6 +44,11 @@ from leadgen.workers.tasks.purge import purge_contacts_task
 from leadgen.workers.tasks.qualification import enrich_and_qualify_task
 from leadgen.workers.tasks.sweeper import sweep_stale
 
+# redis-py defaults to a 5 s socket timeout, shorter than a blocking XREADGROUP.
+# The socket must outlast the block, but never be unbounded: a half-open TCP
+# connection would otherwise hang the read forever.
+XREAD_SOCKET_MARGIN_S: Final[float] = 5.0
+
 
 def build_broker(settings: Settings) -> AsyncBroker:
     redis_url = settings.redis.url.get_secret_value()
@@ -57,6 +62,7 @@ def build_broker(settings: Settings) -> AsyncBroker:
         consumer_group_name=settings.worker.consumer_group,
         idle_timeout=settings.worker.stream_idle_timeout_s * 1000,
         xread_block=settings.worker.xread_block_ms,
+        socket_timeout=settings.worker.xread_block_ms / 1000 + XREAD_SOCKET_MARGIN_S,
         maxlen=settings.worker.stream_maxlen,
         approximate=True,
     ).with_middlewares(
