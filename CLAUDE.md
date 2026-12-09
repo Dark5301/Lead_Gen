@@ -1,0 +1,49 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Overview
+
+LeadGen is a Python 3.14 service (FastAPI API + Taskiq workers) that discovers companies (Tavily search + LLM agents), qualifies them, indexes qualified leads into Qdrant, and optionally finds contacts via Hunter.io (off by default). `frontend/` is a separate single-operator Next.js console that fronts the API.
+
+## Commands
+
+Backend (uv, from repo root):
+- `uv sync` — install deps
+- `uv run pytest tests/unit` — fast tests, no infrastructure
+- `uv run pytest tests/unit/test_policies.py::test_name` — single test
+- `uv run pytest tests/integration` — uses testcontainers (Postgres/Redis/Qdrant), **needs Docker**
+- `uv run ruff check .` / `uv run ruff format .`
+- `uv run mypy` — strict; covers `src` and `tests`
+- `uv run alembic upgrade head` — migrations (`migrations/versions`)
+- `uv run leadgen <preflight|contacts|index|budget|eval>` — operator CLI
+- `uv run python scripts/export_openapi.py` (`--check` to verify) — regenerates `frontend/tests/fixtures/openapi.json`. **Run after any API schema/route change**; `tests/unit/test_openapi_snapshot.py` fails if the snapshot is stale.
+
+Frontend (`cd frontend`, Node >=26.13): `npm run dev | build | lint | typecheck | test | check:bundle`. Single test: `npx vitest run tests/bff/csrf.test.ts`.
+
+Stack (Docker Compose): `docker compose up -d --build` runs `migrate`, `api`, `worker`, `scheduler`, `ui` against managed Neon/Upstash/Qdrant Cloud; add `--profile local-infra` for local Postgres/Redis/Qdrant. `bash scripts/gate_boot.sh` is the live boot gate. Process entrypoints:
+- api: `uvicorn leadgen.main:create_app --factory`
+- worker: `taskiq worker leadgen.workers.broker:broker --ack-type when_executed`
+- scheduler: `taskiq scheduler leadgen.workers.scheduler:scheduler` (run exactly one instance)
+
+`leadgen eval run` runs the real pipeline and spends Tavily/LLM credits; it is a pre-outreach gate (see `eval/README.md`), not a CI step.
+
+## Architecture
+
+Backend layering in `src/leadgen/`: `api/` (FastAPI routers under `v1/`, `X-API-Key` auth in `api/security.py`) → `services/` (business logic; the `PipelineDeps` bundle of clients/sessions/agents is built in `services/deps.py`) → `db/repositories/` (async SQLAlchemy + asyncpg) and `clients/` (Tavily, embeddings, Qdrant, Redis, Hunter, host probe). `agents/` holds pydantic-ai discovery/qualification agents; prompts are versioned markdown in `agents/prompts/` (selected via `LEADGEN_QUALIFICATION__PROMPT_VERSION`). `domain/` holds enums, schemas, errors and policies.
+
+Pipeline (Taskiq on a Redis stream; names/timeouts/cron in `workers/names.py`): run → `discover_run` → per lead `enrich_and_qualify` → `index_lead` (QUALIFIED only) and `enrich_contacts` (if enabled). The scheduler fires `sweep_stale` (re-kicks stale rows; this is the recovery mechanism, so no result backend or retry schedule is persisted) and a daily `purge_contacts`. Task bodies in `workers/tasks/` wrap service calls in `workers/stage.py::run_stage`, which records failures and decides retry vs. terminal.
+
+Lead/run status machines are `LEAD_TRANSITIONS` / `RUN_TRANSITIONS` in `domain/enums.py`; status changes must go through them.
+
+Config: one `Settings` (`config/settings.py`), env prefix `LEADGEN_`, nested delimiter `__` (e.g. `LEADGEN_POSTGRES__DSN`), reads `.env` then `.env.local`, refuses unknown keys. Compose-only variables (`APP_ENV_FILE`, `INFRA_ENV_FILE`, `UI_ENV_FILE`) must never go in `.env`. Env files: `.env` (app), `compose.env` (Postgres container + `ALEMBIC_DATABASE_URL`), `ui.env` (console auth).
+
+Frontend: the browser only talks to Next.js BFF routes in `frontend/src/app/api/bff/*`, which hold the API key and proxy to the backend (`lib/server/upstream.ts`; origin/CSRF guards in `lib/server/guards.ts`; Basic Auth in `proxy.ts`). Response shapes are zod schemas in `lib/api/schemas.ts`, contract-tested against the OpenAPI snapshot. Any new upstream operation the BFF calls must be added to `_BFF_OPERATIONS` in `tests/unit/test_openapi_snapshot.py`.
+
+## Conventions enforced by tests/lint
+
+- AST "hygiene" tests (`tests/unit/test_*_hygiene.py`, esp. `test_ops_hygiene.py`) allowlist the exact functions that may call `.get_secret_value()` and constrain outbound HTTP usage. New client/secret code must fit these allowlists or update them deliberately.
+- Ruff bans `requests`, `psycopg2` and `scoped_session` (use async HTTP, asyncpg, one session per task) and enables bandit (`S`) rules.
+- pytest runs `asyncio_mode=auto` with `DeprecationWarning` as error; shared helpers live in `tests/support`, and `tests/golden` holds render snapshots.
+- Contact/PII error text is redacted by design; never put upstream messages in exceptions raised from the contacts stage.
+- Managed-cloud DSN rules: Neon DSN uses the pooler host with `?ssl=require` (never `sslmode`/`channel_binding`), while `ALEMBIC_DATABASE_URL` uses the direct host; Upstash needs `rediss://` and eviction off. See `docs/runbooks/managed_cloud.md` and `docs/runbooks/openai_cutover.md`.
