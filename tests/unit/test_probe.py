@@ -1,14 +1,17 @@
 """LG-013 U20: the host identity probe, on a mock transport and a fake resolver."""
 
 import asyncio
+import gzip
 import socket
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 import httpx
 import pytest
 
 from leadgen.clients.probe import HostProbe, ProbeResult, build_host_probe
 from leadgen.config.settings import PipelineConfig
+from leadgen.services.identity import IdentityFailure, judge_identity
+from tests.support.http import on_the_wire
 
 _DOMAIN = "acme.com"
 _PUBLIC = "93.184.216.34"
@@ -42,9 +45,9 @@ class _Net:
     async def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         response = self._handler(request)
-        if isinstance(response, httpx.Response):
-            return response
-        return await response
+        if not isinstance(response, httpx.Response):
+            response = await response
+        return on_the_wire(response)
 
     def probe(self, *, timeout_s: float = 5.0) -> HostProbe:
         client = httpx.AsyncClient(
@@ -420,11 +423,112 @@ async def test_a_malformed_location_is_unreachable_and_raises_nothing(
     ]
 
 
+# --- bodies that declare a Content-Encoding (P1) ---
+
+
+class _Wire(httpx.AsyncByteStream):
+    """Wire bytes handed over in one chunk, counting how often they are read."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+        self.size = len(data)
+        self.reads = 0
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        self.reads += 1
+        yield self._data
+
+
+def _encoded(wire: _Wire, encoding: str) -> httpx.Response:
+    return httpx.Response(200, headers={"Content-Encoding": encoding}, stream=wire)
+
+
+def _gzip_bomb() -> bytes:
+    """A real one: 8 MiB of zeros, gzipped twice, about 100 bytes on the wire."""
+    inner = gzip.compress(bytes(8 * 1024 * 1024), compresslevel=9)
+    return gzip.compress(inner, compresslevel=9)
+
+
+async def test_a_gzip_bomb_is_neither_read_nor_inflated() -> None:
+    wire = _Wire(_gzip_bomb())
+    assert wire.size < 1024, "the fixture really is a bomb"
+    net = _Net(lambda _r: _encoded(wire, "gzip, gzip"))
+
+    result = await _probe(net)
+
+    assert result == ProbeResult(
+        kind="ok", final_domain=None, status_code=200, body="", hops=0
+    )
+    assert wire.reads == 0, "an encoded body is not even pulled off the wire"
+    assert net.urls == ["https://acme.com/"]
+
+
+@pytest.mark.parametrize(
+    "encoding",
+    ["gzip", "gzip, gzip", " GZip ", "deflate", "br", "zstd", "identity, gzip"],
+)
+async def test_any_declared_content_encoding_gives_an_empty_body(
+    encoding: str,
+) -> None:
+    wire = _Wire(gzip.compress(b"<h1>Acme</h1>"))
+    net = _Net(lambda _r: _encoded(wire, encoding))
+
+    result = await _probe(net)
+
+    assert (result.kind, result.status_code, result.body) == ("ok", 200, "")
+    assert wire.reads == 0
+
+
+@pytest.mark.parametrize("encoding", ["identity", "Identity", ""])
+async def test_an_identity_content_encoding_is_read_as_it_is(encoding: str) -> None:
+    wire = _Wire(b"<h1>Acme</h1>")
+    net = _Net(lambda _r: _encoded(wire, encoding))
+
+    result = await _probe(net)
+
+    assert (result.kind, result.body) == ("ok", "<h1>Acme</h1>")
+
+
+async def test_a_plain_parked_page_still_resolves_to_parked_domain() -> None:
+    body = "<h1>This domain is for sale</h1><p>Related searches</p>"
+
+    result = await _probe(_Net(lambda _r: _ok(body)))
+
+    assert (result.kind, result.body) == ("ok", body)
+    assert judge_identity(_DOMAIN, result) == IdentityFailure(
+        "ParkedDomain", "parked or for-sale page"
+    )
+
+
+async def test_a_compressed_parked_page_is_not_evidence_and_fails_open() -> None:
+    """The accepted trade-off: a page that ignores identity proves nothing."""
+    body = "<h1>This domain is for sale</h1><p>Related searches</p>"
+    wire = _Wire(gzip.compress(body.encode()))
+
+    result = await _probe(_Net(lambda _r: _encoded(wire, "gzip")))
+
+    assert result.kind == "ok"
+    assert judge_identity(_DOMAIN, result) is None
+
+
 # --- the factory ---
 
 
 def test_the_probe_is_not_built_when_switched_off() -> None:
     assert build_host_probe(PipelineConfig(host_probe=False)) is None
+
+
+async def test_the_real_client_asks_for_an_uncompressed_body() -> None:
+    probe = build_host_probe(PipelineConfig())
+    assert probe is not None
+    try:
+        request = probe._client.build_request("GET", "https://acme.com/")
+        assert request.headers["Accept-Encoding"] == "identity"
+        assert request.headers["User-Agent"] == (
+            "Mozilla/5.0 (compatible; leadgen-probe/1.0)"
+        )
+    finally:
+        await probe.aclose()
 
 
 async def test_the_real_client_never_follows_redirects_and_names_itself() -> None:

@@ -48,6 +48,11 @@ def test_ok_with_one_phrase_passes() -> None:
     assert judge_identity("example.com", _result("ok", body=body, status=200)) is None
 
 
+def test_ok_with_an_empty_body_passes() -> None:
+    """A compressed response reaches the judge as ok with no body (P1)."""
+    assert judge_identity("example.com", _result("ok", body="", status=200)) is None
+
+
 def test_ok_with_ordinary_body_passes() -> None:
     assert (
         judge_identity("example.com", _result("ok", body="<h1>Acme</h1>", status=200))

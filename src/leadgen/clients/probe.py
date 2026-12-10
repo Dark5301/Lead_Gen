@@ -33,6 +33,7 @@ type Resolver = Callable[[str], Awaitable[list[str]]]
 ProbeKind = Literal["ok", "redirected", "unresolvable", "unsafe", "unreachable"]
 
 _USER_AGENT: Final[str] = "Mozilla/5.0 (compatible; leadgen-probe/1.0)"
+_IDENTITY_ENCODINGS: Final[frozenset[str]] = frozenset({"", "identity"})
 _ALLOWED_PORTS: Final[frozenset[int]] = frozenset({80, 443})
 _REDIRECT_STATUS: Final[frozenset[int]] = frozenset({301, 302, 303, 307, 308})
 
@@ -173,9 +174,14 @@ class HostProbe:
         return None if public else _result("unsafe")
 
     async def _read_body(self, response: httpx.Response) -> str:
+        # httpx inflates any declared Content-Encoding, a whole chunk at a time,
+        # whatever we asked for. Read raw bytes; an encoded body is not evidence.
+        encoding = response.headers.get("content-encoding", "").strip().lower()
+        if encoding not in _IDENTITY_ENCODINGS:
+            return ""
         chunks: list[bytes] = []
         size = 0
-        async for chunk in response.aiter_bytes():
+        async for chunk in response.aiter_raw():
             chunks.append(chunk)
             size += len(chunk)
             if size >= self.MAX_BODY_BYTES:
@@ -194,7 +200,7 @@ def build_host_probe(cfg: PipelineConfig) -> HostProbe | None:
         follow_redirects=False,
         max_redirects=0,
         timeout=httpx.Timeout(10.0, connect=5.0),
-        headers={"User-Agent": _USER_AGENT},
+        headers={"User-Agent": _USER_AGENT, "Accept-Encoding": "identity"},
     )
     return HostProbe(client, timeout_s=cfg.host_probe_timeout_s)
 

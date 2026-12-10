@@ -46,6 +46,7 @@ from leadgen.domain.errors import LeadNotFoundError
 from leadgen.domain.schemas import DiscoveryQuery, ErrorLogEntry, NormalizedDomain
 from leadgen.services.deps import PipelineDeps, QualifierV1, SearchClient
 from leadgen.services.qualification import enrich_and_qualify
+from tests.support.http import on_the_wire
 from tests.support.infra import UnlimitedBudget, memory_redis
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -450,8 +451,11 @@ async def _public_resolver(host: str) -> list[str]:
 
 
 def _probe(handler: Callable[[httpx.Request], httpx.Response]) -> HostProbe:
+    def wired(request: httpx.Request) -> httpx.Response:
+        return on_the_wire(handler(request))
+
     client = httpx.AsyncClient(
-        transport=httpx.MockTransport(handler), follow_redirects=False
+        transport=httpx.MockTransport(wired), follow_redirects=False
     )
     return HostProbe(client, timeout_s=5.0, resolver=_public_resolver)
 
