@@ -1,17 +1,56 @@
 import asyncio
 import contextlib
+import logging
 import os
 import signal
-from typing import Annotated
+from collections.abc import Awaitable, Callable
+from typing import Annotated, Final
 
+from redis.exceptions import RedisError
 from taskiq import AsyncBroker, TaskiqDepends, TaskiqEvents, TaskiqState
 from taskiq.abc.schedule_source import ScheduleSource
 
-from leadgen.config.settings import get_settings
+from leadgen.clients.redis import build_redis_client
+from leadgen.config.settings import Settings, get_settings
 from leadgen.config.telemetry import configure_telemetry, instrument_engine
 from leadgen.services.deps import PipelineDeps, build_pipeline_deps, close_pipeline_deps
 from leadgen.workers.heartbeat import Heartbeat
 from leadgen.workers.names import HEARTBEAT_PATH
+
+_logger = logging.getLogger(__name__)
+
+# Inside the container's stop_grace_period (60 s), so SIGTERM still exits cleanly.
+REDIS_STARTUP_BACKOFF_S: Final[float] = 30.0
+
+
+async def require_redis(
+    settings: Settings,
+    *,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> None:
+    """
+    Fail worker startup, slowly, while Redis cannot be reached.
+
+    Taskiq relaunches a child that dies during startup within about a second and
+    keeps doing so without limit. Each relaunch builds the pipeline, which calls
+    Qdrant and Postgres, so a Redis outage became a storm of calls that also kept
+    a scale-to-zero database awake. Sleeping before raising turns that into one
+    attempt per backoff. Uses ``build_redis_client``, the one place the Redis URL
+    is unwrapped; the error text is never logged, only its type.
+    """
+    client = build_redis_client(settings.redis)
+    try:
+        await client.ping()
+    except RedisError as exc:
+        _logger.warning(
+            "redis unavailable at worker startup; retry in %.0f s error_type=%s",
+            REDIS_STARTUP_BACKOFF_S,
+            type(exc).__name__,
+        )
+        await sleep(REDIS_STARTUP_BACKOFF_S)
+        raise RuntimeError("redis unavailable at worker startup") from None
+    finally:
+        await client.aclose()
 
 
 async def _stop_heartbeat(state: TaskiqState) -> None:
@@ -29,6 +68,7 @@ def register_lifecycle(broker: AsyncBroker) -> None:
     async def _on_startup(state: TaskiqState) -> None:
         settings = get_settings()
         configure_telemetry(settings, process="worker")
+        await require_redis(settings)
         schedule_source = getattr(state, "schedule_source", None)
         if isinstance(schedule_source, ScheduleSource):
             await schedule_source.startup()

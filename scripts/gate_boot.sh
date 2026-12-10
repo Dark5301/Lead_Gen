@@ -91,6 +91,7 @@ hb_fails=$($DC logs worker 2>&1 | grep -c "worker heartbeat failed" || true)
 log "worker heartbeat failed count=$hb_fails"
 reloads=$($DC logs worker 2>&1 | grep -c "is dead. Scheduling reload" || true)
 log "worker child reloads=$reloads"
+(( reloads <= 8 )) || fail "worker child reloaded $reloads times with redis down (reload storm)"
 
 log "step 6: start redis; the worker must recover (240 s)"
 $DC start redis
