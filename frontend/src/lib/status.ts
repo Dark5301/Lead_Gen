@@ -126,6 +126,9 @@ export const isActiveRun = (status: RunStatus): boolean =>
 export const isSearchingContacts = (status: ContactStatus): boolean =>
   status === "PENDING" || status === "SEARCHING";
 
+export const isActiveLead = (status: LeadStatus): boolean =>
+  status === "DISCOVERED" || status === "ENRICHING";
+
 const ERROR_TYPE_LABELS: Readonly<Record<string, string>> = {
   DomainRedirected: "Redirects to another domain",
   ParkedDomain: "Parked or for-sale domain",

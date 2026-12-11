@@ -7,11 +7,13 @@ import { useState } from "react";
 import { Toaster } from "@/components/ui/toaster";
 import { ApiError } from "@/lib/api/client";
 
-function createQueryClient(): QueryClient {
+export const DEFAULT_STALE_MS = 30_000;
+
+export function createQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: {
       queries: {
-        staleTime: 2_000,
+        staleTime: DEFAULT_STALE_MS,
         // A 4xx will not improve on a second try.
         retry: (failures, error) =>
           failures < 1 && !(error instanceof ApiError && error.status >= 400 && error.status < 500),

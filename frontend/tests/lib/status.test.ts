@@ -6,6 +6,8 @@ import {
   RUN_TOKENS,
   VERIFICATION_TOKENS,
   errorTypeLabel,
+  isActiveLead,
+  LEAD_STATUSES,
   scoreToken,
 } from "@/lib/status";
 
@@ -76,5 +78,11 @@ describe("errorTypeLabel", () => {
   it("leaves other types as they are", () => {
     expect(errorTypeLabel("UpstreamError")).toBe("UpstreamError");
     expect(errorTypeLabel("ComplianceExcluded")).toBe("ComplianceExcluded");
+  });
+});
+
+describe("isActiveLead", () => {
+  it("is true only while a lead is being processed", () => {
+    expect(LEAD_STATUSES.filter(isActiveLead)).toEqual(["DISCOVERED", "ENRICHING"]);
   });
 });

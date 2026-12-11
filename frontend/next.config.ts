@@ -15,6 +15,12 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   typedRoutes: true,
   images: { unoptimized: true },
+  experimental: {
+    // Every page is dynamic (layout reads the CSP nonce), and since Next 15 the
+    // client router keeps dynamic pages for 0 s, so each sidebar click waited on
+    // a server round trip. Pages are data-free shells; data stays in React Query.
+    staleTimes: { dynamic: 30 },
+  },
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },

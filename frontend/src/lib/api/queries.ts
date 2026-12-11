@@ -8,7 +8,14 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
-import { isActiveRun, isSearchingContacts, type ContactStatus, type LeadStatus, type RunStatus } from "@/lib/status";
+import {
+  isActiveLead,
+  isActiveRun,
+  isSearchingContacts,
+  type ContactStatus,
+  type LeadStatus,
+  type RunStatus,
+} from "@/lib/status";
 import { apiDelete, apiFetch, withQuery } from "./client";
 import {
   contactListSchema,
@@ -28,6 +35,10 @@ export const SYSTEM_POLL_MS = 15_000;
 export const RUN_LIST_ACTIVE_MS = 5_000;
 export const RUN_LIST_IDLE_MS = 30_000;
 export const RUN_DETAIL_ACTIVE_MS = 3_000;
+export const LEADS_ACTIVE_MS = 5_000;
+// Contacts alone can wait on the daily budget for hours, so they poll slower.
+export const LEADS_CONTACTS_MS = 15_000;
+export const LEAD_DETAIL_ACTIVE_MS = 3_000;
 export const CONTACT_POLL_MS = 5_000;
 export const MAX_CONTACT_POLLS = 36;
 
@@ -99,7 +110,11 @@ export function useCreateRun() {
   return useMutation({
     mutationFn: (input: RunInput) =>
       apiFetch("/api/bff/runs", runCreateResponseSchema, { method: "POST", json: input }),
-    onSuccess: () => client.invalidateQueries({ queryKey: queryKeys.runs }),
+    onSuccess: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: queryKeys.runs }),
+        client.invalidateQueries({ queryKey: queryKeys.leads }),
+      ]),
   });
 }
 
@@ -121,6 +136,13 @@ export function useLeads(filters: LeadFilters, cursor: string | null, enabled: b
       ),
     placeholderData: keepPreviousData,
     enabled,
+    // `QUALIFIED` is not polled: a lead can stay there after indexing errors.
+    refetchInterval: (query) => {
+      const items = query.state.data?.items ?? [];
+      if (items.some((l) => isActiveLead(l.status))) return LEADS_ACTIVE_MS;
+      if (items.some((l) => isSearchingContacts(l.contacts_status))) return LEADS_CONTACTS_MS;
+      return false;
+    },
   });
 }
 
@@ -142,6 +164,8 @@ export function useLeadDetail(leadId: string) {
   return useQuery({
     queryKey: queryKeys.lead(leadId),
     queryFn: ({ signal }) => apiFetch(`/api/bff/leads/${leadId}/detail`, leadDetailSchema, { signal }),
+    refetchInterval: (query) =>
+      query.state.data && isActiveLead(query.state.data.status) ? LEAD_DETAIL_ACTIVE_MS : false,
   });
 }
 
