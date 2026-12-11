@@ -1,3 +1,4 @@
+import math
 from collections.abc import Mapping
 from enum import StrEnum
 from types import MappingProxyType
@@ -6,6 +7,13 @@ from typing import Final
 # UpstreamError.error_type values the contact search reacts to.
 HUNTER_RATE_LIMITED: Final = "RateLimited"
 HUNTER_QUOTA_EXHAUSTED: Final = "QuotaExhausted"
+
+HUNTER_EMAILS_PER_CREDIT: Final[int] = 10
+
+
+def hunter_search_credits(emails: int) -> int:
+    """Hunter bills 1 credit per 1-10 emails returned by one domain search."""
+    return math.ceil(emails / HUNTER_EMAILS_PER_CREDIT) if emails > 0 else 0
 
 
 class ContactSearchStatus(StrEnum):
@@ -110,6 +118,7 @@ def can_transition_contact(
 
 __all__ = [
     "CONTACT_TRANSITIONS",
+    "HUNTER_EMAILS_PER_CREDIT",
     "HUNTER_QUOTA_EXHAUSTED",
     "HUNTER_RATE_LIMITED",
     "OPERATOR_RESET_FROM",
@@ -122,4 +131,5 @@ __all__ = [
     "ContactSeniority",
     "ContactVerificationStatus",
     "can_transition_contact",
+    "hunter_search_credits",
 ]

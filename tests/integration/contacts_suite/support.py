@@ -20,6 +20,7 @@ from leadgen.db.models import Lead, Run
 from leadgen.domain.contacts import (
     ContactSearchStatus,
     ContactVerificationStatus,
+    hunter_search_credits,
 )
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.personas import PersonaSpec
@@ -81,7 +82,11 @@ class FakeEnricher:
         self.personas.append(persona)
         if self.errors:
             raise self.errors.pop(0)
-        billed = len(self.candidates) if self.billed is None else self.billed
+        billed = (
+            hunter_search_credits(len(self.candidates))
+            if self.billed is None
+            else self.billed
+        )
         return CandidateSearch(candidates=list(self.candidates), billed=billed)
 
     async def aclose(self) -> None:

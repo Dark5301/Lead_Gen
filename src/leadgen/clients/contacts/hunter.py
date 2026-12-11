@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import math
 import re
 from dataclasses import dataclass
 from typing import Annotated, Any, Final
@@ -13,6 +14,7 @@ from leadgen.domain.contacts import (
     HUNTER_QUOTA_EXHAUSTED,
     HUNTER_RATE_LIMITED,
     ContactVerificationStatus,
+    hunter_search_credits,
 )
 from leadgen.domain.errors import UpstreamError
 from leadgen.domain.personas import PersonaSpec
@@ -143,6 +145,23 @@ def _malformed(status_code: int) -> UpstreamError:
     )
 
 
+def _billed(response: httpx.Response, emails: int) -> int:
+    """
+    Credits the request consumed. Hunter reports them in X-Credits-Used (0 for a
+    free repeat search in the same billing period); without a usable header,
+    fall back to 1 credit per 1-10 emails returned.
+    """
+    raw = response.headers.get("x-credits-used")
+    if raw is not None:
+        try:
+            value = float(raw)
+        except ValueError:
+            value = math.nan
+        if math.isfinite(value) and value >= 0:
+            return math.ceil(value)
+    return hunter_search_credits(emails)
+
+
 def _clean_phone(raw: str | None) -> str | None:
     if raw is None:
         return None
@@ -193,7 +212,7 @@ class CandidateSearch:
     """The result of one domain search, with what Hunter billed for it."""
 
     candidates: list[ContactCandidate]
-    # One credit per email returned, counted before candidates are filtered.
+    # Credits: X-Credits-Used, else 1 per 1-10 emails returned before filtering.
     billed: int
 
 
@@ -272,7 +291,8 @@ class HunterContactClient:
             ]
             span.set("contacts.candidate_count", len(candidates))
             return CandidateSearch(
-                candidates=candidates, billed=len(parsed.data.emails)
+                candidates=candidates,
+                billed=_billed(response, len(parsed.data.emails)),
             )
 
     async def verify(self, email: str) -> ContactVerificationStatus:

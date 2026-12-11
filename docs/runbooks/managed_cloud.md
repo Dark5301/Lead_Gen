@@ -149,10 +149,11 @@ Run in order and stop at the first failure.
 6. **Hunter free tier.** Set `LEADGEN_CONTACTS__ENABLED=true`,
    `LEADGEN_CONTACTS__CANDIDATE_LIMIT=3`, `LEADGEN_CONTACTS__MAX_CONTACTS_PER_LEAD=2`,
    `LEADGEN_CONTACTS__VERIFY_TOP_N=1`, `LEADGEN_BUDGET__HUNTER_SEARCH_DAILY=9`
-   (at least `candidate_limit`) and `LEADGEN_BUDGET__HUNTER_VERIFY_DAILY=2`, then
+   (at least `ceil(candidate_limit / 10)`) and `LEADGEN_BUDGET__HUNTER_VERIFY_DAILY=2`, then
    `docker compose up -d`. Request contacts on one qualified lead. Hunter's
-   dashboard credits used must equal the emails returned plus 0.5 per
-   verification, and the `hunter_search` meter must equal the emails returned.
+   dashboard credits used must equal the `hunter_search` meter plus 0.5 per
+   verification, where one search costs 1 credit per 1-10 emails returned (0 for
+   a free repeat search in the same billing period).
    Delete one contact, request again, and confirm it does not return.
 7. **Recovery drills.** `docker compose restart worker`: no stuck leads after two
    sweeper cycles. `docker compose kill -s SIGKILL worker`: the container
@@ -169,3 +170,19 @@ Run in order and stop at the first failure.
     for outreach (see `eval/README.md`).
 11. **Backups (manual).** Note Neon's point-in-time restore window. A
     `leadgen index reindex` against a scratch collection must complete.
+
+## Operational notes (A1)
+
+- **`/readyz`.** A red `/readyz` logs `readyz failed: <ExceptionType>` at
+  WARNING. On slow links set `LEADGEN_API__READY_TIMEOUT_S=5`; the default of 2
+  is right on a VPS.
+- **`migrate` and DNS.** Every `docker compose up` runs `migrate` again. A DNS
+  blip during it (exit 1) blocks `api`, `worker`, `scheduler` and `ui`: run
+  `docker compose up -d` again. Do not add `restart:` to `migrate`, which breaks
+  `service_completed_successfully`.
+- **Docker DNS override.** A DNS override set on the Docker daemon of a local
+  machine is local only. Do not copy it to the VPS.
+- **Hunter budget reconciliation.** `hunter_search` counts credits, so
+  `dU == dH + 0.5 * C` holds: `dU` is the change in credits used on Hunter's
+  dashboard, `dH` the change in the `hunter_search` meter and `C` the number of
+  verifications.

@@ -334,7 +334,7 @@ async def test_build_contact_clients_verifier_modes() -> None:
     await only.enricher.aclose()
 
 
-# --- LG-013 U29: billing is one credit per email Hunter returns ---
+# --- LG-013 U29, as amended by LG-014 A1: 1 credit per 1-10 emails ---
 
 
 async def test_billed_counts_every_email_including_dropped_ones() -> None:
@@ -344,8 +344,9 @@ async def test_billed_counts_every_email_including_dropped_ones() -> None:
     await client.aclose()
 
     # Five emails came back; only two survive the client's own filtering.
+    # Without a usable header, 1-10 emails cost one credit.
     assert len(result.candidates) == 2
-    assert result.billed == 5
+    assert result.billed == 1
 
 
 async def test_billed_is_zero_when_no_emails_come_back() -> None:
@@ -356,3 +357,39 @@ async def test_billed_is_zero_when_no_emails_come_back() -> None:
 
     assert result.candidates == []
     assert result.billed == 0
+
+
+# --- LG-014 U14-41: X-Credits-Used ---
+
+
+@pytest.mark.parametrize(
+    ("header", "billed"),
+    [("0", 0), ("1", 1), ("1.0", 1), ("0.5", 1), ("3", 3)],
+)
+async def test_billed_follows_the_credits_header(header: str, billed: int) -> None:
+    client = _client(
+        lambda _r: httpx.Response(
+            200, json=_search_payload(), headers={"X-Credits-Used": header}
+        )
+    )
+
+    result = await client.find_candidates("example.com", persona=persona_for("smb"))
+    await client.aclose()
+
+    assert result.billed == billed
+
+
+@pytest.mark.parametrize("header", ["abc", "nan", "inf", "-1", ""])
+async def test_an_unusable_credits_header_falls_back_to_the_email_count(
+    header: str,
+) -> None:
+    client = _client(
+        lambda _r: httpx.Response(
+            200, json=_search_payload(), headers={"X-Credits-Used": header}
+        )
+    )
+
+    result = await client.find_candidates("example.com", persona=persona_for("smb"))
+    await client.aclose()
+
+    assert result.billed == 1

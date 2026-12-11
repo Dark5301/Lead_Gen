@@ -25,6 +25,7 @@ from leadgen.domain.contacts import (
     ContactSearchStatus,
     ContactSeniority,
     ContactVerificationStatus,
+    hunter_search_credits,
 )
 from leadgen.domain.errors import UpstreamError
 from leadgen.domain.personas import PersonaSpec, match_title, persona_for
@@ -307,7 +308,7 @@ async def enrich_contacts(deps: PipelineDeps, lead_id: uuid.UUID) -> ContactsOut
     enricher = deps.contact_enricher
     if enricher is None:
         return _skipped(lead_id)
-    units = deps.settings.contacts.candidate_limit
+    units = hunter_search_credits(deps.settings.contacts.candidate_limit)
     if await deps.budget.is_exhausted("hunter_search", need=units):
         return await _defer_for_budget(deps, lead_id)
 
@@ -329,8 +330,8 @@ async def _search_contacts(
     lead_id: uuid.UUID,
 ) -> ContactsOutcome:
     cfg = deps.settings.contacts
-    # Hunter bills one credit per email returned, so reserve the most it can cost.
-    units = cfg.candidate_limit
+    # Reserve the most the search can cost: ceil(candidate_limit / 10).
+    units = hunter_search_credits(cfg.candidate_limit)
     if not await deps.budget.reserve("hunter_search", units):
         return await _defer_for_budget(deps, lead_id)
 

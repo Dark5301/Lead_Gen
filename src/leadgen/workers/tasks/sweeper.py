@@ -10,7 +10,7 @@ from leadgen.db.engine import session_scope
 from leadgen.db.repositories.contacts import ContactRepository
 from leadgen.db.repositories.leads import LeadRepository
 from leadgen.db.repositories.runs import RunRepository
-from leadgen.domain.contacts import ContactSearchStatus
+from leadgen.domain.contacts import ContactSearchStatus, hunter_search_credits
 from leadgen.domain.enums import LeadStatus, RunStatus
 from leadgen.domain.schemas import MAX_ATTEMPT, ErrorLogEntry
 from leadgen.services.deps import PipelineDeps
@@ -228,7 +228,8 @@ async def sweep_stale(
 
     contacts_enabled = pipeline.contact_enricher is not None
     contacts_blocked = contacts_enabled and await pipeline.budget.is_exhausted(
-        "hunter_search", need=pipeline.settings.contacts.candidate_limit
+        "hunter_search",
+        need=hunter_search_credits(pipeline.settings.contacts.candidate_limit),
     )
     if contacts_blocked:
         deferred_phases.append("contacts")

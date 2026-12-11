@@ -252,7 +252,8 @@ def test_redis_result_ttl_is_kept_but_marked_deprecated() -> None:
 
 def test_budget_descriptions_name_credits_and_verifications() -> None:
     assert BudgetConfig.model_fields["hunter_search_daily"].description == (
-        "Hunter credits per UTC day (1 per email returned)"
+        "Hunter credits per UTC day "
+        "(1 credit per 1-10 emails returned by a domain search)"
     )
     assert BudgetConfig.model_fields["hunter_verify_daily"].description == (
         "Hunter verifications per UTC day (0.5 credit each)"
@@ -290,23 +291,24 @@ def test_min_source_quotes_description_covers_both_versions() -> None:
 
 # ------------------------------------------------------------ Hunter credit cap
 
+# 25 candidates can cost 3 credits in one search (LG-014, A1).
 _CONTACTS: dict[str, Any] = {
     "enabled": True,
     "hunter_api_key": "hk-test",
-    "candidate_limit": 10,
+    "candidate_limit": 25,
 }
 
 
-@pytest.mark.parametrize("daily", [1, 5, 9])
+@pytest.mark.parametrize("daily", [1, 2])
 def test_enabled_contacts_reject_a_cap_below_one_search(daily: int) -> None:
     with pytest.raises(
         ValidationError,
-        match=r"budget\.hunter_search_daily must be 0 or >= contacts\.candidate_limit",
+        match=r"hunter_search_daily must be 0 or >= ceil\(contacts\.candidate_limit",
     ):
         _settings(contacts=_CONTACTS, budget={"hunter_search_daily": daily})
 
 
-@pytest.mark.parametrize("daily", [0, 10, 11, 100])
+@pytest.mark.parametrize("daily", [0, 3, 4, 100])
 def test_enabled_contacts_accept_zero_or_a_cap_that_fits_one_search(
     daily: int,
 ) -> None:
@@ -317,11 +319,11 @@ def test_enabled_contacts_accept_zero_or_a_cap_that_fits_one_search(
 
 def test_the_credit_cap_only_applies_when_contacts_are_enabled() -> None:
     settings = _settings(
-        contacts={"enabled": False, "candidate_limit": 10},
-        budget={"hunter_search_daily": 5},
+        contacts={"enabled": False, "candidate_limit": 25},
+        budget={"hunter_search_daily": 2},
     )
 
-    assert settings.budget.hunter_search_daily == 5
+    assert settings.budget.hunter_search_daily == 2
 
 
 # ---------------------------------------------------------------- embedding host

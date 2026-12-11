@@ -232,10 +232,9 @@ async def test_a_rate_limit_is_retried(
     outcome = await enrich_contacts(deps, lead_id)
 
     assert outcome.saved_count == 3
-    # The retry reserved candidate_limit and gave back what Hunter did not bill:
-    # one credit per email returned.
-    billed = len(_candidates())
-    assert (await _used(deps))["hunter_search"] == (billed, False)
+    # LG-014 A1: the retry reserved ceil(candidate_limit / 10) credits, and the
+    # three emails returned cost one.
+    assert (await _used(deps))["hunter_search"] == (1, False)
 
 
 async def test_nothing_claimable_gives_the_reservation_back(
@@ -537,7 +536,7 @@ async def test_concurrent_searches_of_one_lead_run_once(
     assert enricher.calls == 1
     assert await _state(session_factory, lead_id) == ("FOUND", 1)
     assert await redis_client.exists(key) == 0
-    assert (await _used(deps))["hunter_search"] == (len(_candidates()), False)
+    assert (await _used(deps))["hunter_search"] == (1, False)
 
 
 async def test_the_lock_is_released_on_failure_and_foreign_locks_are_kept(
@@ -806,3 +805,92 @@ async def test_the_purge_task_does_nothing_without_retention(
 
     assert len(await _contacts(session_factory, lead_id)) == 2
     assert "retention disabled" in caplog.text
+
+
+# --- LG-014 A1 U14-42: reservations are counted in Hunter credits -----------
+
+
+def _hunter_emails(count: int) -> dict[str, Any]:
+    emails = [
+        {
+            "value": f"person{n}@example.com",
+            "type": "personal",
+            "confidence": 90,
+            "first_name": "Person",
+            "last_name": str(n),
+            "position": "CEO",
+        }
+        for n in range(count)
+    ]
+    return {"data": {"emails": emails}}
+
+
+@pytest.mark.parametrize(
+    ("emails", "header", "used"),
+    [(3, "1", 1), (3, None, 1), (0, None, 0), (3, "0", 0)],
+    ids=["billed-one", "no-header", "no-emails", "free-repeat"],
+)
+async def test_one_search_reserves_and_keeps_whole_credits(
+    monkeypatch: pytest.MonkeyPatch,
+    worker_settings: Settings,
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    redis_client: Redis,
+    emails: int,
+    header: str | None,
+    used: int,
+) -> None:
+    lead_id = await _pending(session_factory, run_id)
+    headers = {} if header is None else {"X-Credits-Used": header}
+    hunter = HunterContactClient(
+        api_key="hunter-test-key",
+        base_url="https://api.hunter.io/v2",
+        timeout_s=5.0,
+        max_concurrency=1,
+        candidate_limit=10,
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(200, json=_hunter_emails(emails), headers=headers)
+        ),
+    )
+    # A cap of one credit fits one search of ten candidates.
+    guard = BudgetGuard(redis_client, BudgetConfig(hunter_search_daily=1))
+    needs: list[int] = []
+    reserved: list[int] = []
+    released: list[int] = []
+    real = (guard.is_exhausted, guard.reserve, guard.release)
+
+    async def is_exhausted(meter: Any, need: int = 1) -> bool:
+        if meter == "hunter_search":
+            needs.append(need)
+        return await real[0](meter, need=need)
+
+    async def reserve(meter: Any, units: int = 1) -> bool:
+        if meter == "hunter_search":
+            reserved.append(units)
+        return await real[1](meter, units)
+
+    async def release(meter: Any, units: int = 1) -> None:
+        if meter == "hunter_search":
+            released.append(units)
+        await real[2](meter, units)
+
+    monkeypatch.setattr(guard, "is_exhausted", is_exhausted)
+    monkeypatch.setattr(guard, "reserve", reserve)
+    monkeypatch.setattr(guard, "release", release)
+    deps = make_deps(
+        contacts_settings(worker_settings, candidate_limit=10),
+        session_factory,
+        redis=redis_client,
+        budget=guard,
+        enricher=hunter,
+    )
+    try:
+        outcome = await enrich_contacts(deps, lead_id)
+    finally:
+        await hunter.aclose()
+
+    assert not outcome.deferred
+    assert needs == [1]
+    assert reserved == [1]
+    assert released == ([] if used else [1])
+    assert (await _used(deps))["hunter_search"] == (used, False)

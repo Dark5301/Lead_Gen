@@ -447,7 +447,7 @@ async def _search(
     return guard, await enrich_contacts(deps, lead_id)
 
 
-async def test_hunter_reserves_candidate_limit_and_keeps_only_what_was_billed(
+async def test_hunter_reserves_credits_and_keeps_only_what_was_billed(
     worker_settings: Settings,
     session_factory: Factory,
     run_id: uuid.UUID,
@@ -458,13 +458,13 @@ async def test_hunter_reserves_candidate_limit_and_keeps_only_what_was_billed(
         session_factory,
         redis_client,
         run_id,
-        enricher=FakeEnricher([], billed=3),
+        enricher=FakeEnricher([], billed=2),
         cap=20,
-        limit=10,
+        limit=25,  # reserves ceil(25 / 10) = 3 credits
     )
 
     assert not outcome.skipped
-    assert (await _used(guard))["hunter_search"] == 3
+    assert (await _used(guard))["hunter_search"] == 2
 
 
 async def test_zero_emails_billed_gives_the_whole_reservation_back(
@@ -499,10 +499,10 @@ async def test_billing_is_capped_at_the_reservation(
         run_id,
         enricher=FakeEnricher([], billed=25),
         cap=20,
-        limit=10,
+        limit=25,
     )
 
-    assert (await _used(guard))["hunter_search"] == 10
+    assert (await _used(guard))["hunter_search"] == 3
 
 
 async def test_quota_exhausted_releases_every_reserved_credit_and_halts(
@@ -620,10 +620,10 @@ async def test_a_timeout_keeps_the_reservation_because_billing_is_unknown(
     )
 
     guard = await _failing_search(
-        worker_settings, session_factory, redis_client, run_id, timeout, limit=10
+        worker_settings, session_factory, redis_client, run_id, timeout, limit=25
     )
 
-    assert (await _used(guard))["hunter_search"] == 10
+    assert (await _used(guard))["hunter_search"] == 3
 
 
 async def test_a_malformed_200_keeps_the_reservation_because_it_may_have_billed(
@@ -640,10 +640,10 @@ async def test_a_malformed_200_keeps_the_reservation_because_it_may_have_billed(
     )
 
     guard = await _failing_search(
-        worker_settings, session_factory, redis_client, run_id, malformed, limit=10
+        worker_settings, session_factory, redis_client, run_id, malformed, limit=25
     )
 
-    assert (await _used(guard))["hunter_search"] == 10
+    assert (await _used(guard))["hunter_search"] == 3
 
 
 async def test_a_search_that_does_not_fit_is_deferred_without_calling_hunter(
@@ -660,8 +660,8 @@ async def test_a_search_that_does_not_fit_is_deferred_without_calling_hunter(
         redis_client,
         run_id,
         enricher=enricher,
-        cap=9,
-        limit=10,
+        cap=2,
+        limit=25,  # needs 3 credits
     )
 
     assert outcome.deferred
@@ -687,11 +687,11 @@ async def test_the_sweeper_does_not_kick_contacts_when_a_search_cannot_fit(
     )
     await _age(session_factory)
     budget = _guard(redis_client, hunter_search_daily=12)
-    assert await budget.reserve("hunter_search", 5)  # 7 credits left, limit is 10
+    assert await budget.reserve("hunter_search", 10)  # 2 left, a search needs 3
     kicks = _Kicks()
     monkeypatch.setattr(sweeper, "_safe_kick", kicks)
     deps = make_deps(
-        contacts_settings(worker_settings, candidate_limit=10),
+        contacts_settings(worker_settings, candidate_limit=25),
         session_factory,
         enricher=FakeEnricher(),
         budget=budget,
@@ -705,7 +705,7 @@ async def test_the_sweeper_does_not_kick_contacts_when_a_search_cannot_fit(
     assert "contacts" in caplog.text
     assert "budget_deferred_phases" in caplog.text
 
-    await budget.release("hunter_search", 5)  # 12 left: a search fits again
+    await budget.release("hunter_search", 1)  # 3 left: a search fits again
     kicks.calls.clear()
     await sweeper.sweep_stale(context, deps)
 

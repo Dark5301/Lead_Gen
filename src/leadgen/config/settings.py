@@ -15,6 +15,7 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from leadgen.domain.contacts import hunter_search_credits
 from leadgen.domain.schemas import (
     DOMAIN_PATTERN,
     MODEL_NAME_MAX,
@@ -374,7 +375,10 @@ class BudgetConfig(BaseModel):
         Field(
             ge=0,
             le=100_000,
-            description="Hunter credits per UTC day (1 per email returned)",
+            description=(
+                "Hunter credits per UTC day "
+                "(1 credit per 1-10 emails returned by a domain search)"
+            ),
         ),
     ] = 100
     hunter_verify_daily: Annotated[
@@ -477,12 +481,11 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def check_hunter_credit_cap(self) -> Self:
-        if (
-            self.contacts.enabled
-            and 0 < self.budget.hunter_search_daily < self.contacts.candidate_limit
-        ):
+        need = hunter_search_credits(self.contacts.candidate_limit)
+        if self.contacts.enabled and 0 < self.budget.hunter_search_daily < need:
             raise ValueError(
-                "budget.hunter_search_daily must be 0 or >= contacts.candidate_limit"
+                "budget.hunter_search_daily must be 0 or "
+                ">= ceil(contacts.candidate_limit / 10)"
             )
         return self
 
