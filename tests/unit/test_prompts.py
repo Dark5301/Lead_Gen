@@ -60,12 +60,15 @@ def test_qualification_v2_prompt_loads() -> None:
     assert "VERBATIM" in text
 
 
-def test_discovery_stays_on_v1_while_qualification_defaults_to_v2() -> None:
+def test_discovery_stays_on_v1_while_qualification_defaults_to_v3() -> None:
+    """LG-014 U14-3."""
     assert DISCOVERY_PROMPT_VERSION == "v1"
-    assert QualificationConfig().prompt_version == "v2"
+    assert QualificationConfig().prompt_version == "v3"
     assert load_prompt("discovery", DISCOVERY_PROMPT_VERSION) == load_prompt(
         "discovery", "v1"
     )
+    with pytest.raises(FileNotFoundError):
+        load_prompt("discovery", "v3")
 
 
 def test_there_is_no_discovery_v2_prompt() -> None:

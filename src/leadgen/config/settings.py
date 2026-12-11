@@ -15,7 +15,11 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from leadgen.domain.schemas import DOMAIN_PATTERN
+from leadgen.domain.schemas import (
+    DOMAIN_PATTERN,
+    MODEL_NAME_MAX,
+    MODEL_NAME_PATTERN,
+)
 from leadgen.utils.text import normalize_for_compliance
 
 _QUALIFY_TIMEOUT_S: Final[int] = 600
@@ -26,7 +30,7 @@ OPENAI_DEFAULT_BASE_URL: Final = "https://api.openai.com/v1"
 OPENAI_DEFAULT_HOST: Final = "api.openai.com"
 
 _REASONING_MODEL_RE: Final[re.Pattern[str]] = re.compile(
-    r"openai:(o\d|gpt-[5-9])[a-z0-9.\-]*"
+    r"openai:(?:[a-z0-9-]+/)?(?:o\d|gpt-[5-9])[a-z0-9.\-]*"
 )
 
 # Same shape as the CHECK constraint on vector_collections.embedding_host
@@ -139,13 +143,14 @@ class TavilyConfig(BaseModel):
 class LLMConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    model: Annotated[str, Field(pattern=r"^[a-z0-9-]+:[A-Za-z0-9._-]+$")] = (
-        "openai:gpt-4o-mini"
-    )
+    # Bounded like leads.model_name, which stores it after the paid LLM call.
+    model: Annotated[
+        str, Field(max_length=MODEL_NAME_MAX, pattern=MODEL_NAME_PATTERN)
+    ] = "openai:gpt-4o-mini"
     api_key: Annotated[SecretStr, Field(min_length=1)]
     base_url: HttpUrl | None = None
     temperature: Annotated[float, Field(ge=0.0, le=1.0)] | None = 0.0
-    reasoning_effort: Literal["low", "medium", "high"] | None = None
+    reasoning_effort: Literal["none", "low", "medium", "high"] | None = None
     agent_retries: Annotated[int, Field(ge=0, le=5)] = 2
     max_concurrency: Annotated[int, Field(ge=1, le=50)] = 5
     request_timeout_s: Annotated[float, Field(ge=5.0, le=300.0)] = 120.0
@@ -157,6 +162,15 @@ class LLMConfig(BaseModel):
                 raise ValueError("llm.temperature must be null for reasoning models")
         elif self.reasoning_effort is not None:
             raise ValueError("llm.reasoning_effort requires a reasoning model")
+        return self
+
+    @model_validator(mode="after")
+    def check_gateway_model_id(self) -> Self:
+        if "/" in self.model and self.base_url is None:
+            raise ValueError(
+                "llm.model with a vendor/ prefix needs llm.base_url (a gateway); "
+                "official OpenAI uses bare ids such as openai:gpt-5.4-mini"
+            )
         return self
 
 
@@ -216,10 +230,10 @@ class QualificationConfig(BaseModel):
             ge=1,
             le=10,
             description="v1: minimum verbatim quotes; "
-            "v2: minimum first-party quotes for QUALIFIED",
+            "v2/v3: minimum first-party quotes for QUALIFIED",
         ),
     ] = 1
-    prompt_version: Literal["v1", "v2"] = "v2"
+    prompt_version: Literal["v1", "v2", "v3"] = "v3"
 
 
 class WorkerConfig(BaseModel):

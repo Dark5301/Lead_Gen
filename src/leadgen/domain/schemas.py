@@ -85,8 +85,12 @@ DOMAIN_PATTERN: Final[str] = (
     r"^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$"
 )
 SHA256_PATTERN: Final[str] = r"^[0-9a-f]{64}$"
+# Prompt versions whose output cites document_index and is stored as
+# CompanyQualificationV2 (URL and first-party flag resolved by Python).
+CITED_PROMPT_VERSIONS: Final[frozenset[str]] = frozenset({"v2", "v3"})
 PROMPT_VERSION_PATTERN: Final[str] = r"^v\d+(\.\d+){0,2}$"
-MODEL_NAME_PATTERN: Final[str] = r"^[a-z0-9-]+:[A-Za-z0-9._-]+$"
+# One optional vendor segment, for gateway ids such as "openai:openai/gpt-6-luna".
+MODEL_NAME_PATTERN: Final[str] = r"^[a-z0-9-]+:(?:[a-z0-9-]+/)?[A-Za-z0-9._-]+$"
 EMAIL_PATTERN: Final[str] = (
     r"^[a-z0-9._%+-]{1,64}@"
     r"([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$"
@@ -486,6 +490,28 @@ class CompanyQualificationV2Output(LLMContract):
         return self
 
 
+# Identical to v2 except that the score is described as buyer fit: the inherited
+# v1 description scores technical sophistication and contradicts the v3 rubric.
+# That rationale stays out of the docstring, which is sent to the model as the
+# tool description.
+class CompanyQualificationV3Output(CompanyQualificationV2Output):
+    """The tool argument schema for prompt v3. Field order is part of the contract."""
+
+    ai_readiness_score: Annotated[
+        int,
+        Field(
+            ge=SCORE_MIN,
+            le=SCORE_MAX,
+            description=(
+                "Buyer fit for AI-automation services, 1 to 10, scored with the "
+                "caps and bands in the instructions. 7 or more means a real B2B "
+                "company with quoted manual-workflow friction. It does not "
+                "measure technical sophistication."
+            ),
+        ),
+    ]
+
+
 class SourceQuote(InternalContract):
     """A quote with where it came from, resolved by Python and never by the model."""
 
@@ -534,7 +560,9 @@ def parse_stored_qualification(
     """Read a stored qualification with the contract of the prompt that wrote it."""
     if prompt_version == "v1":
         return CompanyQualification.model_validate(raw)
-    return CompanyQualificationV2.model_validate(raw)
+    if prompt_version in CITED_PROMPT_VERSIONS:
+        return CompanyQualificationV2.model_validate(raw)
+    raise ValueError(f"unknown prompt_version {prompt_version!r}")
 
 
 class SourceQuoteView(ApiResponse):
@@ -1296,6 +1324,7 @@ class Page[T](ApiResponse):
 
 
 __all__ = [
+    "CITED_PROMPT_VERSIONS",
     "CONFIDENCE_MAX",
     "DEFAULT_PAGE_SIZE",
     "DEFAULT_RUN_DOMAINS",
@@ -1360,6 +1389,7 @@ __all__ = [
     "CompanyQualification",
     "CompanyQualificationV2",
     "CompanyQualificationV2Output",
+    "CompanyQualificationV3Output",
     "ContactCandidate",
     "ContactList",
     "ContactRead",

@@ -125,6 +125,15 @@ class VectorStoreProvenanceError(VectorStoreSchemaError):
         self.reason = reason
 
 
+class SnapshotMissError(DomainError):
+    """Raised by eval replay when the snapshot has no recorded answer for a call."""
+
+    def __init__(self, kind: Literal["probe", "search"], key: str) -> None:
+        super().__init__(f"eval snapshot has no {kind} for {key}")
+        self.kind = kind
+        self.key = key
+
+
 class InvalidCursorError(DomainError):
     """
     Raised when a pagination cursor cannot be decoded.
