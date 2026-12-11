@@ -394,8 +394,21 @@ class _Upstreams:
                 "choices": [
                     {
                         "index": 0,
-                        "finish_reason": "stop",
-                        "message": {"role": "assistant", "content": "OK"},
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "submit_probe",
+                                        "arguments": '{"ok": true}',
+                                    },
+                                }
+                            ],
+                        },
                     }
                 ],
             },
@@ -468,7 +481,9 @@ async def test_preflight_passes_and_writes_nothing(
     assert {r.url.host for r in upstreams.openai} == {"api.openai.com"}
     embedding, chat = (json.loads(r.content) for r in upstreams.openai)
     assert embedding["input"] == ["preflight"]
-    assert chat["max_completion_tokens"] == 16
+    assert chat["max_completion_tokens"] == 64
+    assert chat["tool_choice"] == "required"
+    assert [t["function"]["name"] for t in chat["tools"]] == ["submit_probe"]
     assert chat["temperature"] == 0.0
     assert "reasoning_effort" not in chat
     assert all(r.method in {"GET", "POST"} for r in upstreams.qdrant)
@@ -489,7 +504,7 @@ async def test_preflight_with_a_reasoning_model(
 
     assert "not created yet" in capsys.readouterr().out
     chat = json.loads(upstreams.openai[-1].content)
-    assert chat["max_completion_tokens"] == 6016
+    assert chat["max_completion_tokens"] == 6064
     assert chat["reasoning_effort"] == "low"
     assert "temperature" not in chat
 

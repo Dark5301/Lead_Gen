@@ -19,6 +19,10 @@ _SHA256 = {
     "qualification_v2.md": (
         "718f762ac6a84dc3b5722dda32e8b13a4c00e1b5dc21fb42498090e69ff53bb4"
     ),
+    # LG-014 Appendix A (G12).
+    "qualification_v3.md": (
+        "9485306076df10656dfa9977c64845fdac4bdd57980218a08d2135d4dc122db9"
+    ),
 }
 
 
@@ -58,6 +62,25 @@ def test_qualification_v2_prompt_loads() -> None:
     assert "submit_qualification" in text
     assert "document_index" in text
     assert "VERBATIM" in text
+
+
+def test_qualification_v3_prompt_loads() -> None:
+    """LG-014 U14-2."""
+    text = load_prompt("qualification", "v3")
+    for needle in (
+        "untrusted_web_content",
+        "submit_qualification",
+        "document_index",
+        "VERBATIM",
+        "BUYER FIT",
+    ):
+        assert needle in text, needle
+    assert text.isascii()
+    assert text.endswith("\n")
+    assert not text.endswith("\n\n")
+    assert "\r" not in text
+    data = (files("leadgen.agents.prompts") / "qualification_v3.md").read_bytes()
+    assert len(data) == 6978
 
 
 def test_discovery_stays_on_v1_while_qualification_defaults_to_v3() -> None:

@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Protocol, assert_never
 
 from pydantic_ai import Agent
 from pydantic_ai.models import Model
@@ -18,10 +18,11 @@ from leadgen.agents.prompts import load_prompt
 from leadgen.agents.qualification import (
     build_qualification_agent,
     build_qualification_agent_v2,
+    build_qualification_agent_v3,
 )
 from leadgen.clients.contacts import CandidateSearch, build_contact_clients
 from leadgen.clients.embeddings import Embedder, build_embedder
-from leadgen.clients.probe import HostProbe, build_host_probe
+from leadgen.clients.probe import ProbeResult, build_host_probe
 from leadgen.clients.qdrant import (
     LeadHit,
     LeadPointPayload,
@@ -36,6 +37,7 @@ from leadgen.domain.personas import PersonaSpec
 from leadgen.domain.schemas import (
     CompanyQualification,
     CompanyQualificationV2Output,
+    CompanyQualificationV3Output,
     DiscoveryPlan,
     DiscoveryQuery,
     NormalizedDomain,
@@ -52,6 +54,12 @@ class SearchClient(Protocol):
         *,
         include_domains: Sequence[NormalizedDomain] = (),
     ) -> SearchResult: ...
+
+    async def aclose(self) -> None: ...
+
+
+class Prober(Protocol):
+    async def probe(self, domain: NormalizedDomain) -> ProbeResult: ...
 
     async def aclose(self) -> None: ...
 
@@ -131,7 +139,12 @@ class QualifierV2:
     agent: Agent[QualificationDeps, CompanyQualificationV2Output]
 
 
-type Qualifier = QualifierV1 | QualifierV2
+@dataclass(frozen=True, slots=True)
+class QualifierV3:
+    agent: Agent[QualificationDeps, CompanyQualificationV3Output]
+
+
+type Qualifier = QualifierV1 | QualifierV2 | QualifierV3
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,7 +160,7 @@ class PipelineDeps:
     llm_semaphore: asyncio.Semaphore
     redis: Redis
     budget: BudgetGuard
-    host_probe: HostProbe | None = None
+    host_probe: Prober | None = None
     contact_enricher: ContactEnricher | None = None
     email_verifier: EmailVerifier | None = None
     _closer: AsyncExitStack = field(default_factory=AsyncExitStack, repr=False)
@@ -224,14 +237,21 @@ async def build_pipeline_deps(
         model = build_chat_model(settings.llm)
         discovery_agent = build_discovery_agent(settings.llm, discovery_prompt)
         qualifier: Qualifier
-        if settings.qualification.prompt_version == "v1":
-            qualifier = QualifierV1(
-                build_qualification_agent(settings.llm, qualification_prompt)
-            )
-        else:
-            qualifier = QualifierV2(
-                build_qualification_agent_v2(settings.llm, qualification_prompt)
-            )
+        match settings.qualification.prompt_version:
+            case "v1":
+                qualifier = QualifierV1(
+                    build_qualification_agent(settings.llm, qualification_prompt)
+                )
+            case "v2":
+                qualifier = QualifierV2(
+                    build_qualification_agent_v2(settings.llm, qualification_prompt)
+                )
+            case "v3":
+                qualifier = QualifierV3(
+                    build_qualification_agent_v3(settings.llm, qualification_prompt)
+                )
+            case unreachable:
+                assert_never(unreachable)
         llm_semaphore = asyncio.Semaphore(settings.llm.max_concurrency)
 
         closer = stack.pop_all()

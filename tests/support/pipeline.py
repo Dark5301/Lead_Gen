@@ -20,7 +20,6 @@ from taskiq.message import BrokerMessage
 from leadgen import main as main_mod
 from leadgen.agents.discovery import build_discovery_agent
 from leadgen.agents.qualification import build_qualification_agent
-from leadgen.clients.probe import HostProbe
 from leadgen.clients.qdrant import LeadHit, LeadPointPayload, lead_point_id
 from leadgen.clients.tavily import SearchResult, SourceDocument
 from leadgen.config.settings import Settings
@@ -29,6 +28,7 @@ from leadgen.services.budget import BudgetGuard
 from leadgen.services.deps import (
     MeteredSearchClient,
     PipelineDeps,
+    Prober,
     Qualifier,
     QualifierV1,
 )
@@ -171,7 +171,7 @@ def make_deps(
     enricher: Any | None = None,
     verifier: Any | None = None,
     qualifier: Qualifier | None = None,
-    host_probe: HostProbe | None = None,
+    host_probe: Prober | None = None,
 ) -> PipelineDeps:
     """With a real ``budget``, searches are counted as in production."""
     guard = budget or UnlimitedBudget()

@@ -10,8 +10,8 @@ from leadgen.services.deps import SearchClient
 
 ENRICHMENT_QUERIES: Final[tuple[tuple[str, bool], ...]] = (
     ("{domain} company overview services operations", True),
+    ("{domain} request a quote order customer service catalog", True),
     ("{domain} careers jobs hiring operations", False),
-    ("{domain} technology stack software tools automation", False),
 )
 
 

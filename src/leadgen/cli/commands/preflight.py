@@ -12,6 +12,7 @@ from typing import Final
 from urllib.parse import urlsplit
 
 import openai
+from openai.types.chat import ChatCompletionFunctionToolParam
 
 from leadgen.agents.models import REASONING_TOKEN_HEADROOM, build_openai_client
 from leadgen.cli.commands import (
@@ -30,11 +31,25 @@ from leadgen.config.settings import (
     embedding_host,
     is_reasoning_model,
 )
-from leadgen.domain.errors import DomainError
+from leadgen.domain.errors import DomainError, UpstreamError
 from leadgen.services.vector_admin import check_provenance, expected_provenance
 
 CHECK_TIMEOUT_S: Final[float] = 60.0
-_PROBE_TOKENS: Final[int] = 16
+_PROBE_TOKENS: Final[int] = 64
+# Every agent answers through a tool call, so the probe must make one.
+_PROBE_TOOL: Final[ChatCompletionFunctionToolParam] = {
+    "type": "function",
+    "function": {
+        "name": "submit_probe",
+        "description": "Report that the model is ready.",
+        "parameters": {
+            "type": "object",
+            "properties": {"ok": {"type": "boolean"}},
+            "required": ["ok"],
+            "additionalProperties": False,
+        },
+    },
+}
 
 
 def _host(base_url: object | None) -> str:
@@ -78,18 +93,35 @@ async def _chat(settings: Settings) -> str:
         max_tokens += REASONING_TOKEN_HEADROOM
     client = build_openai_client(cfg)
     try:
-        await client.chat.completions.create(
+        response = await client.chat.completions.create(
             model=name,
-            messages=[{"role": "user", "content": "Reply with OK."}],
+            messages=[{"role": "user", "content": "Call submit_probe with ok=true."}],
+            tools=[_PROBE_TOOL],
+            tool_choice="required",
             max_completion_tokens=max_tokens,
             temperature=openai.omit if cfg.temperature is None else cfg.temperature,
             reasoning_effort=(
                 openai.omit if cfg.reasoning_effort is None else cfg.reasoning_effort
             ),
         )
+    except openai.BadRequestError:
+        # e.g. gpt-6-* on Chat Completions with reasoning_effort other than none.
+        # "from None": the provider's message may echo request content.
+        raise UpstreamError(
+            service="llm",
+            retryable=False,
+            status_code=400,
+            error_type="ToolCallRejected",
+        ) from None
     finally:
         await client.close()
-    return f"model={cfg.model}"
+    message = response.choices[0].message if response.choices else None
+    if message is None or not message.tool_calls:
+        raise UpstreamError(
+            service="llm", retryable=False, status_code=None, error_type="NoToolCall"
+        )
+    effort = cfg.reasoning_effort or "default"
+    return f"model={cfg.model} effort={effort} tool_call=ok"
 
 
 async def _qdrant(settings: Settings) -> str:

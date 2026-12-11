@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 
 from leadgen.agents.deps import QualificationDeps
-from leadgen.agents.qualification import run_qualification, run_qualification_v2
+from leadgen.agents.qualification import run_cited_qualification, run_qualification
 from leadgen.domain.policies import decide_outcome
 from leadgen.domain.schemas import (
     MAX_ERROR_MESSAGE_CHARS,
@@ -14,7 +14,12 @@ from leadgen.domain.schemas import (
     StoredQualification,
 )
 from leadgen.services.compliance import match_disqualifiers
-from leadgen.services.deps import PipelineDeps, QualifierV1, QualifierV2
+from leadgen.services.deps import (
+    PipelineDeps,
+    QualifierV1,
+    QualifierV2,
+    QualifierV3,
+)
 from leadgen.services.enrichment import gather_documents, select_documents
 from leadgen.services.identity import judge_identity
 from leadgen.utils.text import strip_legal_suffix
@@ -123,12 +128,18 @@ async def assess_domain(deps: PipelineDeps, domain: NormalizedDomain) -> Assessm
                 )
                 stored = run_v1.output
                 requests, model_name = run_v1.requests, run_v1.model_name
-            case QualifierV2(agent=agent):
-                run_v2 = await run_qualification_v2(
-                    agent, model=deps.model, cfg=settings.llm, deps=qdeps
+            case QualifierV2(agent=agent_v2):
+                run_v2 = await run_cited_qualification(
+                    agent_v2, model=deps.model, cfg=settings.llm, deps=qdeps
                 )
                 stored = _resolve_citations(run_v2.output, qdeps)
                 requests, model_name = run_v2.requests, run_v2.model_name
+            case QualifierV3(agent=agent_v3):
+                run_v3 = await run_cited_qualification(
+                    agent_v3, model=deps.model, cfg=settings.llm, deps=qdeps
+                )
+                stored = _resolve_citations(run_v3.output, qdeps)
+                requests, model_name = run_v3.requests, run_v3.model_name
 
     await deps.budget.record("llm", requests)
 

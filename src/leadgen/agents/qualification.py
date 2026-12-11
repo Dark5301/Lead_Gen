@@ -9,7 +9,11 @@ from leadgen.agents.deps import (
 from leadgen.agents.errors import translate_agent_errors
 from leadgen.agents.models import AgentRun, model_settings, usage_limits
 from leadgen.config.settings import LLMConfig
-from leadgen.domain.schemas import CompanyQualification, CompanyQualificationV2Output
+from leadgen.domain.schemas import (
+    CompanyQualification,
+    CompanyQualificationV2Output,
+    CompanyQualificationV3Output,
+)
 from leadgen.utils.text import quote_in_context
 
 
@@ -74,22 +78,19 @@ async def run_qualification(
     )
 
 
-def build_qualification_agent_v2(
-    cfg: LLMConfig, prompt: str
-) -> Agent[QualificationDeps, CompanyQualificationV2Output]:
-    agent = Agent(
-        output_type=ToolOutput(
-            CompanyQualificationV2Output, name="submit_qualification"
-        ),
+def _build_cited_agent[O: CompanyQualificationV2Output](
+    cfg: LLMConfig, prompt: str, output_type: type[O]
+) -> Agent[QualificationDeps, O]:
+    """The agent behind every prompt version that cites document_index."""
+    agent: Agent[QualificationDeps, O] = Agent(
+        output_type=ToolOutput(output_type, name="submit_qualification"),
         deps_type=QualificationDeps,
         instructions=prompt,
         retries=cfg.agent_retries,
     )
 
     @agent.output_validator
-    def check_citations(
-        ctx: RunContext[QualificationDeps], out: CompanyQualificationV2Output
-    ) -> CompanyQualificationV2Output:
+    def check_citations(ctx: RunContext[QualificationDeps], out: O) -> O:
         documents = ctx.deps.documents
 
         bad = [
@@ -131,13 +132,25 @@ def build_qualification_agent_v2(
     return agent
 
 
-async def run_qualification_v2(
-    agent: Agent[QualificationDeps, CompanyQualificationV2Output],
+def build_qualification_agent_v2(
+    cfg: LLMConfig, prompt: str
+) -> Agent[QualificationDeps, CompanyQualificationV2Output]:
+    return _build_cited_agent(cfg, prompt, CompanyQualificationV2Output)
+
+
+def build_qualification_agent_v3(
+    cfg: LLMConfig, prompt: str
+) -> Agent[QualificationDeps, CompanyQualificationV3Output]:
+    return _build_cited_agent(cfg, prompt, CompanyQualificationV3Output)
+
+
+async def run_cited_qualification[O: CompanyQualificationV2Output](
+    agent: Agent[QualificationDeps, O],
     *,
     model: Model,
     cfg: LLMConfig,
     deps: QualificationDeps,
-) -> AgentRun[CompanyQualificationV2Output]:
+) -> AgentRun[O]:
     async with translate_agent_errors():
         result = await agent.run(
             f"Company domain: {deps.domain}\n\n{deps.context}",
@@ -156,3 +169,13 @@ async def run_qualification_v2(
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,
     )
+
+
+async def run_qualification_v2(
+    agent: Agent[QualificationDeps, CompanyQualificationV2Output],
+    *,
+    model: Model,
+    cfg: LLMConfig,
+    deps: QualificationDeps,
+) -> AgentRun[CompanyQualificationV2Output]:
+    return await run_cited_qualification(agent, model=model, cfg=cfg, deps=deps)
