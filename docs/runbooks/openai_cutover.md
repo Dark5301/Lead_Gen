@@ -69,9 +69,13 @@ with. Do not restart it before step 6.
 
 - Remove `LEADGEN_LLM__BASE_URL` and `LEADGEN_EMBEDDING__BASE_URL`.
 - Set `LEADGEN_LLM__API_KEY` and `LEADGEN_EMBEDDING__API_KEY` to OpenAI keys.
-- Set `LEADGEN_LLM__MODEL`, for example `openai:gpt-4o-mini`.
-  For a reasoning model (`o*`, `gpt-5*`) also set
-  `LEADGEN_LLM__TEMPERATURE=null`.
+- Set `LEADGEN_LLM__MODEL` to the model that passed the evaluation (see
+  `eval/README.md`), for example `openai:gpt-5.4-mini`. Use the bare id: a
+  `vendor/` prefix is only accepted together with a base URL.
+- For a reasoning model (`o*`, `gpt-5` and later) set
+  `LEADGEN_LLM__TEMPERATURE=null`, even with effort `none`.
+  `LEADGEN_LLM__REASONING_EFFORT` is `none`, `low`, `medium` or `high`.
+  `gpt-6-*` models only call tools on Chat Completions with effort `none`.
 - Set `LEADGEN_EMBEDDING__MODEL=text-embedding-3-small` and
   `LEADGEN_EMBEDDING__DIMENSION=1536`.
 - Leave `LEADGEN_QDRANT__COLLECTION_NAME` unchanged for now.
@@ -83,8 +87,16 @@ docker compose run --rm -e LEADGEN_QDRANT__COLLECTION_NAME=qualified_leads_te3s_
   api leadgen preflight
 ```
 
-Every line must start with `ok`. The `qdrant` line says the collection is not
-created yet. `preflight` writes nothing.
+Every line must start with `ok`. The `chat` line must end in `tool_call=ok`: the
+check makes a real tool call with the configured effort, so a model or gateway
+that cannot call tools fails here (`ToolCallRejected` or `NoToolCall`) and not on
+the first lead. The `qdrant` line says the collection is not created yet.
+`preflight` writes nothing.
+
+A gateway and the official API are not assumed to behave the same. Before step 6,
+replay the chosen model with bare ids against `api.openai.com` on the same
+evaluation snapshot (`eval/README.md`, "Record once, replay many"). This costs
+LLM tokens only.
 
 ## 5. Reindex into the new collection
 

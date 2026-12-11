@@ -16,8 +16,18 @@ from leadgen.clients.qdrant import (
     lead_point_id,
 )
 from leadgen.config.settings import QdrantConfig, Settings
+from leadgen.db.engine import session_scope
+from leadgen.db.repositories.leads import LeadRepository
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import UpstreamError, VectorStoreSchemaError
+from leadgen.domain.schemas import (
+    CompanyQualificationV2,
+    LeadSearchParams,
+    QualificationResult,
+    SourceQuote,
+)
+from leadgen.services.indexing import index_lead
+from leadgen.services.search import search_leads
 from leadgen.services.vector_admin import (
     ActiveCollectionError,
     ReindexOutcome,
@@ -261,3 +271,61 @@ async def test_payload_indexes_exist_with_declared_types(
     assert types["estimated_tech_maturity"] == PayloadSchemaType.KEYWORD
     assert types["ai_readiness_score"] == PayloadSchemaType.INTEGER
     assert types["needs_automation"] == PayloadSchemaType.BOOL
+
+
+# --- LG-014 I14-2: a v3 lead through the real index -------------------------
+
+
+@pytest.mark.asyncio(loop_scope="session")  # shares the integration engine
+async def test_a_v3_lead_is_indexed_and_found_with_its_prompt_version(
+    qdrant_url: str,
+    worker_settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
+    run_id: uuid.UUID,
+) -> None:
+    store = build_vector_store(_config(qdrant_url, _unique_name()), DIM)
+    await store.ensure_collection()
+    deps = make_deps(
+        worker_settings,
+        session_factory,
+        embedder=FakeEmbedder(DIM),
+        store=store,  # type: ignore[arg-type]  # the real store, not the fake
+    )
+    quote = SourceQuote(
+        text="Fax your purchase order",
+        url="https://example.com/order",
+        is_first_party=True,
+    )
+    result = QualificationResult(
+        qualification=CompanyQualificationV2(
+            company_name="Example Supply",
+            estimated_tech_maturity="Legacy",
+            source_quotes=[quote],
+            pain_points_detected=["Faxed orders"],
+            needs_automation=True,
+            ai_readiness_score=8,
+            personalized_pitch_angle="Automate order entry.",
+            reasoning="Fax orders are quoted.",
+        ),
+        outcome=LeadStatus.QUALIFIED,
+        prompt_version="v3",
+        model_name="openai:gpt-4o-mini",
+        context_sha256="c" * 64,
+    )
+    try:
+        async with session_scope(session_factory) as session:
+            repo = LeadRepository(session)
+            inserted = await repo.insert_discovered(["example.com"], run_id=run_id)
+            lead_id = inserted["example.com"]
+            await repo.claim_for_enrichment(lead_id)
+            await repo.record_qualification(lead_id, result)
+
+        assert (await index_lead(deps, lead_id)).indexed is True
+        [vector] = await deps.embedder.embed(["order entry"])
+        [hit] = await store.search(vector, limit=5)
+        [found] = await search_leads(deps, LeadSearchParams(q="order entry"))
+    finally:
+        await store.aclose()
+
+    assert hit.payload.prompt_version == "v3"
+    assert found.id == lead_id
