@@ -31,3 +31,4 @@ frontend/*.tsbuildinfo
 # Committed, non-secret fixtures for scripts/gate_boot.sh (fake values only)
 !tests/gate/compose.env
 !tests/gate/ui.env
+eval/snapshots/

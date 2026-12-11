@@ -22,7 +22,11 @@ from pydantic import (
 
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import DomainError
-from leadgen.domain.schemas import CompanyQualificationV2, NormalizedDomain
+from leadgen.domain.schemas import (
+    CITED_PROMPT_VERSIONS,
+    CompanyQualificationV2,
+    NormalizedDomain,
+)
 from leadgen.services.assessment import AssessmentDone, AssessmentFailed, assess_domain
 from leadgen.services.deps import PipelineDeps
 from leadgen.utils.domains import normalize_domain
@@ -47,6 +51,7 @@ type IdentityError = Literal[
 type CaseStatus = Literal["QUALIFIED", "DISQUALIFIED", "FAILED", "ERROR"]
 type VerdictName = Literal["PASS", "FAIL", "INCOMPLETE"]
 type CriterionId = Literal["P1", "P2", "P3", "P4", "P5", "P6", "P7"]
+type EvalSource = Literal["live", "record", "replay"]
 
 CATEGORIES: Final[tuple[Category, ...]] = (
     "positive_target",
@@ -170,6 +175,8 @@ class CaseOutcome(_Model):
     quotes_total: int
     quotes_first_party: int
     company_name: str | None
+    # Hash of the evidence shown to the model; equal hashes mean equal evidence.
+    context_sha256: str | None = None
 
 
 class EvalReport(_Model):
@@ -180,6 +187,10 @@ class EvalReport(_Model):
     tavily_searches: int
     llm_requests: int
     aborted: str | None = None
+    source: EvalSource = "live"
+    llm_model: str | None = None
+    reasoning_effort: str | None = None
+    snapshot_sha256: str | None = None
 
 
 class Criterion(_Model):
@@ -226,7 +237,12 @@ def _outcome_of(case: EvalCase, status: CaseStatus, **fields: object) -> CaseOut
 
 
 async def run_eval(
-    deps: PipelineDeps, cases: Sequence[EvalCase], *, filtered: bool = False
+    deps: PipelineDeps,
+    cases: Sequence[EvalCase],
+    *,
+    filtered: bool = False,
+    source: EvalSource = "live",
+    snapshot_sha256: str | None = None,
 ) -> EvalReport:
     """Assess every case in order. Never touches the database."""
     settings = deps.settings
@@ -271,6 +287,7 @@ async def run_eval(
                         quotes_total=total,
                         quotes_first_party=first_party,
                         company_name=q.company_name,
+                        context_sha256=assessment.result.context_sha256,
                     )
                 )
 
@@ -289,6 +306,10 @@ async def run_eval(
         tavily_searches=searches,
         llm_requests=requests,
         aborted=aborted,
+        source=source,
+        llm_model=settings.llm.model,
+        reasoning_effort=settings.llm.reasoning_effort,
+        snapshot_sha256=snapshot_sha256,
     )
 
 
@@ -372,9 +393,12 @@ def score(report: EvalReport) -> EvalVerdict:
     share = _ratio(first_party_quotes, total_quotes)
     add(
         "P6",
-        report.prompt_version == "v2" and total_quotes > 0 and share >= FIRST_PARTY_MIN,
+        report.prompt_version in CITED_PROMPT_VERSIONS
+        and total_quotes > 0
+        and share >= FIRST_PARTY_MIN,
         f"first-party share {share:.2f} ({first_party_quotes}/{total_quotes}) "
-        f"needs >= {FIRST_PARTY_MIN:.2f} with prompt v2 (ran {report.prompt_version})",
+        f"needs >= {FIRST_PARTY_MIN:.2f} with a cited prompt (v2/v3) "
+        f"(ran {report.prompt_version})",
     )
 
     unclean = [
@@ -425,6 +449,7 @@ __all__ = [
     "EvalCase",
     "EvalReport",
     "EvalSet",
+    "EvalSource",
     "EvalVerdict",
     "load_eval_set",
     "run_eval",

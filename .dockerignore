@@ -11,3 +11,4 @@ compose.env
 ui.env
 frontend
 eval-report*.json
+eval/snapshots/

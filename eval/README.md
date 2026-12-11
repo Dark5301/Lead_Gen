@@ -58,7 +58,7 @@ Sites change: a parked domain may be sold, a redirect removed. Re-check
 | P3 | Recall: `QUALIFIED` / `positive_target` >= 0.70. |
 | P4 | Precision: `positive_target` among `QUALIFIED` >= 0.80. |
 | P5 | No `directory`, `registered_agent_or_placeholder` or `blog_media` case is `QUALIFIED`. |
-| P6 | At least 90% of the quotes on `QUALIFIED` cases are first-party. Needs `LEADGEN_QUALIFICATION__PROMPT_VERSION=v2`. |
+| P6 | At least 90% of the quotes on `QUALIFIED` cases are first-party. Needs a cited prompt (v2 or v3). |
 | P7 | No `company_name` keeps a legal suffix. |
 
 An empty group fails its criterion instead of passing silently.
@@ -68,3 +68,58 @@ An empty group fails its criterion instead of passing silently.
 The run stops with `INCOMPLETE` when Tavily searches exceed 3 per case or LLM
 requests exceed (1 + `LEADGEN_LLM__AGENT_RETRIES`) per case. A provider error on
 a case is reported as `ERROR` and also makes the verdict `INCOMPLETE`.
+
+## Record once, replay many
+
+Compare prompts and models on identical evidence. `--record PATH` runs the normal
+live eval and also saves every host-probe and Tavily answer to `PATH`.
+`--replay PATH` serves those answers back: no Tavily searches, no live probe, no
+Postgres or Qdrant writes. Only LLM tokens are spent, and they still count
+against the daily `llm` budget.
+
+**Record once.** Record with 3 queries per domain, so that 2 and 3 can both be
+replayed. The directory must exist; `--force` overwrites an existing file.
+
+```sh
+mkdir -p eval/snapshots
+LEADGEN_PIPELINE__ENRICHMENT_QUERIES_PER_DOMAIN=3 \
+  uv run leadgen eval run --labels eval/labels.toml \
+  --record eval/snapshots/base-$(date +%F).json > eval-report-record.json
+```
+
+**Replay the matrix.** Run each config twice. Check `leadgen preflight` prints
+`ok chat: ... tool_call=ok` for a model before evaluating it.
+
+| Config | `LEADGEN_LLM__MODEL` | `LEADGEN_LLM__REASONING_EFFORT` | Prompt |
+|---|---|---|---|
+| B0 | `openai:gpt-4o-mini` | unset, `LEADGEN_LLM__TEMPERATURE=0` | v2, then v3 |
+| M1 (recommended) | `openai:openai/gpt-5.4-mini` | `low` | v3 |
+| M2 (cheapest) | `openai:openai/gpt-6-luna` | `none` | v3 |
+| M3 | `openai:openai/gpt-5.4-mini` | `none` | v3 |
+
+M1 to M3 need `LEADGEN_LLM__TEMPERATURE=null`. The `openai/` prefix is for a
+gateway that rejects bare ids and needs `LEADGEN_LLM__BASE_URL`. `gpt-6-luna`
+only calls tools over Chat Completions with effort `none`. Pick the prompt with
+`LEADGEN_QUALIFICATION__PROMPT_VERSION` (unset means v3).
+
+```sh
+uv run leadgen eval run --labels eval/labels.toml \
+  --replay eval/snapshots/base-YYYY-MM-DD.json > eval-report-M1-v3-a.json
+```
+
+`context_sha256` of each case must be identical across all replays that use the
+same number of queries: that is the proof of identical evidence.
+
+A replay is refused (exit 2) when the retrieval settings differ from the recorded
+ones (query templates, Tavily depth, raw content, result and size limits, host
+probe on or off), or when the snapshot lacks data for a selected case. Running
+fewer queries than were recorded is allowed. Settings applied after retrieval
+(`enrichment_max_documents`, `disqualifier_*`, `exclude_domains`,
+`min_source_quotes`, the score threshold) take effect on replay.
+
+**Decide.** Choose the cheapest config that returns `PASS` on 2 of 2 replays;
+break ties on the larger P3 recall margin. If none passes, keep the threshold,
+report the per-case results and do not start outreach.
+
+`eval/snapshots/` holds page text from third-party sites. It is git-ignored and
+excluded from the Docker image.

@@ -461,7 +461,11 @@ class _NoDatabase:
 def _deps(*, retries: int = 2, queries: int = 2, version: str = "v2") -> PipelineDeps:
     settings = SimpleNamespace(
         pipeline=SimpleNamespace(enrichment_queries_per_domain=queries),
-        llm=SimpleNamespace(agent_retries=retries),
+        llm=SimpleNamespace(
+            agent_retries=retries,
+            model="openai:gpt-4o-mini",
+            reasoning_effort=None,
+        ),
         qualification=SimpleNamespace(prompt_version=version),
     )
     return cast(
@@ -768,7 +772,9 @@ def test_an_unreviewed_run_exits_1_with_an_incomplete_report(
     async def fake_close(deps: object) -> None:
         calls["closed"] = True
 
-    async def fake_run(deps: Any, cases: Any, *, filtered: bool = False) -> EvalReport:
+    async def fake_run(
+        deps: Any, cases: Any, *, filtered: bool = False, **_: Any
+    ) -> EvalReport:
         calls["cases"] = len(cases)
         calls["filtered"] = filtered
         return _report(
@@ -806,7 +812,9 @@ def test_a_subset_is_marked_filtered(
     async def fake_close(deps: object) -> None:
         return None
 
-    async def fake_run(deps: Any, cases: Any, *, filtered: bool = False) -> EvalReport:
+    async def fake_run(
+        deps: Any, cases: Any, *, filtered: bool = False, **_: Any
+    ) -> EvalReport:
         seen["categories"] = {c.category for c in cases}
         seen["filtered"] = filtered
         return _report([], cases_planned=0, filtered=filtered)
@@ -833,7 +841,9 @@ def test_a_passing_run_exits_0(
     async def fake_close(deps: object) -> None:
         return None
 
-    async def fake_run(deps: Any, cases: Any, *, filtered: bool = False) -> EvalReport:
+    async def fake_run(
+        deps: Any, cases: Any, *, filtered: bool = False, **_: Any
+    ) -> EvalReport:
         return _report(_good_outcomes())
 
     monkeypatch.setattr(eval_command, "build_pipeline_deps", fake_build)
