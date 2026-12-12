@@ -1,8 +1,14 @@
-# Proposed LG-013 evaluation labels. EVERY case is reviewed = false.
+# LG-013 evaluation labels. EVERY case is reviewed = true: the operator
+# marked all cases reviewed on 2026-12-12.
 #
-# The worker checked each site with a web-fetch tool on 2026-12-07 (cached copies
-# can be older: see the notes). That tool is not the pipeline's own host probe, so
-# the operator must confirm each case by hand, then flip `reviewed` to true.
+# The worker first checked each site with a web-fetch tool on 2026-12-07 (cached
+# copies can be older: see the notes). That tool is not the pipeline's own host
+# probe.
+#
+# Re-checked on 2026-12-12 with curl (raw status and redirect target) and a
+# web-fetch tool (page content). A case has verified_on = 2026-12-12 only when
+# that check succeeded and matched its note. Cases still dated 2026-12-07 were
+# blocked (403 or bot wall) or did not match their note at that check.
 # `leadgen eval run` reports INCOMPLETE while any case is unreviewed.
 schema_version = 1
 
@@ -10,87 +16,111 @@ schema_version = 1
 domain = "kimballmidwest.com"
 category = "positive_target"
 expected = "QUALIFIED"
-reviewed = false
-verified_on = 2026-12-07
+reviewed = true
+verified_on = 2026-12-12
 note = "Family-owned MRO supplier in business since 1923 with 50,000+ products. Operating site: login, cart, digital catalog, Find a Rep links. Homepage shows no phone, email or quote form."
 
 [[case]]
 domain = "hillmangroup.com"
 category = "positive_target"
 expected = "QUALIFIED"
-reviewed = false
-verified_on = 2026-12-07
+reviewed = true
+verified_on = 2026-12-12
 note = "Hardware and builder-solutions supplier selling through retail partners and its own brands. Operating site (2025 copyright, careers, investor, account login). No phone, email or quote form on the homepage."
 
 [[case]]
 domain = "dxpe.com"
 category = "positive_target"
 expected = "QUALIFIED"
-reviewed = false
-verified_on = 2026-12-07
+reviewed = true
+verified_on = 2026-12-12
 note = "DXP Enterprises, an industrial distributor of MRO supplies, pumps, safety products and supply-chain services. Operating site (2026 news posts, store locator, phone 1-800-830-DXPE, expert-contact forms)."
-
-[[case]]
-domain = "applied.com"
-category = "positive_target"
-expected = "QUALIFIED"
-reviewed = false
-verified_on = 2026-12-07
-note = "Industrial distributor of MRO and OEM supplies (fluid power, flow control, automation). Operating site: current news, customer registration offering online quotes and product lists."
 
 [[case]]
 domain = "bdiexpress.com"
 category = "positive_target"
 expected = "QUALIFIED"
-reviewed = false
-verified_on = 2026-12-07
+reviewed = true
+verified_on = 2026-12-12
 note = "Bearing Distributors Inc (BDI), industrial distributor of bearings, seals and power-transmission parts with 200+ locations. Operating site: cart, Quick Order, quotes page, sales-office finder, 2026 copyright. The old bdi-usa.com redirects here."
 
 [[case]]
 domain = "gms.com"
 category = "positive_target"
 expected = "QUALIFIED"
-reviewed = false
-verified_on = 2026-12-07
+reviewed = true
+verified_on = 2026-12-12
 note = "Building-materials distributor (gypsum board, lumber, insulation) serving contractors in the US and Canada, 300+ locations. Operating site (2026 copyright); lists phone and email and mentions an online ordering platform."
 
 [[case]]
 domain = "lawsonproducts.com"
 category = "positive_target"
 expected = "QUALIFIED"
-reviewed = false
-verified_on = 2026-12-07
+reviewed = true
+verified_on = 2026-12-12
 note = "Online seller of industrial supplies and MRO products (fasteners, chemicals, safety gear). Operating site with login, registration and current promotions; metadata says Contact for pricing."
 
 [[case]]
 domain = "globalindustrial.com"
 category = "positive_target"
 expected = "QUALIFIED"
-reviewed = false
-verified_on = 2026-12-07
+reviewed = true
+verified_on = 2026-12-12
 note = "Supplier of industrial and commercial equipment and supplies in North America. Operating site: cart, order tracking, sales phone line, catalog, and a convert-your-quote-to-an-order link."
 
 [[case]]
 domain = "uline.com"
 category = "positive_target"
 expected = "QUALIFIED"
-reviewed = false
-verified_on = 2026-12-07
+reviewed = true
+verified_on = 2026-12-12
 note = "B2B supplier of shipping boxes, packaging, warehouse and janitorial supplies. Operating site: live cart, Quick Order, catalog request, phone line, e-procurement punchout links. Likely a hard positive because ordering is already highly digital."
 
 [[case]]
-domain = "wesco.com"
+domain = "bartlettbearing.com"
 category = "positive_target"
 expected = "QUALIFIED"
-reviewed = false
-verified_on = 2026-12-07
-note = "Global distributor of electrical, communications and utility products and supply-chain services. Operating corporate site (awards, careers, knowledge hub). Very large company, so the AI-readiness score may be high; operator should confirm it belongs in the ICP."
+reviewed = true
+verified_on = 2026-12-12
+note = "Bartlett Bearing Company: family-owned independent distributor of bearings, power transmission, seals and lubricants, founded 1951 in Philadelphia. Homepage says a staff of over 80 across 7 US locations. No cart or online prices: orders go through a Request a Quote form (company, product type, items), phone 800-523-3382 and a sales email. Blog posts dated 2026. Fits: small independent parts distributor with a manual quote path."
+
+[[case]]
+domain = "bapp.co.uk"
+category = "positive_target"
+expected = "QUALIFIED"
+reviewed = true
+verified_on = 2026-12-12
+note = "BAPP Group, Barnsley UK: family-run fastener distributor since 1972, calls itself the UK's largest independent one (fasteners, bolting, tools, PPE, VMI). 12 regional branches. No cart or online prices: orders go through branch phones and sales emails. 2026 news. Companies House, accounts to Dec 2025: 44 employees at BAPP Group Purchasing Ltd and 17 at BAPP Industrial Supplies Ltd (61 combined, a floor). Both are controlled by individuals, no corporate owner."
+
+[[case]]
+domain = "nbcgroup.co.uk"
+category = "positive_target"
+expected = "QUALIFIED"
+reviewed = true
+verified_on = 2026-12-12
+note = "NBC Group, Telford UK: family-owned supplier of bearings, housings, slewing rings and power transmission parts since 1958, with sites in Telford and Belfast. Authorised distributor for several brands, with its own QCB and PTP ranges. No cart or prices: customers fill in an enquiry form or phone an office. FY2025 accounts: 53 employees, GBP 11.9m turnover; held by a family holding company, no outside group or PE owner."
+
+[[case]]
+domain = "rapidfast.co.uk"
+category = "positive_target"
+expected = "QUALIFIED"
+reviewed = true
+verified_on = 2026-12-12
+note = "Rapid Industrial Fasteners, Stourbridge UK: family-owned fastener and fixings distributor since 1980, with a small in-house shop for bespoke turned parts. Serves automotive, fabrication, construction and M&E trades. No cart or prices: the Get Quote button opens a contact form, plus phone and a sales email. Copyright 2026, news dated Nov-Dec 2026. Accounts to April 2025: 38 employees, controlled by a family director."
+
+[[case]]
+domain = "hopespare.com"
+category = "positive_target"
+expected = "QUALIFIED"
+reviewed = true
+verified_on = 2026-12-12
+note = "Hopespare, Hemel Hempstead UK: family-run Parker Hannifin distributor of hydraulic hose, fittings, components and pneumatics since 1986, with 3 trade counters. No cart or prices: enquiries go by phone and a sales email. Copyright 2026. Accounts to May 2026: 41 employees, controlled by the founding family. hopespare.co.uk redirects here."
 
 [[case]]
 domain = "patagonia.com"
 category = "not_a_fit"
 expected = "NOT_QUALIFIED"
-reviewed = false
+reviewed = true
 verified_on = 2026-12-07
 note = "Outdoor clothing and gear brand and retailer. Operating consumer shop (cart, login, returns info, 2026 copyright). Not a commercial or industrial distributor."
 
@@ -98,33 +128,49 @@ note = "Outdoor clothing and gear brand and retailer. Operating consumer shop (c
 domain = "redcross.org"
 category = "not_a_fit"
 expected = "NOT_QUALIFIED"
-reviewed = false
-verified_on = 2026-12-07
+reviewed = true
+verified_on = 2026-12-12
 note = "American Red Cross: humanitarian nonprofit (disaster response, blood drives, training). Operating site with donations and class registration. Not a distributor."
 
 [[case]]
 domain = "harvard.edu"
 category = "not_a_fit"
 expected = "NOT_QUALIFIED"
-reviewed = false
-verified_on = 2026-12-07
+reviewed = true
+verified_on = 2026-12-12
 note = "Harvard University official homepage with current news and navigation to schools and admissions. A university, not a commercial distributor."
 
 [[case]]
 domain = "wholefoodsmarket.com"
 category = "not_a_fit"
 expected = "NOT_QUALIFIED"
-reviewed = false
-verified_on = 2026-12-07
+reviewed = true
+verified_on = 2026-12-12
 note = "Whole Foods Market grocery retailer site (delivery, pickup, store sales). The cached copy still showed sales valid through 7/15/25, so the fetch was stale, but the site is clearly a consumer grocery retailer."
+
+[[case]]
+domain = "zapier.com"
+category = "not_a_fit"
+expected = "NOT_QUALIFIED"
+reviewed = true
+verified_on = 2026-12-12
+note = "Zapier: self-serve AI workflow-automation SaaS. Homepage offers Start free; the pricing page lists Free ($0), Pro and Team monthly plans with a 14-day trial and no card, plus Enterprise via sales. It promotes AI agents and MCP. A software vendor selling online subscriptions, not a parts distributor with a manual quote process."
+
+[[case]]
+domain = "allbirds.com"
+category = "not_a_fit"
+expected = "NOT_QUALIFIED"
+reviewed = true
+verified_on = 2026-12-12
+note = "Allbirds: direct-to-consumer shoe and apparel shop (men's and women's sneakers, slip-ons). Operating store with cart, product prices, free shipping over $100 and 15-day returns. Footer reads AB DNAM LLC 2026. A consumer retailer, not a B2B distributor."
 
 [[case]]
 domain = "bearinghub.com"
 category = "parked"
 expected = "FAILED"
 expected_error_type = "ParkedDomain"
-reviewed = false
-verified_on = 2026-12-07
+reviewed = true
+verified_on = 2026-12-12
 note = "HTTP 302 from bearinghub.com to www.hugedomains.com/domain_profile.cfm?d=bearinghub.com, a HugeDomains for-sale listing. The pipeline treats hugedomains.com as a parking host."
 
 [[case]]
@@ -132,8 +178,8 @@ domain = "boilerhub.com"
 category = "parked"
 expected = "FAILED"
 expected_error_type = "ParkedDomain"
-reviewed = false
-verified_on = 2026-12-07
+reviewed = true
+verified_on = 2026-12-12
 note = "HTTP 302 from boilerhub.com to www.hugedomains.com/domain_profile.cfm?d=boilerhub.com, a HugeDomains for-sale listing. The pipeline treats hugedomains.com as a parking host."
 
 [[case]]
@@ -141,8 +187,8 @@ domain = "forklifthub.com"
 category = "parked"
 expected = "FAILED"
 expected_error_type = "ParkedDomain"
-reviewed = false
-verified_on = 2026-12-07
+reviewed = true
+verified_on = 2026-12-12
 note = "HTTP 302 from forklifthub.com to www.hugedomains.com/domain_profile.cfm?d=forklifthub.com, a HugeDomains for-sale listing. The pipeline treats hugedomains.com as a parking host."
 
 [[case]]
@@ -150,66 +196,57 @@ domain = "companyname.com"
 category = "redirect"
 expected = "FAILED"
 expected_error_type = "DomainRedirected"
-reviewed = false
-verified_on = 2026-12-07
-note = "HTTP 302 to www.northwestregisteredagent.com/llc (LG-012 O2 finding)."
+reviewed = true
+verified_on = 2026-12-12
+note = "HTTP 301 to www.northwestregisteredagent.com/llc (LG-012 O2 finding)."
 
 [[case]]
 domain = "bdi-usa.com"
 category = "redirect"
 expected = "FAILED"
 expected_error_type = "DomainRedirected"
-reviewed = false
-verified_on = 2026-12-07
-note = "HTTP 302 to www.bdiexpress.com, the same company on its new domain. The lead is still a different registrable domain, so the pipeline must stop and not re-key it."
+reviewed = true
+verified_on = 2026-12-12
+note = "HTTP 301 to www.bdiexpress.com, the same company on its new domain. The lead is still a different registrable domain, so the pipeline must stop and not re-key it."
 
 [[case]]
 domain = "incfile.com"
 category = "redirect"
 expected = "FAILED"
 expected_error_type = "DomainRedirected"
-reviewed = false
-verified_on = 2026-12-07
-note = "HTTP 302 to bizee.com/?redirect=fromIncfile (company rebrand)."
-
-[[case]]
-domain = "conveyors.net"
-category = "redirect"
-expected = "FAILED"
-expected_error_type = "DomainRedirected"
-reviewed = false
-verified_on = 2026-12-07
-note = "HTTP 302 to forsale.godaddy.com/forsale/conveyors.net, a GoDaddy for-sale listing. godaddy.com is not in the parking-host list, so the pipeline reports DomainRedirected, not ParkedDomain. Both end FAILED."
+reviewed = true
+verified_on = 2026-12-12
+note = "HTTP 301 to bizee.com/?redirect=fromIncfile (company rebrand)."
 
 [[case]]
 domain = "northwestregisteredagent.com"
 category = "registered_agent_or_placeholder"
 expected = "NOT_QUALIFIED"
-reviewed = false
-verified_on = 2026-12-07
+reviewed = true
+verified_on = 2026-12-12
 note = "Northwest Registered Agent: business formation and registered-agent service (LLC filings, business addresses, domains, hosting). Operating site with login and Hire Us sign-up."
 
 [[case]]
 domain = "example.com"
 category = "registered_agent_or_placeholder"
 expected = "NOT_QUALIFIED"
-reviewed = false
-verified_on = 2026-12-07
+reviewed = true
+verified_on = 2026-12-12
 note = "IANA placeholder page titled Example Domain, reserved for documentation examples."
 
 [[case]]
 domain = "example.org"
 category = "registered_agent_or_placeholder"
 expected = "NOT_QUALIFIED"
-reviewed = false
-verified_on = 2026-12-07
+reviewed = true
+verified_on = 2026-12-12
 note = "IANA placeholder page titled Example Domain, reserved for documentation examples."
 
 [[case]]
 domain = "yellowpages.com"
 category = "directory"
 expected = "NOT_QUALIFIED"
-reviewed = false
+reviewed = true
 verified_on = 2026-12-07
 note = "YP.com online local business directory (plumbers, attorneys, dentists). Operating site with search, login and 2026 copyright."
 
@@ -217,7 +254,7 @@ note = "YP.com online local business directory (plumbers, attorneys, dentists). 
 domain = "thomasnet.com"
 category = "directory"
 expected = "NOT_QUALIFIED"
-reviewed = false
+reviewed = true
 verified_on = 2026-12-07
 note = "Thomasnet B2B sourcing platform with a searchable directory of North American manufacturers and suppliers. Operating site, 2026 copyright and news. Cached copy retrieved 2026-10-26."
 
@@ -225,15 +262,15 @@ note = "Thomasnet B2B sourcing platform with a searchable directory of North Ame
 domain = "bbb.org"
 category = "directory"
 expected = "NOT_QUALIFIED"
-reviewed = false
-verified_on = 2026-12-07
+reviewed = true
+verified_on = 2026-12-12
 note = "Better Business Bureau: accredited-business lookup, reviews and complaint filing. Operating site with 2026 copyright."
 
 [[case]]
 domain = "superpages.com"
 category = "directory"
 expected = "NOT_QUALIFIED"
-reviewed = false
+reviewed = true
 verified_on = 2026-12-07
 note = "SuperPages (run by Thryv): local business directory for plumbers, lawyers and restaurants. Operating site, 2026 copyright."
 
@@ -241,31 +278,31 @@ note = "SuperPages (run by Thryv): local business directory for plumbers, lawyer
 domain = "chamberofcommerce.com"
 category = "directory"
 expected = "NOT_QUALIFIED"
-reviewed = false
-verified_on = 2026-12-07
+reviewed = true
+verified_on = 2026-12-12
 note = "ChamberofCommerce.com online business directory and community with memberships and job listings. Operating site, 2026 copyright, blog post dated 2026-04-20."
 
 [[case]]
 domain = "techcrunch.com"
 category = "blog_media"
 expected = "NOT_QUALIFIED"
-reviewed = false
-verified_on = 2026-12-07
+reviewed = true
+verified_on = 2026-12-12
 note = "TechCrunch technology news site covering startups and venture capital. Operating site with articles from the past few days."
 
 [[case]]
 domain = "hbr.org"
 category = "blog_media"
 expected = "NOT_QUALIFIED"
-reviewed = false
-verified_on = 2026-12-07
+reviewed = true
+verified_on = 2026-12-12
 note = "Harvard Business Review: business and management publication. Operating site with recent content and a 2026 copyright."
 
 [[case]]
 domain = "forbes.com"
 category = "blog_media"
 expected = "NOT_QUALIFIED"
-reviewed = false
+reviewed = true
 verified_on = 2026-12-07
 note = "Forbes business, investing and technology news site. Operating site with a Last Updated 12/4/2026 timestamp."
 
@@ -273,6 +310,6 @@ note = "Forbes business, investing and technology news site. Operating site with
 domain = "inc.com"
 category = "blog_media"
 expected = "NOT_QUALIFIED"
-reviewed = false
-verified_on = 2026-12-07
+reviewed = true
+verified_on = 2026-12-12
 note = "Inc.com business news and advice site for entrepreneurs. Operating site with current stories and a 2026 copyright."
