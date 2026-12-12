@@ -87,7 +87,7 @@ DOMAIN_PATTERN: Final[str] = (
 SHA256_PATTERN: Final[str] = r"^[0-9a-f]{64}$"
 # Prompt versions whose output cites document_index and is stored as
 # CompanyQualificationV2 (URL and first-party flag resolved by Python).
-CITED_PROMPT_VERSIONS: Final[frozenset[str]] = frozenset({"v2", "v3"})
+CITED_PROMPT_VERSIONS: Final[frozenset[str]] = frozenset({"v2", "v3", "v4"})
 PROMPT_VERSION_PATTERN: Final[str] = r"^v\d+(\.\d+){0,2}$"
 # One optional vendor segment, for gateway ids such as "openai:openai/gpt-6-luna".
 MODEL_NAME_PATTERN: Final[str] = r"^[a-z0-9-]+:(?:[a-z0-9-]+/)?[A-Za-z0-9._-]+$"

@@ -185,7 +185,12 @@ def prompts_loaded(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
 
 @pytest.mark.parametrize(
     ("version", "qualifier"),
-    [("v1", QualifierV1), ("v2", QualifierV2), ("v3", QualifierV3)],
+    [
+        ("v1", QualifierV1),
+        ("v2", QualifierV2),
+        ("v3", QualifierV3),
+        ("v4", QualifierV3),
+    ],
 )
 async def test_each_prompt_version_gets_its_qualifier(
     prompts_loaded: list[tuple[str, str]], version: str, qualifier: type

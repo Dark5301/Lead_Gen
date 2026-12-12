@@ -246,7 +246,7 @@ async def build_pipeline_deps(
                 qualifier = QualifierV2(
                     build_qualification_agent_v2(settings.llm, qualification_prompt)
                 )
-            case "v3":
+            case "v3" | "v4":
                 qualifier = QualifierV3(
                     build_qualification_agent_v3(settings.llm, qualification_prompt)
                 )

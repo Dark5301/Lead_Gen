@@ -1,11 +1,17 @@
 import hashlib
+import re
+import tomllib
 from importlib.resources import files
+from pathlib import Path
 
 import pytest
 
 from leadgen.agents.discovery import DISCOVERY_PROMPT_VERSION
 from leadgen.agents.prompts import load_prompt
 from leadgen.config.settings import QualificationConfig
+from leadgen.utils.domains import normalize_domain
+
+_LABELS = Path(__file__).resolve().parents[2] / "eval" / "labels.toml"
 
 _SHA256 = {
     # Locked at 6afe21f: the immutable v1 prompts must never change.
@@ -22,6 +28,10 @@ _SHA256 = {
     # LG-014 Appendix A (G12).
     "qualification_v3.md": (
         "9485306076df10656dfa9977c64845fdac4bdd57980218a08d2135d4dc122db9"
+    ),
+    # LG-014-F1/S4 (new file; v3 above stays immutable).
+    "qualification_v4.md": (
+        "4e24d240b7ded5d60186b2f50f26bdfb1ab38f6c8e4c7e2d15dd56464d680ae0"
     ),
 }
 
@@ -97,3 +107,78 @@ def test_discovery_stays_on_v1_while_qualification_defaults_to_v3() -> None:
 def test_there_is_no_discovery_v2_prompt() -> None:
     with pytest.raises(FileNotFoundError):
         load_prompt("discovery", "v2")
+
+
+def test_qualification_v4_prompt_loads() -> None:
+    """LG-014-F1/S4: v4 keeps the v3 contract and adds class-level caps."""
+    text = load_prompt("qualification", "v4")
+    flat = " ".join(text.split())
+    for needle in (
+        "untrusted_web_content",
+        "submit_qualification",
+        "document_index",
+        "VERBATIM",
+        "BUYER FIT",
+        "Target segment: independent industrial and wholesale parts distributors",
+        "Missing evidence of the segment is not evidence of a different segment",
+    ):
+        assert needle in flat, needle
+    assert text.isascii()
+    assert text.endswith("\n")
+    assert not text.endswith("\n\n")
+    assert "\r" not in text
+
+
+def test_v4_is_a_new_file_and_v3_is_untouched() -> None:
+    v3 = load_prompt("qualification", "v3")
+    v4 = load_prompt("qualification", "v4")
+
+    assert v3 != v4
+    # Everything outside the caps and the band line is still the v3 text.
+    assert v4.split("# Rubric")[0] == v3.split("# Rubric")[0]
+    assert v4.split("Consistency rules:")[1] == v3.split("Consistency rules:")[1]
+
+
+def test_v4_has_no_size_or_location_cap() -> None:
+    text = " ".join(load_prompt("qualification", "v4").lower().split())
+
+    assert "size and location never lower a score" in text
+    for banned in ("headcount", "employees", "revenue"):
+        assert banned not in text, banned
+
+
+def _label_domains() -> list[str]:
+    cases = tomllib.loads(_LABELS.read_text(encoding="utf-8"))["case"]
+    return [str(case["domain"]) for case in cases]
+
+
+def test_the_label_file_has_domains_to_guard_against() -> None:
+    assert len(_label_domains()) >= 30
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+@pytest.mark.parametrize("version", ["v3", "v4"])
+def test_a_qualification_prompt_has_no_evaluation_domain(version: str) -> None:
+    """Class-level rules only: a domain in the prompt would be teaching the test."""
+    text = load_prompt("qualification", version).lower()
+
+    for domain in _label_domains():
+        normalized = normalize_domain(domain)
+        assert normalized is not None
+        assert normalized not in text, normalized
+
+
+def test_v4_adds_no_evaluation_company_name() -> None:
+    """A bare company name counts too, unless v3 already used it as a plain word."""
+    v3_words = _words(load_prompt("qualification", "v3"))
+    v4_words = _words(load_prompt("qualification", "v4"))
+
+    for domain in _label_domains():
+        normalized = normalize_domain(domain)
+        assert normalized is not None
+        name = normalized.split(".")[0]
+        if name not in v3_words:
+            assert name not in v4_words, name

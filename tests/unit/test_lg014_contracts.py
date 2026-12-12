@@ -114,7 +114,7 @@ def test_v3_inherits_the_duplicate_and_pain_point_validators() -> None:
 
 
 def test_cited_prompt_versions() -> None:
-    assert frozenset({"v2", "v3"}) == CITED_PROMPT_VERSIONS
+    assert frozenset({"v2", "v3", "v4"}) == CITED_PROMPT_VERSIONS
 
 
 def test_stored_v1_reads_as_the_v1_contract() -> None:
@@ -123,14 +123,14 @@ def test_stored_v1_reads_as_the_v1_contract() -> None:
     assert isinstance(parse_stored_qualification(raw, "v1"), CompanyQualification)
 
 
-@pytest.mark.parametrize("version", ["v2", "v3"])
+@pytest.mark.parametrize("version", ["v2", "v3", "v4"])
 def test_stored_cited_versions_read_as_the_v2_contract(version: str) -> None:
     parsed = parse_stored_qualification(_stored_args(), version)
 
     assert isinstance(parsed, CompanyQualificationV2)
 
 
-@pytest.mark.parametrize("version", ["v4", "v0", "", "V3"])
+@pytest.mark.parametrize("version", ["v5", "v0", "", "V3"])
 def test_an_unknown_stored_version_is_refused(version: str) -> None:
     with pytest.raises(ValueError, match="unknown prompt_version"):
         parse_stored_qualification(_stored_args(), version)

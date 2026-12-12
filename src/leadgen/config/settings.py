@@ -234,7 +234,7 @@ class QualificationConfig(BaseModel):
             "v2/v3: minimum first-party quotes for QUALIFIED",
         ),
     ] = 1
-    prompt_version: Literal["v1", "v2", "v3"] = "v3"
+    prompt_version: Literal["v1", "v2", "v3", "v4"] = "v3"
 
 
 class WorkerConfig(BaseModel):

@@ -270,14 +270,14 @@ def test_prompt_version_defaults_to_v3() -> None:
     assert _settings().qualification.prompt_version == "v3"
 
 
-@pytest.mark.parametrize("version", ["v1", "v2", "v3"])
+@pytest.mark.parametrize("version", ["v1", "v2", "v3", "v4"])
 def test_prompt_version_accepts_the_shipped_versions(version: str) -> None:
     cfg = QualificationConfig.model_validate({"prompt_version": version})
 
     assert cfg.prompt_version == version
 
 
-@pytest.mark.parametrize("version", ["v4", "v0", "1", "V2", "v1.2", "", "latest"])
+@pytest.mark.parametrize("version", ["v5", "v0", "1", "V2", "v1.2", "", "latest"])
 def test_prompt_version_rejects_everything_else(version: str) -> None:
     with pytest.raises(ValidationError):
         QualificationConfig.model_validate({"prompt_version": version})

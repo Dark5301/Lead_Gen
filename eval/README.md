@@ -64,7 +64,7 @@ Sites change: a parked domain may be sold, a redirect removed. Re-check
 | P3 | Recall: `QUALIFIED` / `positive_target` >= 0.70. |
 | P4 | Precision: `positive_target` among `QUALIFIED` >= 0.80. |
 | P5 | No `directory`, `registered_agent_or_placeholder` or `blog_media` case is `QUALIFIED`. |
-| P6 | At least 90% of the quotes on `QUALIFIED` cases are first-party. Needs a cited prompt (v2 or v3). |
+| P6 | At least 90% of the quotes on `QUALIFIED` cases are first-party. Needs a cited prompt (v2, v3 or v4). |
 | P7 | No `company_name` keeps a legal suffix. |
 
 An empty group fails its criterion instead of passing silently.
