@@ -11,6 +11,7 @@ import argparse
 import contextlib
 import hashlib
 import os
+import re
 import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,24 +32,31 @@ from leadgen.domain.schemas import NormalizedDomain
 from leadgen.services.deps import build_pipeline_deps, close_pipeline_deps
 from leadgen.services.eval_snapshot import (
     EvalSnapshot,
+    SnapshotMergeError,
     SnapshotRecorder,
     coverage_gaps,
     fingerprint_mismatch,
     fingerprint_of,
+    merge_snapshots,
     recording_deps,
     replay_deps,
 )
 from leadgen.services.evaluation import (
     CATEGORIES,
+    EvalCase,
     EvalReport,
+    EvalSet,
     EvalSource,
     EvalVerdict,
+    SnapshotRef,
     load_eval_set,
     run_eval,
     score,
 )
+from leadgen.utils.domains import normalize_domain
 
 _MAX_GAPS_SHOWN: Final[int] = 10
+_PIN: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
 
 
 class _Output(BaseModel):
@@ -75,14 +83,26 @@ def _can_record(path: Path, *, force: bool) -> bool:
     return True
 
 
-def _load_snapshot(
-    path: Path, settings: Settings, domains: list[NormalizedDomain]
-) -> tuple[EvalSnapshot, str] | None:
-    """The snapshot and its digest, or None after reporting why it is unusable."""
+def _split_pin(spec: str) -> tuple[str, str | None]:
+    """``PATH`` or ``PATH@SHA256``: the second form pins the snapshot's digest."""
+    path, separator, pin = spec.rpartition("@")
+    if separator and path and _PIN.fullmatch(pin):
+        return path, pin
+    return spec, None
+
+
+def _read_snapshot(spec: str) -> tuple[SnapshotRef, EvalSnapshot] | None:
+    """One snapshot file with its digest, or None after reporting why not."""
+    path_text, pin = _split_pin(spec)
+    path = Path(path_text)
     try:
         raw = path.read_bytes()
     except OSError:
         err(f"cannot read snapshot {path}")
+        return None
+    digest = hashlib.sha256(raw).hexdigest()
+    if pin is not None and digest != pin:
+        err(f"snapshot {path} has changed: sha256 is {digest}, expected {pin}")
         return None
     try:
         snapshot = EvalSnapshot.model_validate_json(raw)
@@ -90,6 +110,29 @@ def _load_snapshot(
         err(f"snapshot {path} is invalid:")
         _print_errors(exc)
         return None
+    return SnapshotRef(path=path_text, sha256=digest), snapshot
+
+
+def _load_snapshots(
+    specs: list[str], settings: Settings, domains: list[NormalizedDomain]
+) -> tuple[EvalSnapshot, list[SnapshotRef]] | None:
+    """The combined snapshot and its parts, or None after reporting why not."""
+    refs: list[SnapshotRef] = []
+    parts: list[EvalSnapshot] = []
+    for spec in specs:
+        loaded = _read_snapshot(spec)
+        if loaded is None:
+            return None
+        refs.append(loaded[0])
+        parts.append(loaded[1])
+
+    snapshot = parts[0]
+    if len(parts) > 1:
+        try:
+            snapshot = merge_snapshots(parts)
+        except SnapshotMergeError as exc:
+            err(f"snapshots cannot be combined: {exc}")
+            return None
 
     current = fingerprint_of(settings)
     differing = fingerprint_mismatch(snapshot.fingerprint, current)
@@ -99,14 +142,33 @@ def _load_snapshot(
 
     gaps = coverage_gaps(snapshot, domains, current)
     if gaps:
-        err(f"snapshot {path} does not cover the selected cases:")
+        if len(refs) == 1:
+            err(f"snapshot {refs[0].path} does not cover the selected cases:")
+        else:
+            err("the snapshots do not cover the selected cases:")
         for gap in gaps[:_MAX_GAPS_SHOWN]:
             err(f"  {gap}")
         if len(gaps) > _MAX_GAPS_SHOWN:
             err(f"  ... and {len(gaps) - _MAX_GAPS_SHOWN} more")
         return None
 
-    return snapshot, hashlib.sha256(raw).hexdigest()
+    return snapshot, refs
+
+
+def _select_domains(eval_set: EvalSet, requested: list[str]) -> list[EvalCase] | None:
+    """The cases for ``--domain`` values, or None after reporting why not."""
+    wanted: set[str] = set()
+    for number, raw in enumerate(requested, start=1):
+        normalized = normalize_domain(raw)
+        if normalized is None:
+            err(f"--domain value {number} is not a valid domain")
+            return None
+        wanted.add(normalized)
+    unknown = sorted(wanted - {case.domain for case in eval_set.cases})
+    if unknown:
+        err("--domain is not in the labels file: " + ", ".join(unknown))
+        return None
+    return [case for case in eval_set.cases if case.domain in wanted]
 
 
 def _write_snapshot(path: Path, snapshot: EvalSnapshot) -> str:
@@ -138,11 +200,22 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
         _print_errors(exc)
         return EXIT_USAGE
 
-    cases = eval_set.select(category=args.category, limit=args.limit)
+    requested: list[str] = args.domain or []
+    if requested:
+        if args.category is not None or args.limit is not None:
+            err("--domain cannot be combined with --category or --limit")
+            return EXIT_USAGE
+        picked = _select_domains(eval_set, requested)
+        if picked is None:
+            return EXIT_USAGE
+        cases = picked
+    else:
+        cases = eval_set.select(category=args.category, limit=args.limit)
     if not cases:
         err("no cases selected")
         return EXIT_USAGE
-    filtered = len(cases) != len(eval_set.cases)
+    # --domain always marks the run filtered, even if it names every case.
+    filtered = bool(requested) or len(cases) != len(eval_set.cases)
 
     if args.force and args.record is None:
         err("--force only applies with --record")
@@ -151,7 +224,7 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
     source: EvalSource = "live"
     record_path: Path | None = None
     snapshot: EvalSnapshot | None = None
-    snapshot_sha256: str | None = None
+    refs: list[SnapshotRef] = []
     if args.record is not None:
         source = "record"
         record_path = Path(args.record)
@@ -159,12 +232,10 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
             return EXIT_USAGE
     elif args.replay is not None:
         source = "replay"
-        loaded = _load_snapshot(
-            Path(args.replay), settings, [case.domain for case in cases]
-        )
+        loaded = _load_snapshots(args.replay, settings, [case.domain for case in cases])
         if loaded is None:
             return EXIT_USAGE
-        snapshot, snapshot_sha256 = loaded
+        snapshot, refs = loaded
 
     version = settings.qualification.prompt_version
     effort = settings.llm.reasoning_effort or "default"
@@ -186,7 +257,9 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
             cases,
             filtered=filtered,
             source=source,
-            snapshot_sha256=snapshot_sha256,
+            snapshot_sha256=refs[0].sha256 if len(refs) == 1 else None,
+            snapshots=refs,
+            selected_domains=[case.domain for case in cases] if filtered else None,
         )
     finally:
         await close_pipeline_deps(deps)
@@ -195,7 +268,9 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
     if record_path is not None:
         # An aborted run is saved too: its searches have already been paid for.
         recorded = recorder.build(
-            fingerprint=fingerprint_of(settings), recorded_at=datetime.now(UTC)
+            fingerprint=fingerprint_of(settings),
+            recorded_at=datetime.now(UTC),
+            selection=[case.domain for case in cases],
         )
         try:
             digest = _write_snapshot(record_path, recorded)
@@ -226,6 +301,13 @@ def register(commands: Subparsers) -> None:
     runner.add_argument("--labels", required=True, help="path to the labels TOML file")
     runner.add_argument("--category", choices=CATEGORIES, default=None)
     runner.add_argument("--limit", type=int, default=None)
+    runner.add_argument(
+        "--domain",
+        metavar="DOMAIN",
+        action="append",
+        default=None,
+        help="run only this labelled domain (repeatable); never scored",
+    )
     mode = runner.add_mutually_exclusive_group()
     mode.add_argument(
         "--record",
@@ -235,9 +317,13 @@ def register(commands: Subparsers) -> None:
     )
     mode.add_argument(
         "--replay",
-        metavar="PATH",
+        metavar="PATH[@SHA256]",
+        action="append",
         default=None,
-        help="run on a saved snapshot: no Tavily, no live probe",
+        help=(
+            "run on a saved snapshot: no Tavily, no live probe. Repeatable: the "
+            "snapshots are combined. PATH@SHA256 also checks the file's digest"
+        ),
     )
     runner.add_argument(
         "--force",

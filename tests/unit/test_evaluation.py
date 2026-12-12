@@ -516,6 +516,15 @@ def test_a_run_without_errors_has_no_notes() -> None:
     assert score(_report(_good_outcomes())).notes == []
 
 
+def test_a_filtered_run_is_never_scored() -> None:
+    # Even a flawless selection must not yield PASS: it is a partial set.
+    verdict = score(_report(_good_outcomes(), filtered=True))
+
+    assert verdict.verdict == "INCOMPLETE"
+    assert verdict.criteria == []
+    assert verdict.reasons == ["filtered selection: not scored"]
+
+
 def test_a_group_without_reviewed_cases_fails_its_criterion() -> None:
     only_directories = [_outcome("d.com", "directory", "DISQUALIFIED")]
 

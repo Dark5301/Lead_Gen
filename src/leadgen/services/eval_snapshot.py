@@ -81,6 +81,9 @@ class EvalSnapshot(_Model):
     fingerprint: RetrievalFingerprint
     probes: list[SnapshotProbe]
     searches: list[SnapshotSearch]
+    # The domains the recording run covered, in run order. None for a snapshot
+    # recorded before F1 or merged from several.
+    selection: tuple[NormalizedDomain, ...] | None = None
 
     @model_validator(mode="after")
     def unique_keys(self) -> Self:
@@ -124,6 +127,73 @@ def fingerprint_mismatch(
         elif getattr(recorded, name) != getattr(current, name):
             differing.append(name)
     return differing
+
+
+class SnapshotMergeError(ValueError):
+    """Snapshots that cannot be replayed together. Names keys, never page text."""
+
+
+def _fingerprint_differences(
+    first: RetrievalFingerprint, other: RetrievalFingerprint
+) -> list[str]:
+    return [
+        name
+        for name in RetrievalFingerprint.model_fields
+        if getattr(first, name) != getattr(other, name)
+    ]
+
+
+def merge_snapshots(snapshots: Sequence[EvalSnapshot]) -> EvalSnapshot:
+    """
+    One snapshot holding every answer of ``snapshots`` (LG-014-F1/S3).
+
+    Every snapshot must have been recorded with the same retrieval settings, and
+    no probe or search may appear in two of them: a duplicate is an error, never
+    a silent choice between two answers.
+    """
+    if not snapshots:
+        raise SnapshotMergeError("there are no snapshots to combine")
+    first = snapshots[0]
+    for number, other in enumerate(snapshots[1:], start=2):
+        differing = _fingerprint_differences(first.fingerprint, other.fingerprint)
+        if differing:
+            raise SnapshotMergeError(
+                f"snapshot {number} was recorded with other settings: "
+                + ", ".join(differing)
+            )
+
+    probes: dict[str, SnapshotProbe] = {}
+    searches: dict[SearchKey, SnapshotSearch] = {}
+    for number, snapshot in enumerate(snapshots, start=1):
+        for probe in snapshot.probes:
+            if probe.domain in probes:
+                raise SnapshotMergeError(
+                    f"the probe for {probe.domain} is in more than one snapshot "
+                    f"(again in snapshot {number})"
+                )
+            probes[probe.domain] = probe
+        for search in snapshot.searches:
+            key = (search.query, search.include_domains)
+            if key in searches:
+                raise SnapshotMergeError(
+                    f"the search {search.query!r} is in more than one snapshot "
+                    f"(again in snapshot {number})"
+                )
+            searches[key] = search
+
+    selection: tuple[NormalizedDomain, ...] | None = None
+    if all(s.selection is not None for s in snapshots):
+        selection = tuple(
+            dict.fromkeys(d for s in snapshots for d in (s.selection or ()))
+        )
+    return EvalSnapshot(
+        schema_version=1,
+        recorded_at=max(s.recorded_at for s in snapshots),
+        fingerprint=first.fingerprint,
+        probes=list(probes.values()),
+        searches=list(searches.values()),
+        selection=selection,
+    )
 
 
 def _probe_result(probe: SnapshotProbe) -> ProbeResult:
@@ -210,7 +280,11 @@ class SnapshotRecorder:
         return _RecordingSearch(inner, self._searches)
 
     def build(
-        self, *, fingerprint: RetrievalFingerprint, recorded_at: datetime
+        self,
+        *,
+        fingerprint: RetrievalFingerprint,
+        recorded_at: datetime,
+        selection: Sequence[NormalizedDomain] | None = None,
     ) -> EvalSnapshot:
         return EvalSnapshot(
             schema_version=1,
@@ -218,6 +292,7 @@ class SnapshotRecorder:
             fingerprint=fingerprint,
             probes=list(self._probes.values()),
             searches=list(self._searches.values()),
+            selection=None if selection is None else tuple(selection),
         )
 
     def counts(self) -> tuple[int, int]:
@@ -330,6 +405,7 @@ __all__ = [
     "ReplaySearchClient",
     "RetrievalFingerprint",
     "SearchKey",
+    "SnapshotMergeError",
     "SnapshotProbe",
     "SnapshotRecorder",
     "SnapshotSearch",
@@ -337,6 +413,7 @@ __all__ = [
     "coverage_gaps",
     "fingerprint_mismatch",
     "fingerprint_of",
+    "merge_snapshots",
     "recording_deps",
     "replay_deps",
 ]

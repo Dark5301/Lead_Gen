@@ -189,9 +189,18 @@ class CaseOutcome(_Model):
     grounding_error: bool = False
 
 
+class SnapshotRef(_Model):
+    """One replayed snapshot: the path as given and the digest of its bytes."""
+
+    path: Annotated[str, Field(min_length=1, max_length=4096)]
+    sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
 class EvalReport(_Model):
     prompt_version: str
     cases_planned: int
+    # True for any selection narrower than the whole labels file, and always for
+    # --domain. A filtered run is never scored (selection=filtered).
     filtered: bool
     outcomes: list[CaseOutcome]
     tavily_searches: int
@@ -200,7 +209,12 @@ class EvalReport(_Model):
     source: EvalSource = "live"
     llm_model: str | None = None
     reasoning_effort: str | None = None
+    # The digest when exactly one snapshot was replayed; None for several.
     snapshot_sha256: str | None = None
+    # Every replayed snapshot, in the order given.
+    snapshots: list[SnapshotRef] = Field(default_factory=list)
+    # The domains of a filtered run, in labels-file order.
+    selected_domains: list[NormalizedDomain] | None = None
 
 
 class Criterion(_Model):
@@ -263,6 +277,8 @@ async def run_eval(
     filtered: bool = False,
     source: EvalSource = "live",
     snapshot_sha256: str | None = None,
+    snapshots: Sequence[SnapshotRef] = (),
+    selected_domains: Sequence[NormalizedDomain] | None = None,
 ) -> EvalReport:
     """Assess every case in order. Never touches the database."""
     settings = deps.settings
@@ -337,6 +353,8 @@ async def run_eval(
         llm_model=settings.llm.model,
         reasoning_effort=settings.llm.reasoning_effort,
         snapshot_sha256=snapshot_sha256,
+        snapshots=list(snapshots),
+        selected_domains=None if selected_domains is None else list(selected_domains),
     )
 
 
@@ -350,6 +368,13 @@ def _of(outcomes: Iterable[CaseOutcome], *categories: Category) -> list[CaseOutc
 
 def score(report: EvalReport) -> EvalVerdict:
     """Apply P1-P7 to the reviewed cases. Pure."""
+    if report.filtered:
+        # A partial selection can never be an L5 verdict (LG-014-F1/S3).
+        return EvalVerdict(
+            verdict="INCOMPLETE",
+            criteria=[],
+            reasons=["filtered selection: not scored"],
+        )
     reviewed = [o for o in report.outcomes if o.reviewed]
     criteria: list[Criterion] = []
 
@@ -466,8 +491,6 @@ def score(report: EvalReport) -> EvalVerdict:
         reasons.append(f"aborted: {report.aborted}")
     if len(report.outcomes) < report.cases_planned:
         reasons.append(f"ran {len(report.outcomes)} of {report.cases_planned} cases")
-    if report.filtered:
-        reasons.append("filtered run")
 
     verdict: VerdictName
     if reasons:
@@ -493,6 +516,7 @@ __all__ = [
     "EvalSet",
     "EvalSource",
     "EvalVerdict",
+    "SnapshotRef",
     "load_eval_set",
     "run_eval",
     "score",

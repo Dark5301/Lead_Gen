@@ -1,6 +1,7 @@
 """LG-014 U14-20 to U14-30: eval record and replay."""
 
 import ast
+import hashlib
 import json
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
@@ -37,11 +38,13 @@ from leadgen.services.eval_snapshot import (
     ReplayProbe,
     ReplaySearchClient,
     RetrievalFingerprint,
+    SnapshotMergeError,
     SnapshotRecorder,
     SnapshotSearch,
     coverage_gaps,
     fingerprint_mismatch,
     fingerprint_of,
+    merge_snapshots,
     recording_deps,
     replay_deps,
 )
@@ -609,6 +612,99 @@ async def test_run_eval_names_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "cited prompt (v2/v3) (ran v3)" in p6.detail
 
 
+# --- LG-014-F1/S3: merging snapshots ---------------------------------------------
+
+
+def _part(
+    domain: str, *, selection: list[str] | None = None, **fp: Any
+) -> EvalSnapshot:
+    data = _snapshot_dict(
+        probes=[
+            {
+                "domain": domain,
+                "kind": "ok",
+                "final_domain": None,
+                "status_code": 200,
+                "body": "",
+                "hops": 0,
+            }
+        ],
+        searches=[
+            {
+                "query": f"{domain} overview",
+                "include_domains": [domain],
+                "result": {
+                    "query": f"{domain} overview",
+                    "documents": [],
+                    "response_time_s": 0.0,
+                },
+            }
+        ],
+        fingerprint=_fingerprint(**fp).model_dump(mode="json"),
+    )
+    if selection is not None:
+        data["selection"] = selection
+    return _validate(data)
+
+
+def test_a_legacy_snapshot_without_a_selection_still_loads() -> None:
+    assert _validate(_snapshot_dict()).selection is None
+
+
+def test_merge_unites_the_answers_and_the_selection() -> None:
+    merged = merge_snapshots(
+        [
+            _part("a.com", selection=["a.com"]),
+            _part("b.com", selection=["b.com"]),
+        ]
+    )
+
+    assert [p.domain for p in merged.probes] == ["a.com", "b.com"]
+    assert [s.query for s in merged.searches] == ["a.com overview", "b.com overview"]
+    assert merged.selection == ("a.com", "b.com")
+    assert merged.fingerprint == _fingerprint()
+
+
+def test_merge_forgets_the_selection_when_one_part_has_none() -> None:
+    merged = merge_snapshots([_part("a.com", selection=["a.com"]), _part("b.com")])
+
+    assert merged.selection is None
+
+
+def test_merge_of_one_snapshot_keeps_it() -> None:
+    only = _part("a.com", selection=["a.com"])
+
+    assert merge_snapshots([only]).probes == only.probes
+
+
+def test_merge_needs_at_least_one_snapshot() -> None:
+    with pytest.raises(SnapshotMergeError, match="no snapshots"):
+        merge_snapshots([])
+
+
+def test_merge_rejects_a_duplicate_probe() -> None:
+    with pytest.raises(SnapshotMergeError, match=r"probe for a\.com .* snapshot 2"):
+        merge_snapshots([_part("a.com"), _part("a.com")])
+
+
+def test_merge_rejects_a_duplicate_search_on_its_own() -> None:
+    other = _part("b.com")
+    clash = _validate(
+        _snapshot_dict(
+            probes=[],
+            searches=[s.model_dump(mode="json") for s in _part("a.com").searches],
+        )
+    )
+
+    with pytest.raises(SnapshotMergeError, match=r"search 'a\.com overview'"):
+        merge_snapshots([_part("a.com"), other, clash])
+
+
+def test_merge_rejects_other_retrieval_settings_and_names_them() -> None:
+    with pytest.raises(SnapshotMergeError, match=r"snapshot 2 .* tavily_max_results"):
+        merge_snapshots([_part("a.com"), _part("b.com", tavily_max_results=3)])
+
+
 # --- U14-29: CLI ----------------------------------------------------------------------
 
 _REQUIRED_ENV = {
@@ -829,6 +925,313 @@ def test_replaying_an_incomplete_snapshot_lists_ten_gaps(
         "search:site0.com company overview services operations",
         "... and 2 more",
     )
+
+
+# --- LG-014-F1/S3: several snapshots and --domain -------------------------------
+
+
+def _sites(start: int, stop: int) -> list[str]:
+    return [f"site{n}.com" for n in range(start, stop)]
+
+
+def _domain_args(domains: list[str]) -> list[str]:
+    return [arg for domain in domains for arg in ("--domain", domain)]
+
+
+def _record_part(
+    name: str, domains: list[str], capsys: pytest.CaptureFixture[str]
+) -> dict[str, Any]:
+    assert _eval("--record", name, *_domain_args(domains)) == 1
+    capsys.readouterr()
+    data: dict[str, Any] = json.loads(Path(name).read_text(encoding="utf-8"))
+    return data
+
+
+def _sha(path: str) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _refused_with(
+    capsys: pytest.CaptureFixture[str], fake: _CliPipeline, *argv: str
+) -> str:
+    builds = fake.builds
+    assert _eval(*argv) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert fake.builds == builds
+    return captured.err
+
+
+def test_an_unknown_domain_exits_2(
+    fake_pipeline: _CliPipeline, capsys: pytest.CaptureFixture[str]
+) -> None:
+    err = _refused_with(
+        capsys, fake_pipeline, "--domain", "site0.com", "--domain", "nope.com"
+    )
+
+    assert "--domain is not in the labels file: nope.com" in err
+
+
+def test_a_domain_that_does_not_normalize_exits_2(
+    fake_pipeline: _CliPipeline, capsys: pytest.CaptureFixture[str]
+) -> None:
+    err = _refused_with(capsys, fake_pipeline, "--domain", "not a domain")
+
+    assert "--domain value 1 is not a valid domain" in err
+    assert "not a domain" not in err.replace(
+        "--domain value 1 is not a valid domain", ""
+    )
+
+
+@pytest.mark.parametrize(
+    "other", [("--category", "parked"), ("--limit", "2")], ids=["category", "limit"]
+)
+def test_domain_cannot_be_combined_with_category_or_limit(
+    fake_pipeline: _CliPipeline,
+    capsys: pytest.CaptureFixture[str],
+    other: tuple[str, str],
+) -> None:
+    err = _refused_with(capsys, fake_pipeline, "--domain", "site0.com", *other)
+
+    assert "--domain cannot be combined with --category or --limit" in err
+
+
+def test_domain_still_needs_a_valid_full_labels_file(
+    fake_pipeline: _CliPipeline, capsys: pytest.CaptureFixture[str]
+) -> None:
+    labels = Path("labels.toml")
+    first = labels.read_text(encoding="utf-8").split("[[case]]")
+    labels.write_text("[[case]]".join(first[:3]), encoding="utf-8")  # two cases only
+
+    err = _refused_with(capsys, fake_pipeline, "--domain", "site0.com")
+
+    assert "labels file labels.toml is invalid:" in err
+
+
+def test_domain_matches_after_normalization(
+    fake_pipeline: _CliPipeline, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _eval("--domain", "SITE0.COM.", "--domain", "https://site1.com/x") == 1
+
+    document = json.loads(capsys.readouterr().out)
+    assert document["report"]["selected_domains"] == ["site0.com", "site1.com"]
+    assert [o["domain"] for o in document["report"]["outcomes"]] == [
+        "site0.com",
+        "site1.com",
+    ]
+    assert fake_pipeline.search.calls == 4
+
+
+def test_a_filtered_record_writes_only_the_selected_cases(
+    fake_pipeline: _CliPipeline, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert (
+        _eval("--record", "part.json", *_domain_args(["site3.com", "site1.com"])) == 1
+    )
+
+    captured = capsys.readouterr()
+    assert "wrote snapshot part.json probes=2 searches=4 sha256=" in captured.err
+    data = json.loads(Path("part.json").read_text(encoding="utf-8"))
+    assert [p["domain"] for p in data["probes"]] == ["site1.com", "site3.com"]
+    assert data["selection"] == ["site1.com", "site3.com"]
+    assert json.loads(captured.out)["report"]["filtered"] is True
+
+
+def test_a_full_record_stores_every_domain_as_its_selection(
+    fake_pipeline: _CliPipeline, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = _recorded_file(capsys)
+
+    assert data["selection"] == _sites(0, 30)
+
+
+def test_a_filtered_replay_is_not_scored(
+    fake_pipeline: _CliPipeline, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _recorded_file(capsys)
+    paid = fake_pipeline.search.calls
+
+    assert _eval("--replay", "snap.json", "--domain", "site0.com") == 1
+
+    document = json.loads(capsys.readouterr().out)
+    assert document["verdict"] == {
+        "verdict": "INCOMPLETE",
+        "criteria": [],
+        "reasons": ["filtered selection: not scored"],
+        "notes": [],
+    }
+    assert document["report"]["filtered"] is True
+    assert document["report"]["selected_domains"] == ["site0.com"]
+    assert fake_pipeline.search.calls == paid
+
+
+def test_naming_every_domain_is_still_a_filtered_run(
+    fake_pipeline: _CliPipeline, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _recorded_file(capsys)
+
+    assert _eval("--replay", "snap.json", *_domain_args(_sites(0, 30))) == 1
+
+    document = json.loads(capsys.readouterr().out)
+    assert document["verdict"]["verdict"] == "INCOMPLETE"
+    assert document["report"]["filtered"] is True
+
+
+def test_replay_scores_normally_across_several_snapshots(
+    fake_pipeline: _CliPipeline, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _recorded_file(capsys)
+    assert _eval("--replay", "snap.json") == 1
+    single = json.loads(capsys.readouterr().out)
+    _record_part("a.json", _sites(0, 15), capsys)
+    _record_part("b.json", _sites(15, 30), capsys)
+    paid = fake_pipeline.search.calls
+
+    assert _eval("--replay", "a.json", "--replay", "b.json") == 1
+
+    both = json.loads(capsys.readouterr().out)
+    assert both["verdict"]["verdict"] == "FAIL"  # scored, not INCOMPLETE
+    assert both["verdict"]["criteria"] == single["verdict"]["criteria"]
+    assert both["report"]["filtered"] is False
+    assert both["report"]["selected_domains"] is None
+    assert both["report"]["outcomes"] == single["report"]["outcomes"]
+    assert both["report"]["snapshot_sha256"] is None
+    assert both["report"]["snapshots"] == [
+        {"path": "a.json", "sha256": _sha("a.json")},
+        {"path": "b.json", "sha256": _sha("b.json")},
+    ]
+    assert fake_pipeline.search.calls == paid
+
+
+def test_a_single_snapshot_replay_reports_its_digest_both_ways(
+    fake_pipeline: _CliPipeline, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _recorded_file(capsys)
+
+    assert _eval("--replay", "snap.json") == 1
+
+    report = json.loads(capsys.readouterr().out)["report"]
+    assert report["snapshot_sha256"] == _sha("snap.json")
+    assert report["snapshots"] == [{"path": "snap.json", "sha256": _sha("snap.json")}]
+
+
+def test_combined_snapshots_must_cover_every_selected_case(
+    fake_pipeline: _CliPipeline, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _record_part("a.json", _sites(0, 15), capsys)
+    _record_part("b.json", _sites(15, 29), capsys)  # site29.com is missing
+
+    err = _refused_with(
+        capsys, fake_pipeline, "--replay", "a.json", "--replay", "b.json"
+    )
+
+    assert "the snapshots do not cover the selected cases:" in err
+    assert "search:site29.com" in err
+
+
+def test_a_filtered_replay_needs_only_the_selected_cases_covered(
+    fake_pipeline: _CliPipeline, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _record_part("a.json", _sites(0, 15), capsys)
+
+    assert _eval("--replay", "a.json", "--domain", "site2.com") == 1
+
+    assert json.loads(capsys.readouterr().out)["report"]["filtered"] is True
+
+
+def test_a_case_in_two_snapshots_is_rejected(
+    fake_pipeline: _CliPipeline, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _record_part("a.json", _sites(0, 16), capsys)
+    _record_part("b.json", _sites(15, 30), capsys)  # site15.com is in both
+
+    err = _refused_with(
+        capsys, fake_pipeline, "--replay", "a.json", "--replay", "b.json"
+    )
+
+    assert (
+        "snapshots cannot be combined: the probe for site15.com is in more than "
+        "one snapshot (again in snapshot 2)" in err
+    )
+    assert _SENTINEL not in err
+
+
+def test_snapshots_recorded_with_other_settings_are_rejected(
+    fake_pipeline: _CliPipeline,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _record_part("a.json", _sites(0, 15), capsys)
+    monkeypatch.setenv("LEADGEN_PIPELINE__ENRICHMENT_QUERIES_PER_DOMAIN", "3")
+    get_settings.cache_clear()
+    _record_part("b.json", _sites(15, 30), capsys)
+
+    err = _refused_with(
+        capsys, fake_pipeline, "--replay", "a.json", "--replay", "b.json"
+    )
+
+    assert (
+        "snapshots cannot be combined: snapshot 2 was recorded with other "
+        "settings: enrichment_queries" in err
+    )
+
+
+def test_a_pinned_digest_is_checked_for_each_snapshot(
+    fake_pipeline: _CliPipeline, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _recorded_file(capsys)
+    pinned = _sha("snap.json")
+
+    assert _eval("--replay", f"snap.json@{pinned}") == 1
+    report = json.loads(capsys.readouterr().out)["report"]
+    assert report["snapshots"] == [{"path": "snap.json", "sha256": pinned}]
+
+    Path("snap.json").write_text(
+        Path("snap.json").read_text(encoding="utf-8") + "\n", encoding="utf-8"
+    )
+    err = _refused_with(capsys, fake_pipeline, "--replay", f"snap.json@{pinned}")
+
+    assert f"snapshot snap.json has changed: sha256 is {_sha('snap.json')}, " in err
+    assert f"expected {pinned}" in err
+
+
+def test_a_second_pinned_snapshot_is_checked_too(
+    fake_pipeline: _CliPipeline, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _record_part("a.json", _sites(0, 15), capsys)
+    _record_part("b.json", _sites(15, 30), capsys)
+
+    err = _refused_with(
+        capsys,
+        fake_pipeline,
+        "--replay",
+        f"a.json@{_sha('a.json')}",
+        "--replay",
+        f"b.json@{'0' * 64}",
+    )
+
+    assert "snapshot b.json has changed" in err
+
+
+def test_an_at_sign_that_is_not_a_digest_stays_part_of_the_path(
+    fake_pipeline: _CliPipeline, capsys: pytest.CaptureFixture[str]
+) -> None:
+    err = _refused_with(capsys, fake_pipeline, "--replay", "snap@old.json")
+
+    assert "cannot read snapshot snap@old.json" in err
+
+
+def test_replay_and_record_still_exclude_each_other_when_repeated(
+    fake_pipeline: _CliPipeline,
+) -> None:
+    assert _eval("--record", "a.json", "--replay", "b.json", "--replay", "c.json") == 2
+
+
+def test_the_run_help_lists_the_domain_flag(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["eval", "run", "--help"]) == 0
+    output = capsys.readouterr().out
+    assert "--domain" in output
+    assert "PATH[@SHA256]" in output
 
 
 def test_run_help_lists_the_new_flags(capsys: pytest.CaptureFixture[str]) -> None:

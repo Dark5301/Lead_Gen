@@ -18,7 +18,13 @@ docker compose run --rm -v ./eval:/eval:ro api leadgen eval run --labels /eval/l
   Progress and errors go to stderr.
 - Exit code 0 means `PASS`. Anything else (`FAIL`, `INCOMPLETE`, bad labels
   file) exits non-zero.
-- `--category C` and `--limit N` run a subset. A subset is always `INCOMPLETE`.
+- `--category C`, `--limit N` and `--domain D` (repeatable) run a subset. A subset
+  is never scored: the verdict is `INCOMPLETE` with no criteria, so a partial
+  set can never return `PASS`. The report has `filtered: true` and lists
+  `selected_domains`. `--domain` cannot be combined with `--category` or
+  `--limit`, takes any spelling `normalize_domain` accepts, and exits 2 for a
+  domain that is not in the labels file. The labels file must still be a valid
+  full set; the selection is applied after that check.
 - `eval-report*.json` is git-ignored.
 
 ## Labels file
@@ -125,6 +131,37 @@ only calls tools over Chat Completions with effort `none`. Pick the prompt with
 uv run leadgen eval run --labels eval/labels.toml \
   --replay eval/snapshots/base-YYYY-MM-DD.json > eval-report-M1-v3-a.json
 ```
+
+**Record new cases only.** After adding cases to `labels.toml`, record just those
+with one `--domain` per case, using the same retrieval settings as the base
+snapshot (3 queries per domain). The snapshot keeps only those cases and stores
+them as its `selection`.
+
+```sh
+LEADGEN_PIPELINE__ENRICHMENT_QUERIES_PER_DOMAIN=3 \
+  uv run leadgen eval run --labels eval/labels.toml \
+  --domain new-one.example --domain new-two.example \
+  --record eval/snapshots/supp-$(date +%F).json > eval-report-supp.json
+```
+
+**Replay several snapshots together.** `--replay` can be repeated. Each file is
+read and checked separately; the answers are then combined and the coverage check
+runs on the combined set, so the base snapshot and a supplement score as one
+unfiltered run.
+
+```sh
+uv run leadgen eval run --labels eval/labels.toml \
+  --replay eval/snapshots/base-YYYY-MM-DD.json \
+  --replay eval/snapshots/supp-YYYY-MM-DD.json > eval-report-M2-v4-a.json
+```
+
+- Append `@<sha256>` to a path (`--replay base.json@d851...`) to refuse the run
+  if that file's bytes have changed.
+- Exit 2 if two snapshots hold the same probe or search (a case must live in one
+  snapshot), if they were recorded with different retrieval settings, or if the
+  combined set misses a selected case.
+- The report lists every snapshot as `{path, sha256}` under `snapshots`.
+  `snapshot_sha256` is set only when exactly one snapshot was replayed.
 
 `context_sha256` of each case must be identical across all replays that use the
 same number of queries: that is the proof of identical evidence.
