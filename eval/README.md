@@ -69,6 +69,25 @@ The run stops with `INCOMPLETE` when Tavily searches exceed 3 per case or LLM
 requests exceed (1 + `LEADGEN_LLM__AGENT_RETRIES`) per case. A provider error on
 a case is reported as `ERROR` and also makes the verdict `INCOMPLETE`.
 
+### Grounding errors (L5 amendment)
+
+A case whose answer is rejected by output validation after every retry (the model
+cited text that is not in the page) ends as `ERROR` with `grounding_error: true`.
+It fails closed: no unverified quote gets through.
+
+- **One per run is tolerated.** It counts as not qualified, so it stays a miss
+  for P3 and P4 (it is in the recall denominator and never counts as `QUALIFIED`).
+  It is listed under `verdict.notes` and does not stop a `PASS`.
+- **Two or more** make the run `INCOMPLETE`. So does any other provider error.
+- P5 stays at zero and a config still needs `PASS` on 2 of 2 runs.
+- **Triage each one.** Compare the quote the model gave with the page text. If the
+  text does contain it and only quote marks, dashes or whitespace differ, the
+  matcher (`normalize_for_match`) is at fault: fix it with a unit test, then repeat
+  the run. Otherwise the model is at fault. Do not raise
+  `LEADGEN_LLM__AGENT_RETRIES` and do not add a retry layer.
+- In production, a sustained rate above 3% of the leads that reach the LLM calls
+  for investigation. Affected leads can be recovered with an operator reset.
+
 ## Record once, replay many
 
 Compare prompts and models on identical evidence. `--record PATH` runs the normal

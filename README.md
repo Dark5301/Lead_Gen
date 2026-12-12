@@ -429,7 +429,9 @@ docker compose run --rm -v ./eval:/eval:ro api \
   `0` means `PASS`. `FAIL` and `INCOMPLETE` exit non-zero.
 - Only cases marked `reviewed = true` are scored. Any unreviewed case, any
   subset run (`--category` / `--limit`), any provider error, or going over the
-  per-case cost guard makes the verdict `INCOMPLETE`.
+  per-case cost guard makes the verdict `INCOMPLETE`. One exception: a single
+  case per run whose answer fails the quote check after all retries is
+  tolerated and counted as not qualified (see `eval/README.md`).
 - Pass criteria P1–P7 cover identity failures, recall ≥ 0.70, precision ≥ 0.80,
   no qualified directories or placeholder sites, ≥ 90% first-party quotes, and
   company names without legal suffixes.

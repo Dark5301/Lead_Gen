@@ -21,7 +21,7 @@ from pydantic import (
 )
 
 from leadgen.domain.enums import LeadStatus
-from leadgen.domain.errors import DomainError
+from leadgen.domain.errors import DomainError, UpstreamError
 from leadgen.domain.schemas import (
     CITED_PROMPT_VERSIONS,
     CompanyQualificationV2,
@@ -93,6 +93,13 @@ RECALL_MIN: Final[float] = 0.70
 PRECISION_MIN: Final[float] = 0.80
 FIRST_PARTY_MIN: Final[float] = 0.90
 SEARCH_BUDGET_PER_CASE: Final[int] = 3
+
+# L5 amendment (LG-014-F1/S2): one answer the grounding check rejects after the
+# retries is tolerated per run. It stays a miss for P3 and P4 (it is never
+# QUALIFIED); every other provider error still makes the verdict INCOMPLETE.
+GROUNDING_ERRORS_MAX: Final[int] = 1
+_GROUNDING_SERVICE: Final[str] = "llm"
+_GROUNDING_ERROR_TYPE: Final[str] = "UnexpectedModelBehavior"
 
 
 class _Model(BaseModel):
@@ -177,6 +184,9 @@ class CaseOutcome(_Model):
     company_name: str | None
     # Hash of the evidence shown to the model; equal hashes mean equal evidence.
     context_sha256: str | None = None
+    # True for an ERROR where the model's answer was rejected by output
+    # validation after the retries (never carries a status code or a message).
+    grounding_error: bool = False
 
 
 class EvalReport(_Model):
@@ -203,6 +213,8 @@ class EvalVerdict(_Model):
     verdict: VerdictName
     criteria: list[Criterion]
     reasons: list[str]
+    # What the verdict tolerated: visible, but it does not stop a PASS.
+    notes: list[str] = Field(default_factory=list)
 
 
 def _searches_for(failure: AssessmentFailed, queries: int) -> int:
@@ -215,6 +227,14 @@ def _quote_counts(done: AssessmentDone) -> tuple[int, int]:
     if isinstance(q, CompanyQualificationV2):
         return len(q.source_quotes), sum(s.is_first_party for s in q.source_quotes)
     return len(q.source_quotes), 0
+
+
+def _is_grounding_error(exc: DomainError) -> bool:
+    return (
+        isinstance(exc, UpstreamError)
+        and exc.service == _GROUNDING_SERVICE
+        and exc.error_type == _GROUNDING_ERROR_TYPE
+    )
 
 
 def _outcome_of(case: EvalCase, status: CaseStatus, **fields: object) -> CaseOutcome:
@@ -261,7 +281,14 @@ async def run_eval(
         except DomainError as exc:
             # A provider failure says nothing about the domain; it is reported
             # as ERROR and keeps the verdict from passing.
-            outcomes.append(_outcome_of(case, "ERROR", error_type=type(exc).__name__))
+            outcomes.append(
+                _outcome_of(
+                    case,
+                    "ERROR",
+                    error_type=type(exc).__name__,
+                    grounding_error=_is_grounding_error(exc),
+                )
+            )
             searches += queries
         else:
             if isinstance(assessment, AssessmentFailed):
@@ -418,9 +445,23 @@ def score(report: EvalReport) -> EvalVerdict:
     unreviewed = sum(1 for o in report.outcomes if not o.reviewed)
     if unreviewed:
         reasons.append(f"{unreviewed} unreviewed cases")
-    errors = sum(1 for o in report.outcomes if o.status == "ERROR")
-    if errors:
-        reasons.append(f"{errors} cases ended in a provider error")
+    errored = [o for o in report.outcomes if o.status == "ERROR"]
+    grounding = [o for o in errored if o.grounding_error]
+    other_errors = len(errored) - len(grounding)
+    if other_errors:
+        reasons.append(f"{other_errors} cases ended in a provider error")
+    notes: list[str] = []
+    if len(grounding) > GROUNDING_ERRORS_MAX:
+        reasons.append(
+            f"{len(grounding)} cases failed output grounding "
+            f"(at most {GROUNDING_ERRORS_MAX} allowed)"
+        )
+    elif grounding:
+        notes.append(
+            f"{len(grounding)} grounding error allowed "
+            f"(at most {GROUNDING_ERRORS_MAX}), counted as not qualified: "
+            + ", ".join(o.domain for o in grounding)
+        )
     if report.aborted is not None:
         reasons.append(f"aborted: {report.aborted}")
     if len(report.outcomes) < report.cases_planned:
@@ -435,12 +476,13 @@ def score(report: EvalReport) -> EvalVerdict:
         verdict = "PASS"
     else:
         verdict = "FAIL"
-    return EvalVerdict(verdict=verdict, criteria=criteria, reasons=reasons)
+    return EvalVerdict(verdict=verdict, criteria=criteria, reasons=reasons, notes=notes)
 
 
 __all__ = [
     "CATEGORIES",
     "CATEGORY_EXPECTATION",
+    "GROUNDING_ERRORS_MAX",
     "IDENTITY_ERRORS",
     "MIN_CASES",
     "QUOTAS",

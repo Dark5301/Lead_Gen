@@ -6,7 +6,7 @@ from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 from pydantic import ValidationError
@@ -31,6 +31,7 @@ from leadgen.services.assessment import (
 from leadgen.services.deps import PipelineDeps
 from leadgen.services.evaluation import (
     CATEGORY_EXPECTATION,
+    GROUNDING_ERRORS_MAX,
     QUOTAS,
     CaseOutcome,
     EvalCase,
@@ -223,6 +224,7 @@ def _outcome(
     total: int = 0,
     name: str | None = None,
     reviewed: bool = True,
+    grounding_error: bool = False,
 ) -> CaseOutcome:
     expected, expected_error = CATEGORY_EXPECTATION[category]  # type: ignore[index]
     return CaseOutcome.model_validate(
@@ -238,6 +240,7 @@ def _outcome(
             "quotes_total": total,
             "quotes_first_party": first_party,
             "company_name": name,
+            "grounding_error": grounding_error,
         }
     )
 
@@ -434,6 +437,85 @@ def test_a_filtered_or_partial_or_errored_or_aborted_run_is_incomplete() -> None
     assert any("provider error" in r for r in verdict.reasons)
 
 
+# --- L5 amendment: one grounding error per run (LG-014-F1/S2) ------------------
+
+
+def _grounding(domain: str, category: str = "positive_target") -> CaseOutcome:
+    return _outcome(
+        domain, category, "ERROR", error_type="UpstreamError", grounding_error=True
+    )
+
+
+def test_one_grounding_error_is_tolerated_and_counts_as_a_miss() -> None:
+    outcomes = _good_outcomes()
+    outcomes[0] = _grounding("p0.com")
+
+    verdict = score(_report(outcomes))
+
+    assert verdict.verdict == "PASS"
+    assert verdict.reasons == []
+    assert len(verdict.notes) == 1
+    assert "p0.com" in verdict.notes[0]
+    # Not qualified: it stays in the recall denominator.
+    p3 = next(c for c in verdict.criteria if c.id == "P3")
+    assert "(9/10)" in p3.detail
+
+
+def test_a_grounding_error_can_still_fail_recall() -> None:
+    outcomes = _good_outcomes()
+    outcomes[0] = _grounding("p0.com")
+    for i in (1, 2, 3):
+        outcomes[i] = _outcome(f"p{i}.com", "positive_target", "DISQUALIFIED")
+
+    verdict = score(_report(outcomes))
+
+    assert verdict.verdict == "FAIL"
+    assert not _passed(verdict)["P3"]
+
+
+def test_two_grounding_errors_make_the_run_incomplete() -> None:
+    outcomes = _good_outcomes()
+    outcomes[0] = _grounding("p0.com")
+    outcomes[1] = _grounding("p1.com")
+
+    verdict = score(_report(outcomes))
+
+    assert verdict.verdict == "INCOMPLETE"
+    assert verdict.reasons == ["2 cases failed output grounding (at most 1 allowed)"]
+    assert verdict.notes == []
+
+
+def test_another_provider_error_still_makes_the_run_incomplete() -> None:
+    outcomes = _good_outcomes()
+    outcomes[0] = _grounding("p0.com")
+    outcomes[1] = _outcome(
+        "p1.com", "positive_target", "ERROR", error_type="UpstreamError"
+    )
+
+    verdict = score(_report(outcomes))
+
+    assert verdict.verdict == "INCOMPLETE"
+    assert verdict.reasons == ["1 cases ended in a provider error"]
+
+
+def test_a_grounding_error_never_excuses_a_leaked_category() -> None:
+    outcomes = _good_outcomes()
+    outcomes[0] = _grounding("p0.com")
+    outcomes.append(
+        _outcome("leak.com", "blog_media", "QUALIFIED", first_party=2, total=2)
+    )
+
+    verdict = score(_report(outcomes))
+
+    assert verdict.verdict == "FAIL"
+    assert not _passed(verdict)["P5"]
+    assert GROUNDING_ERRORS_MAX == 1
+
+
+def test_a_run_without_errors_has_no_notes() -> None:
+    assert score(_report(_good_outcomes())).notes == []
+
+
 def test_a_group_without_reviewed_cases_fails_its_criterion() -> None:
     only_directories = [_outcome("d.com", "directory", "DISQUALIFIED")]
 
@@ -601,6 +683,34 @@ async def test_run_eval_reports_a_provider_error_and_continues(
     assert report.outcomes[0].error_type == "UpstreamError"
     assert "503" not in report.model_dump_json()
     assert score(report).verdict == "INCOMPLETE"
+
+
+@pytest.mark.parametrize(
+    ("service", "error_type", "expected"),
+    [
+        ("llm", "UnexpectedModelBehavior", True),
+        ("llm", "RateLimitError", False),
+        ("tavily", "UnexpectedModelBehavior", False),
+    ],
+)
+async def test_run_eval_flags_only_output_rejections_as_grounding_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    service: Literal["llm", "tavily"],
+    error_type: str,
+    expected: bool,
+) -> None:
+    def answer(domain: NormalizedDomain) -> Assessment | Exception:
+        return UpstreamError(
+            service=service, retryable=False, status_code=429, error_type=error_type
+        )
+
+    _patch_assess(monkeypatch, answer)
+
+    report = await run_eval(_deps(), _cases(("a.com", "positive_target")))
+
+    assert report.outcomes[0].status == "ERROR"
+    assert report.outcomes[0].grounding_error is expected
+    assert "429" not in report.model_dump_json()
 
 
 async def test_run_eval_aborts_when_llm_requests_exceed_the_guard(
