@@ -29,9 +29,9 @@ _SHA256 = {
     "qualification_v3.md": (
         "9485306076df10656dfa9977c64845fdac4bdd57980218a08d2135d4dc122db9"
     ),
-    # LG-014-F1/S4 (new file; v3 above stays immutable).
+    # LG-014-F1/S4, bands restored to v3 in S4b (new file; v3 above stays immutable).
     "qualification_v4.md": (
-        "4e24d240b7ded5d60186b2f50f26bdfb1ab38f6c8e4c7e2d15dd56464d680ae0"
+        "d869cf921e2d9c1573c762fb837c342f24544e55f86c7544835dfb9d30a494c1"
     ),
 }
 
@@ -137,6 +137,12 @@ def test_v4_is_a_new_file_and_v3_is_untouched() -> None:
     # Everything outside the caps and the band line is still the v3 text.
     assert v4.split("# Rubric")[0] == v3.split("# Rubric")[0]
     assert v4.split("Consistency rules:")[1] == v3.split("Consistency rules:")[1]
+    # The segment acts only through the cap-4 clause: a band needs no positive
+    # evidence of it, so missing evidence never holds a score down.
+    assert (
+        v4.split("Bands:")[1].split("Consistency rules:")[0]
+        == v3.split("Bands:")[1].split("Consistency rules:")[0]
+    )
 
 
 def test_v4_has_no_size_or_location_cap() -> None:

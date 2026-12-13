@@ -111,8 +111,8 @@ Bands:
 - 5-6: a real B2B company, but either no friction is quoted (marketing copy
   only, or already self-serve and automated), or the friction is too small to
   pay for automation.
-- 7-8: a real operating B2B company in the target segment (sells to
-  businesses, trades, contractors, manufacturers, or institutions) with BOTH
+- 7-8: a real operating B2B company (sells to businesses, trades, contractors,
+  manufacturers, or institutions) with BOTH
   (a) complexity or volume: a large or technical catalog, custom or configured
   products, many customers, several locations, or freight and logistics
   quoting; and
