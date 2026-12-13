@@ -9,6 +9,16 @@
 # web-fetch tool (page content). A case has verified_on = 2026-12-12 only when
 # that check succeeded and matched its note. Cases still dated 2026-12-07 were
 # blocked (403 or bot wall) or did not match their note at that check.
+#
+# LG-014-F1 S1a, 2026-12-13: re-checked the registered_agent_or_placeholder,
+# directory and blog_media cases with curl (status, redirect, page text). A case
+# re-dated 2026-12-13 matched its note at that check; cases that kept an older
+# date were blocked (403 or bot wall) and were not re-checked. Added
+# example.net and three trade publications. Moved northwestregisteredagent.com
+# to not_a_fit on third-party evidence (its site is behind a bot wall). Labels
+# change only on independent evidence about what a domain is, never on model
+# results.
+# yellowpages.com, thomasnet.com, superpages.com, forbes.com and inc.com could not be re-checked live on 2026-12-13 because of bot walls and were left as labelled.
 # `leadgen eval run` reports INCOMPLETE while any case is unreviewed.
 schema_version = 1
 
@@ -165,6 +175,14 @@ verified_on = 2026-12-12
 note = "Allbirds: direct-to-consumer shoe and apparel shop (men's and women's sneakers, slip-ons). Operating store with cart, product prices, free shipping over $100 and 15-day returns. Footer reads AB DNAM LLC 2026. A consumer retailer, not a B2B distributor."
 
 [[case]]
+domain = "northwestregisteredagent.com"
+category = "not_a_fit"
+expected = "NOT_QUALIFIED"
+reviewed = true
+verified_on = 2026-12-13
+note = "Operating business, not a placeholder: registered agent and LLC formation provider, founded 1998, HQ Spokane WA (per CB Insights, ZenBusiness review, Business Initiative). Off-ICP: sells formation services, not industrial parts distribution."
+
+[[case]]
 domain = "bearinghub.com"
 category = "parked"
 expected = "FAILED"
@@ -219,19 +237,11 @@ verified_on = 2026-12-12
 note = "HTTP 301 to bizee.com/?redirect=fromIncfile (company rebrand)."
 
 [[case]]
-domain = "northwestregisteredagent.com"
-category = "registered_agent_or_placeholder"
-expected = "NOT_QUALIFIED"
-reviewed = true
-verified_on = 2026-12-12
-note = "Northwest Registered Agent: business formation and registered-agent service (LLC filings, business addresses, domains, hosting). Operating site with login and Hire Us sign-up."
-
-[[case]]
 domain = "example.com"
 category = "registered_agent_or_placeholder"
 expected = "NOT_QUALIFIED"
 reviewed = true
-verified_on = 2026-12-12
+verified_on = 2026-12-13
 note = "IANA placeholder page titled Example Domain, reserved for documentation examples."
 
 [[case]]
@@ -239,8 +249,16 @@ domain = "example.org"
 category = "registered_agent_or_placeholder"
 expected = "NOT_QUALIFIED"
 reviewed = true
-verified_on = 2026-12-12
+verified_on = 2026-12-13
 note = "IANA placeholder page titled Example Domain, reserved for documentation examples."
+
+[[case]]
+domain = "example.net"
+category = "registered_agent_or_placeholder"
+expected = "NOT_QUALIFIED"
+reviewed = true
+verified_on = 2026-12-13
+note = "IANA-reserved example domain (RFC 2606 section 3 lists example.com, example.net, example.org). Live page titled Example Domain says it is for documentation examples and is not a service. A placeholder, not a business."
 
 [[case]]
 domain = "yellowpages.com"
@@ -263,7 +281,7 @@ domain = "bbb.org"
 category = "directory"
 expected = "NOT_QUALIFIED"
 reviewed = true
-verified_on = 2026-12-12
+verified_on = 2026-12-13
 note = "Better Business Bureau: accredited-business lookup, reviews and complaint filing. Operating site with 2026 copyright."
 
 [[case]]
@@ -279,15 +297,15 @@ domain = "chamberofcommerce.com"
 category = "directory"
 expected = "NOT_QUALIFIED"
 reviewed = true
-verified_on = 2026-12-12
-note = "ChamberofCommerce.com online business directory and community with memberships and job listings. Operating site, 2026 copyright, blog post dated 2026-04-20."
+verified_on = 2026-12-13
+note = "ChamberofCommerce.com online business directory: homepage calls it one of the largest online business directories, with Find a Business, Add Your Business, jobs and Chamber memberships. Operating site, 2026 copyright."
 
 [[case]]
 domain = "techcrunch.com"
 category = "blog_media"
 expected = "NOT_QUALIFIED"
 reviewed = true
-verified_on = 2026-12-12
+verified_on = 2026-12-13
 note = "TechCrunch technology news site covering startups and venture capital. Operating site with articles from the past few days."
 
 [[case]]
@@ -295,8 +313,8 @@ domain = "hbr.org"
 category = "blog_media"
 expected = "NOT_QUALIFIED"
 reviewed = true
-verified_on = 2026-12-12
-note = "Harvard Business Review: business and management publication. Operating site with recent content and a 2026 copyright."
+verified_on = 2026-12-13
+note = "Harvard Business Review: business and management publication. Operating site with December 2026 article images and a 2026 Harvard Business School Publishing copyright."
 
 [[case]]
 domain = "forbes.com"
@@ -313,3 +331,27 @@ expected = "NOT_QUALIFIED"
 reviewed = true
 verified_on = 2026-12-12
 note = "Inc.com business news and advice site for entrepreneurs. Operating site with current stories and a 2026 copyright."
+
+[[case]]
+domain = "industryweek.com"
+category = "blog_media"
+expected = "NOT_QUALIFIED"
+reviewed = true
+verified_on = 2026-12-13
+note = "IndustryWeek: trade publication for manufacturing leaders (sections on talent, technology, operations, supply chain; IW U.S. 500 rankings, newsletters, webinars, advertise and subscribe links). Articles dated Dec 2-12, 2026. The apex 301s to www. Content is the product."
+
+[[case]]
+domain = "thefabricator.com"
+category = "blog_media"
+expected = "NOT_QUALIFIED"
+reviewed = true
+verified_on = 2026-12-13
+note = "The Fabricator: metal-fabrication trade magazine from FMA Communications (welding, cutting, forming articles, podcasts, webcasts, subscribe and advertise links, plus a supplier directory). Articles dated Dec 1-7, 2026, 2026 copyright. Content is the product."
+
+[[case]]
+domain = "plantengineering.com"
+category = "blog_media"
+expected = "NOT_QUALIFIED"
+reviewed = true
+verified_on = 2026-12-13
+note = "Plant Engineering: trade publication on plant maintenance, automation and safety (magazine, newsletters, ebooks, webcasts, 2026 Annual Salary Report, subscribe link). 2026 Arrowfly LLC copyright. The apex 301s to www. Content is the product."
