@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from leadgen.agents.deps import QualificationDeps
@@ -73,10 +74,18 @@ def _clean_company_name(q: StoredQualification) -> StoredQualification:
     return type(q).model_validate(q.model_dump() | {"company_name": cleaned})
 
 
-async def assess_domain(deps: PipelineDeps, domain: NormalizedDomain) -> Assessment:
+async def assess_domain(
+    deps: PipelineDeps,
+    domain: NormalizedDomain,
+    *,
+    on_evidence: Callable[[QualificationDeps], None] | None = None,
+) -> Assessment:
     """
     Judge one domain end to end. Reads and calls providers; never touches the
     database, so the evaluation suite can run it without writing anything.
+
+    ``on_evidence`` is handed the evidence the model is about to see. Only the
+    evaluation suite uses it; production callers leave it unset.
     """
     settings = deps.settings
     pipeline_cfg = settings.pipeline
@@ -118,6 +127,8 @@ async def assess_domain(deps: PipelineDeps, domain: NormalizedDomain) -> Assessm
         documents=selected,
         min_source_quotes=settings.qualification.min_source_quotes,
     )
+    if on_evidence is not None:
+        on_evidence(qdeps)
 
     stored: StoredQualification
     async with deps.llm_semaphore:

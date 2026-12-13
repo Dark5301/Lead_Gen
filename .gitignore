@@ -32,3 +32,4 @@ frontend/*.tsbuildinfo
 !tests/gate/compose.env
 !tests/gate/ui.env
 eval/snapshots/
+eval/rejections/

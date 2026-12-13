@@ -221,6 +221,15 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
         err("--force only applies with --record")
         return EXIT_USAGE
 
+    dump_dir: Path | None = None
+    if args.dump_rejections is not None:
+        dump_dir = Path(args.dump_rejections)
+        try:
+            dump_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            err(f"cannot create the rejection dump directory {dump_dir}")
+            return EXIT_USAGE
+
     source: EvalSource = "live"
     record_path: Path | None = None
     snapshot: EvalSnapshot | None = None
@@ -260,9 +269,15 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
             snapshot_sha256=refs[0].sha256 if len(refs) == 1 else None,
             snapshots=refs,
             selected_domains=[case.domain for case in cases] if filtered else None,
+            dump_dir=dump_dir,
         )
     finally:
         await close_pipeline_deps(deps)
+
+    if dump_dir is not None:
+        # Counts only: the dumps hold page text and stay in their directory.
+        rejected = sum(outcome.grounding_error for outcome in report.outcomes)
+        err(f"rejection dumps written: {rejected} in {dump_dir}")
 
     write_failed = False
     if record_path is not None:
@@ -329,5 +344,15 @@ def register(commands: Subparsers) -> None:
         "--force",
         action="store_true",
         help="with --record: overwrite an existing snapshot",
+    )
+    runner.add_argument(
+        "--dump-rejections",
+        metavar="DIR",
+        default=None,
+        help=(
+            "write DIR/<domain>.json for each answer the output validation "
+            "rejected: the submitted quotes next to the text they were checked "
+            "against (holds page text; never goes into the report)"
+        ),
     )
     runner.set_defaults(handler=run)

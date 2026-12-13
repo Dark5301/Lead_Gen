@@ -19,7 +19,10 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic_ai import capture_run_messages
+from pydantic_ai.messages import ModelMessage
 
+from leadgen.agents.deps import QualificationDeps
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import DomainError, UpstreamError
 from leadgen.domain.schemas import (
@@ -27,8 +30,18 @@ from leadgen.domain.schemas import (
     CompanyQualificationV2,
     NormalizedDomain,
 )
-from leadgen.services.assessment import AssessmentDone, AssessmentFailed, assess_domain
+from leadgen.services.assessment import (
+    Assessment,
+    AssessmentDone,
+    AssessmentFailed,
+    assess_domain,
+)
 from leadgen.services.deps import PipelineDeps
+from leadgen.services.eval_rejections import (
+    build_rejection_dump,
+    has_output_retry,
+    write_rejection_dump,
+)
 from leadgen.utils.domains import normalize_domain
 from leadgen.utils.text import strip_legal_suffix
 
@@ -94,9 +107,11 @@ PRECISION_MIN: Final[float] = 0.80
 FIRST_PARTY_MIN: Final[float] = 0.90
 SEARCH_BUDGET_PER_CASE: Final[int] = 3
 
-# L5 amendment (LG-014-F1/S2): one answer the grounding check rejects after the
+# L5 amendment (LG-014-F1/S2): one answer the output validation rejects after the
 # retries is tolerated per run. It stays a miss for P3 and P4 (it is never
-# QUALIFIED); every other provider error still makes the verdict INCOMPLETE.
+# QUALIFIED); every other provider error still makes the verdict INCOMPLETE. Since
+# S3b an error counts only when the run really asked the model to redo its answer
+# to the output tool; an empty reply or a refusal does not.
 GROUNDING_ERRORS_MAX: Final[int] = 1
 _GROUNDING_SERVICE: Final[str] = "llm"
 _GROUNDING_ERROR_TYPE: Final[str] = "UnexpectedModelBehavior"
@@ -243,12 +258,28 @@ def _quote_counts(done: AssessmentDone) -> tuple[int, int]:
     return len(q.source_quotes), 0
 
 
-def _is_grounding_error(exc: DomainError) -> bool:
+def _is_grounding_error(exc: DomainError, messages: Sequence[ModelMessage]) -> bool:
     return (
         isinstance(exc, UpstreamError)
         and exc.service == _GROUNDING_SERVICE
         and exc.error_type == _GROUNDING_ERROR_TYPE
+        and has_output_retry(messages)
     )
+
+
+async def _assess_case(
+    deps: PipelineDeps, domain: NormalizedDomain
+) -> tuple[Assessment | DomainError, list[ModelMessage], QualificationDeps | None]:
+    """Run one case and keep the model conversation, which only a failure needs."""
+    evidence: list[QualificationDeps] = []
+    with capture_run_messages() as messages:
+        try:
+            result: Assessment | DomainError = await assess_domain(
+                deps, domain, on_evidence=evidence.append
+            )
+        except DomainError as exc:
+            result = exc
+    return result, list(messages), (evidence[0] if evidence else None)
 
 
 def _outcome_of(case: EvalCase, status: CaseStatus, **fields: object) -> CaseOutcome:
@@ -279,8 +310,15 @@ async def run_eval(
     snapshot_sha256: str | None = None,
     snapshots: Sequence[SnapshotRef] = (),
     selected_domains: Sequence[NormalizedDomain] | None = None,
+    dump_dir: Path | None = None,
 ) -> EvalReport:
-    """Assess every case in order. Never touches the database."""
+    """
+    Assess every case in order. Never touches the database.
+
+    With ``dump_dir``, each case that ends as a grounding error also gets
+    ``<domain>.json`` there (the submitted quotes next to the checked text). The
+    dump never enters the report.
+    """
     settings = deps.settings
     queries = settings.pipeline.enrichment_queries_per_domain
     max_searches = SEARCH_BUDGET_PER_CASE * len(cases)
@@ -292,21 +330,28 @@ async def run_eval(
     aborted: str | None = None
 
     for case in cases:
-        try:
-            assessment = await assess_domain(deps, case.domain)
-        except DomainError as exc:
+        result, messages, evidence = await _assess_case(deps, case.domain)
+        if isinstance(result, DomainError):
             # A provider failure says nothing about the domain; it is reported
             # as ERROR and keeps the verdict from passing.
+            grounding = _is_grounding_error(result, messages)
+            if grounding and dump_dir is not None and evidence is not None:
+                write_rejection_dump(
+                    dump_dir,
+                    case.domain,
+                    build_rejection_dump(case.domain, messages, evidence),
+                )
             outcomes.append(
                 _outcome_of(
                     case,
                     "ERROR",
-                    error_type=type(exc).__name__,
-                    grounding_error=_is_grounding_error(exc),
+                    error_type=type(result).__name__,
+                    grounding_error=grounding,
                 )
             )
             searches += queries
         else:
+            assessment = result
             if isinstance(assessment, AssessmentFailed):
                 searches += _searches_for(assessment, queries)
                 outcomes.append(
@@ -449,7 +494,8 @@ def score(report: EvalReport) -> EvalVerdict:
         and total_quotes > 0
         and share >= FIRST_PARTY_MIN,
         f"first-party share {share:.2f} ({first_party_quotes}/{total_quotes}) "
-        f"needs >= {FIRST_PARTY_MIN:.2f} with a cited prompt (v2/v3) "
+        f"needs >= {FIRST_PARTY_MIN:.2f} with a cited prompt "
+        f"({'/'.join(sorted(CITED_PROMPT_VERSIONS))}) "
         f"(ran {report.prompt_version})",
     )
 

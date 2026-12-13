@@ -410,7 +410,7 @@ data.
 | `leadgen budget halt\|resume --meter <tavily\|llm\|hunter_search\|hunter_verify>` | Stops spending on a meter for the rest of today, or lifts that halt. |
 | `leadgen contacts backfill [--run-id ID] [--min-score N] [--limit N] [--dry-run \| --yes]` | Searches for contacts on qualified leads that never had a search. |
 | `leadgen contacts purge [--dry-run]` | Deletes contacts older than `LEADGEN_CONTACTS__RETENTION_DAYS`. This also runs daily as `purge_contacts`. |
-| `leadgen eval run --labels <file> [--category C \| --limit N \| --domain D ...] [--record PATH \| --replay PATH[@SHA256] ...]` | Runs the evaluation suite (below). A selection (`--category`, `--limit`, `--domain`) is never scored. `--replay` can be repeated. |
+| `leadgen eval run --labels <file> [--category C \| --limit N \| --domain D ...] [--record PATH \| --replay PATH[@SHA256] ...]` | Runs the evaluation suite (below). A selection (`--category`, `--limit`, `--domain`) is never scored. `--replay` can be repeated. `--dump-rejections DIR` writes one file per rejected answer for triage. |
 
 ### Pre-outreach evaluation
 

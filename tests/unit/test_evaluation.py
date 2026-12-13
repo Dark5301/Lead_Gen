@@ -611,7 +611,9 @@ def _patch_assess(
 ) -> list[NormalizedDomain]:
     seen: list[NormalizedDomain] = []
 
-    async def fake(deps: PipelineDeps, domain: NormalizedDomain) -> Assessment:
+    async def fake(
+        deps: PipelineDeps, domain: NormalizedDomain, **_: object
+    ) -> Assessment:
         seen.append(domain)
         result = answer(domain)
         if isinstance(result, Exception):
@@ -697,12 +699,14 @@ async def test_run_eval_reports_a_provider_error_and_continues(
 @pytest.mark.parametrize(
     ("service", "error_type", "expected"),
     [
-        ("llm", "UnexpectedModelBehavior", True),
+        # A rejected output needs a validator retry in the message history, which
+        # only a real agent run produces: see tests/unit/test_eval_rejections.py.
+        ("llm", "UnexpectedModelBehavior", False),
         ("llm", "RateLimitError", False),
         ("tavily", "UnexpectedModelBehavior", False),
     ],
 )
-async def test_run_eval_flags_only_output_rejections_as_grounding_errors(
+async def test_run_eval_does_not_flag_other_provider_errors_as_grounding(
     monkeypatch: pytest.MonkeyPatch,
     service: Literal["llm", "tavily"],
     error_type: str,
@@ -980,3 +984,83 @@ def test_no_cases_selected_exits_2(
 
     assert cli.main(["eval", "run", "--labels", str(path), "--limit", "0"]) == 2
     assert "no cases selected" in capsys.readouterr().err
+
+
+def _patched_cli(
+    monkeypatch: pytest.MonkeyPatch, seen: dict[str, Any], *, rejected: int = 0
+) -> None:
+    async def fake_build(settings: Any, **kwargs: Any) -> object:
+        return SimpleNamespace(settings=settings)
+
+    async def fake_close(deps: object) -> None:
+        return None
+
+    async def fake_run(
+        deps: Any, cases: Any, *, dump_dir: Path | None = None, **_: Any
+    ) -> EvalReport:
+        seen["dump_dir"] = dump_dir
+        outcomes = _good_outcomes()
+        for index in range(rejected):
+            outcomes[index] = _outcome(
+                f"p{index}.com",
+                "positive_target",
+                "ERROR",
+                grounding_error=True,
+            )
+        return _report(outcomes)
+
+    monkeypatch.setattr(eval_command, "build_pipeline_deps", fake_build)
+    monkeypatch.setattr(eval_command, "close_pipeline_deps", fake_close)
+    monkeypatch.setattr(eval_command, "run_eval", fake_run)
+
+
+def test_dump_rejections_creates_the_directory_and_passes_it_on(
+    cli_env: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _write_labels(cli_env / "labels.toml", _full_cases())
+    seen: dict[str, Any] = {}
+    _patched_cli(monkeypatch, seen, rejected=1)
+    target = cli_env / "eval" / "rejections" / "run1"
+
+    cli.main(["eval", "run", "--labels", str(path), "--dump-rejections", str(target)])
+
+    captured = capsys.readouterr()
+    assert target.is_dir()
+    assert seen["dump_dir"] == target
+    assert f"rejection dumps written: 1 in {target}" in captured.err
+    assert str(target) not in captured.out
+
+
+def test_without_the_flag_no_dump_directory_is_passed(
+    cli_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _write_labels(cli_env / "labels.toml", _full_cases())
+    seen: dict[str, Any] = {}
+    _patched_cli(monkeypatch, seen)
+
+    cli.main(["eval", "run", "--labels", str(path)])
+
+    assert seen["dump_dir"] is None
+
+
+def test_an_unusable_dump_directory_exits_2_before_any_work(
+    cli_env: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _write_labels(cli_env / "labels.toml", _full_cases())
+    seen: dict[str, Any] = {}
+    _patched_cli(monkeypatch, seen)
+    blocker = cli_env / "a-file"
+    blocker.write_text("x", encoding="utf-8")
+
+    code = cli.main(
+        ["eval", "run", "--labels", str(path), "--dump-rejections", str(blocker)]
+    )
+
+    assert code == 2
+    assert "cannot create the rejection dump directory" in capsys.readouterr().err
+    assert "dump_dir" not in seen
+
+
+def test_the_run_help_lists_dump_rejections(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["eval", "run", "--help"]) == 0
+    assert "--dump-rejections" in capsys.readouterr().out

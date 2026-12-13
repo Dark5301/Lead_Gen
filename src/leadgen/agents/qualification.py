@@ -1,3 +1,5 @@
+from typing import Final
+
 from pydantic_ai import Agent, ModelRetry, RunContext, ToolOutput
 from pydantic_ai.models import Model
 
@@ -16,12 +18,16 @@ from leadgen.domain.schemas import (
 )
 from leadgen.utils.text import quote_in_context
 
+# The one output tool of every qualification agent; the evaluation suite reads it
+# back from the message history to tell a rejected answer from other failures.
+QUALIFICATION_OUTPUT_TOOL: Final[str] = "submit_qualification"
+
 
 def build_qualification_agent(
     cfg: LLMConfig, prompt: str
 ) -> Agent[QualificationDeps, CompanyQualification]:
     agent = Agent(
-        output_type=ToolOutput(CompanyQualification, name="submit_qualification"),
+        output_type=ToolOutput(CompanyQualification, name=QUALIFICATION_OUTPUT_TOOL),
         deps_type=QualificationDeps,
         instructions=prompt,
         retries=cfg.agent_retries,
@@ -83,7 +89,7 @@ def _build_cited_agent[O: CompanyQualificationV2Output](
 ) -> Agent[QualificationDeps, O]:
     """The agent behind every prompt version that cites document_index."""
     agent: Agent[QualificationDeps, O] = Agent(
-        output_type=ToolOutput(output_type, name="submit_qualification"),
+        output_type=ToolOutput(output_type, name=QUALIFICATION_OUTPUT_TOOL),
         deps_type=QualificationDeps,
         instructions=prompt,
         retries=cfg.agent_retries,
