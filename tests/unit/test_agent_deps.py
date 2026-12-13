@@ -9,7 +9,7 @@ import leadgen.agents.deps as deps_module
 from leadgen.agents.deps import DiscoveryDeps, QualificationDeps, render_context
 from leadgen.clients.tavily import SourceDocument
 from leadgen.domain.schemas import MAX_DISCOVERY_QUERIES, SectorRunRequest
-from leadgen.utils.text import normalize_for_match
+from leadgen.utils.text import normalize_for_quote, quote_in_context
 
 
 def _doc(
@@ -45,7 +45,7 @@ def test_from_documents_builds_fields(docs: list[SourceDocument]) -> None:
         domain="example.com", documents=docs, min_source_quotes=1
     )
     assert d.context == render_context(docs)
-    assert d.normalized_context == normalize_for_match(d.context)
+    assert d.normalized_context == normalize_for_quote(d.context)
     assert d.context_sha256 == hashlib.sha256(d.context.encode()).hexdigest()
     assert d.min_source_quotes == 1
 
@@ -182,3 +182,37 @@ def test_evidence_text_is_normalized_per_document_including_its_wrapper() -> Non
     assert "gamma" not in d.documents[0].normalized_text
     assert "gamma" in d.documents[1].normalized_text
     assert "alpha" not in d.documents[1].normalized_text
+
+
+_EMPHASIS_CONTEXT_SHA256 = (
+    "b316efbf479aba903ea31908bf9ace22f964a55a13fddd755215f8f651232a06"
+)
+
+
+def test_emphasis_markers_do_not_change_context_sha256() -> None:
+    """LG-014-F2: grounding normalization must not alter the rendered context."""
+    page = _doc(
+        "We offer **podcasts** and **livestreams**, __bold__ and decades of "
+        "experience** matter. Help desk:** call us"
+    )
+    d = QualificationDeps.from_documents(
+        domain="example.com", documents=[page], min_source_quotes=1
+    )
+    assert "**podcasts**" in d.context
+    assert d.context_sha256 == _EMPHASIS_CONTEXT_SHA256
+
+
+def test_emphasis_markers_are_ignored_by_both_normalized_views() -> None:
+    page = _doc(
+        "We offer **podcasts** and **livestreams**, __bold__ and decades of "
+        "experience** matter. Help desk:** call us"
+    )
+    d = QualificationDeps.from_documents(
+        domain="example.com", documents=[page], min_source_quotes=1
+    )
+    for view in (d.normalized_context, d.documents[0].normalized_text):
+        assert "*" not in view
+        assert quote_in_context("offer podcasts and livestreams", view) is True
+        assert quote_in_context("decades of experience matter", view) is True
+        assert quote_in_context("help desk: call us", view) is True
+        assert quote_in_context("offer podcasts and videos", view) is False

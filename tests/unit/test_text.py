@@ -6,7 +6,9 @@ from pydantic import TypeAdapter
 from leadgen.domain.schemas import Sha256Hex
 from leadgen.utils.text import (
     LEGAL_SUFFIXES,
+    normalize_for_compliance,
     normalize_for_match,
+    normalize_for_quote,
     quote_in_context,
     sha256_hex,
     strip_legal_suffix,
@@ -202,3 +204,53 @@ def test_the_suffix_list_is_lowercase_and_unique() -> None:
     assert all(s == s.lower() for s in LEGAL_SUFFIXES)
     assert len(set(LEGAL_SUFFIXES)) == len(LEGAL_SUFFIXES)
     assert not {"company", "group", "holdings"} & set(LEGAL_SUFFIXES)
+
+
+_EMPHASIS_PAGE = (
+    "We offer **podcasts** and __livestreams__ with decades of experience** "
+    "and help desk:** call us"
+)
+
+
+def test_normalize_for_quote_removes_emphasis_markers_and_tidies_spaces() -> None:
+    assert normalize_for_quote("  A **Bold**  word_ and __more__ * text ") == (
+        "a bold word and more text"
+    )
+    assert normalize_for_quote("***") == ""
+    assert normalize_for_quote("plain text") == normalize_for_match("plain text")
+
+
+def test_quote_written_without_markers_matches_a_page_that_has_them() -> None:
+    page = normalize_for_quote(_EMPHASIS_PAGE)
+    assert quote_in_context("offer podcasts and livestreams", page) is True
+    assert quote_in_context("decades of experience and help desk", page) is True
+    assert quote_in_context("help desk: call us", page) is True
+
+
+def test_quote_keeping_markers_matches_a_page_without_them() -> None:
+    page = normalize_for_quote("We offer podcasts and livestreams every week.")
+    assert quote_in_context("offer **podcasts** and __livestreams__", page) is True
+    assert quote_in_context("livestreams** every week", page) is True
+
+
+def test_quote_differing_by_one_word_is_still_rejected() -> None:
+    page = normalize_for_quote(_EMPHASIS_PAGE)
+    assert quote_in_context("offer podcasts and videos", page) is False
+    assert quote_in_context("offer **podcasts** or livestreams", page) is False
+
+
+def test_empty_or_marker_only_quotes_are_rejected() -> None:
+    page = normalize_for_quote(_EMPHASIS_PAGE)
+    assert quote_in_context("", page) is False
+    assert quote_in_context("   ", page) is False
+    assert quote_in_context("****", page) is False
+    assert quote_in_context("_ * __ **", page) is False
+
+
+def test_normalize_for_match_and_compliance_are_unchanged_by_emphasis_handling() -> (
+    None
+):
+    assert normalize_for_match("**Do_Not** Contact") == "**do_not** contact"
+    assert normalize_for_compliance("**Do_Not** contact_us *now*") == (
+        "do not contact us now"
+    )

@@ -94,9 +94,27 @@ def normalize_for_compliance(text: str) -> str:
     return " ".join("".join(chars).split())
 
 
+_EMPHASIS_RE: Final = re.compile(r"[*_]+")
+
+
+def normalize_for_quote(text: str) -> str:
+    """
+    Flatten text for grounding checks (quote against page text).
+
+    Runs ``normalize_for_match``, then removes markdown emphasis markers
+    (runs of ``*`` and ``_``) and collapses whitespace again. The quote and
+    the text it is checked against must both go through this function.
+    """
+    text = _EMPHASIS_RE.sub("", normalize_for_match(text))
+
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def quote_in_context(quote: str, normalized_context: str) -> bool:
-    """Check whether a quote appears in already-normalized text."""
-    norm_quote = normalize_for_match(quote)
+    """
+    Check whether a quote appears in text normalized with ``normalize_for_quote``.
+    """
+    norm_quote = normalize_for_quote(quote)
 
     if not norm_quote:
         return False

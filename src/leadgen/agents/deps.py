@@ -12,7 +12,7 @@ from leadgen.domain.schemas import (
     Sha256Hex,
 )
 from leadgen.utils.domains import normalize_domain
-from leadgen.utils.text import normalize_for_match, sha256_hex
+from leadgen.utils.text import normalize_for_quote, sha256_hex
 
 MAX_CONTEXT_CHARS: Final[int] = 60_000
 QUALIFICATION_MAX_OUTPUT_TOKENS: Final[int] = 2_000
@@ -89,7 +89,7 @@ class QualificationDeps:
         evidence = tuple(
             EvidenceDocument(
                 url=str(doc.url),
-                normalized_text=normalize_for_match(_render_document(i, doc)),
+                normalized_text=normalize_for_quote(_render_document(i, doc)),
                 is_first_party=normalize_domain(str(doc.url)) == domain,
             )
             for i, doc in enumerate(documents)
@@ -98,7 +98,7 @@ class QualificationDeps:
         return cls(
             domain=domain,
             context=context,
-            normalized_context=normalize_for_match(context),
+            normalized_context=normalize_for_quote(context),
             context_sha256=sha256_hex(context),
             min_source_quotes=min_source_quotes,
             documents=evidence,

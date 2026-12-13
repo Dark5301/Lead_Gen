@@ -193,6 +193,33 @@ async def test_a_quote_cited_to_its_real_document_passes(
     assert run.requests == 1
 
 
+async def test_a_quote_written_without_emphasis_markers_passes_without_a_retry(
+    build: _Builder,
+    cfg: LLMConfig,
+) -> None:
+    docs = [
+        _doc(
+            "https://example.com/about",
+            "We still process **invoices** by hand in **spreadsheets** every week.",
+        )
+    ]
+    script = _Script(
+        _args(
+            [
+                {
+                    "document_index": 0,
+                    "text": "process invoices by hand in spreadsheets",
+                }
+            ]
+        )
+    )
+
+    run = await _run(build, cfg, script, _deps(docs))
+
+    assert run.requests == 1
+    assert script.retry_texts == []
+
+
 async def test_third_party_only_quotes_are_retried_when_a_first_party_document_exists(
     build: _Builder,
     cfg: LLMConfig,
