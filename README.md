@@ -167,7 +167,7 @@ Lead_Gen/
 │   ├── export_openapi.py #   regenerate / --check the OpenAPI snapshot
 │   └── gate_boot.sh      #   live boot gate for the full stack
 ├── eval/                 # pre-outreach evaluation: labels.toml + README
-├── docs/runbooks/        # managed cloud setup, OpenAI cutover
+├── docs/runbooks/        # managed cloud setup, OpenAI cutover, GCP VM deploys
 ├── tests/                # unit, integration (testcontainers), golden snapshots
 ├── docker-compose.yml    # migrate, api, worker, scheduler, ui (+ local-infra profile)
 ├── Dockerfile            # backend image (leadgen-app)
@@ -499,6 +499,7 @@ uv run python scripts/export_openapi.py --check   # verify only
 |---|---|
 | [`docs/runbooks/managed_cloud.md`](docs/runbooks/managed_cloud.md) | Provisioning Neon, Upstash and Qdrant Cloud; cost models; managed and local modes; upgrading from earlier releases; the cutover checklist (qualification, Hunter free tier, recovery drills, remote access, UI review, evaluation, backups). |
 | [`docs/runbooks/openai_cutover.md`](docs/runbooks/openai_cutover.md) | Moving chat and embeddings to the official OpenAI API: adopting the old collection, reindexing into a new one, switching, verifying, rollback and retirement. |
+| [`docs/runbooks/gcp_vm.md`](docs/runbooks/gcp_vm.md) | The production VM: first deploy, `scripts/deploy.sh` updates and `--rollback`, the console tunnel, stopping and starting the VM. |
 | [`eval/README.md`](eval/README.md) | The evaluation suite: running it, the labels file, the review process, pass criteria and the cost guard. |
 | [`frontend/README.md`](frontend/README.md) | Console environment rules, remote access through Tailscale or Cloudflare Access, and local development. |
 | [`.env.example`](.env.example) · [`compose.env.example`](compose.env.example) · [`ui.env.example`](ui.env.example) | Annotated configuration templates. |
