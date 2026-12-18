@@ -14,7 +14,9 @@ from leadgen.agents.models import AgentRun, model_settings, usage_limits
 from leadgen.config.settings import LLMConfig
 from leadgen.domain.schemas import DiscoveryPlan
 
-DISCOVERY_PROMPT_VERSION: Final = "v1"
+# v2 is v1 plus a section for follow-up rounds (LG-015); a first round reads the
+# same rules as v1 and gets the same run parameters.
+DISCOVERY_PROMPT_VERSION: Final = "v2"
 
 _RUN_TAG_RE: Final = re.compile(r"(?i)<\s*(/?run_parameters)")
 
@@ -23,19 +25,28 @@ def _defang(text: str) -> str:
     return _RUN_TAG_RE.sub(r"< \1", text)
 
 
+def _one_line(text: str) -> str:
+    return _defang(" ".join(text.split()))
+
+
 def _render_run_parameters(deps: DiscoveryDeps) -> str:
     keywords = ", ".join(_defang(k) for k in deps.request.keywords)
-    return "\n".join(
-        [
-            "<run_parameters>",
-            f"sector: {_defang(deps.request.sector)}",
-            f"region: {_defang(deps.request.region)}",
-            f"keywords: {keywords}",
-            f"company_size: {deps.request.company_size or 'any'}",
-            f"max_queries: {deps.max_queries}",
-            "</run_parameters>",
-        ]
-    )
+    lines = [
+        "<run_parameters>",
+        f"sector: {_defang(deps.request.sector)}",
+        f"region: {_defang(deps.request.region)}",
+        f"keywords: {keywords}",
+        f"company_size: {deps.request.company_size or 'any'}",
+        f"max_queries: {deps.max_queries}",
+    ]
+    if deps.round_number > 1:
+        # Earlier queries are model output, so they are data like the rest.
+        lines.append(f"round: {deps.round_number}")
+        lines.append("previous_queries:")
+        lines.extend(f"- {_one_line(q)}" for q in deps.previous_queries)
+        lines.append(f"known_domains: {', '.join(deps.known_domains)}")
+    lines.append("</run_parameters>")
+    return "\n".join(lines)
 
 
 def build_discovery_agent(

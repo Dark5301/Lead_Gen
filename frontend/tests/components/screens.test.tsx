@@ -45,7 +45,6 @@ describe("T9 runs", () => {
     id: LEAD_ID,
     status: "RUNNING",
     mode: "sector",
-    max_domains: 50,
     label: "Dental · Pune",
     seed_count: null,
     company_size: null,
@@ -82,9 +81,49 @@ describe("T9 runs", () => {
     await userEvent.click(screen.getByRole("button", { name: "Launch run" }));
 
     const result = await screen.findByRole("status");
-    expect(body).toEqual({ mode: "seed", seed_domains: ["a.com", "b.com", "nope"], max_domains: 50 });
+    expect(body).toEqual({ mode: "seed", seed_domains: ["a.com", "b.com", "nope"] });
     expect(within(result).getByRole("link", { name: "View run" })).toHaveAttribute("href", `/runs/${LEAD_ID}`);
     expect(within(result).getByText("Rejected inputs (1)")).toBeInTheDocument();
+  });
+
+  it("shows the run limit and blocks a seed list over it", async () => {
+    const calls = mockBff(() => json({}, 500));
+    renderWithClient(<LaunchDrawer open onOpenChange={() => {}} />);
+
+    expect(screen.getByText("Up to 20 domains per run.")).toBeInTheDocument();
+    const many = Array.from({ length: 23 }, (_, i) => `d${i}.com`).join(" ");
+    await userEvent.type(screen.getByLabelText("Seed domains"), `${many} https://www.D0.com/`);
+
+    expect(screen.getByText("23 / 20")).toBeInTheDocument();
+    expect(screen.getByText(/3 over the limit/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Launch run" })).toBeDisabled();
+    expect(calls).toHaveLength(0);
+  });
+
+  it("explains a too-many-domains refusal from the API", async () => {
+    mockBff(() =>
+      json(
+        { detail: "Too many domains: 21 after removing duplicates; the limit is 20 per run.", count: 21, limit: 20 },
+        422,
+      ),
+    );
+    renderWithClient(<LaunchDrawer open onOpenChange={() => {}} />);
+
+    await userEvent.type(screen.getByLabelText("Seed domains"), "a.com");
+    await userEvent.click(screen.getByRole("button", { name: "Launch run" }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent("Too many domains: 21 after removing duplicates"),
+    );
+  });
+
+  it("tells a sector run how many companies it finds", async () => {
+    renderWithClient(<LaunchDrawer open onOpenChange={() => {}} />);
+
+    await userEvent.click(screen.getByRole("button", { name: "Sector discovery" }));
+
+    expect(screen.getByText(/Finds up to 20 new companies per run/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Max domains")).not.toBeInTheDocument();
   });
 
   it("shows the rejected list when no seed is valid", async () => {
@@ -105,7 +144,7 @@ describe("B1 run detail polling", () => {
   const completed: RunRead["run"] = {
     id: LEAD_ID,
     status: "COMPLETED",
-    input_params: { mode: "seed", seed_domains: ["acme.com"], max_domains: 50 },
+    input_params: { mode: "seed", seed_domains: ["acme.com"] },
     error: null,
     created_at: lead.created_at,
     updated_at: lead.created_at,

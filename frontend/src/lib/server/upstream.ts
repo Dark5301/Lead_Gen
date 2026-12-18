@@ -151,6 +151,22 @@ function mapError(status: number, text: string, headers: Record<string, string>)
         422,
       );
     }
+    if (
+      record.detail === "too many seed domains" &&
+      Number.isSafeInteger(record.count) &&
+      Number.isSafeInteger(record.limit)
+    ) {
+      const count = record.count as number;
+      const limit = record.limit as number;
+      return jsonResponse(
+        {
+          detail: `Too many domains: ${count} after removing duplicates; the limit is ${limit} per run.`,
+          count,
+          limit,
+        },
+        422,
+      );
+    }
     if (Array.isArray(record.detail)) {
       return jsonResponse({ detail: "validation error", fields: sanitizeFields(record.detail) }, 422);
     }

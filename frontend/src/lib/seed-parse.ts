@@ -1,3 +1,6 @@
+import { RUN_DOMAIN_LIMIT } from "@/lib/run-limits";
+
+/** The API refuses a request body with more raw entries than this. */
 export const MAX_SEEDS = 500;
 export const MAX_SEED_CHARS = 2048;
 export const PREVIEW_CHIPS = 8;
@@ -12,13 +15,19 @@ export interface ParsedSeeds {
   readonly hidden: number;
 }
 
-/** Entries that differ only by case, scheme, "www." or a trailing slash are one. */
+/**
+ * Entries that name the same host are one: case, scheme, "www.", a port, a
+ * path, a query or a trailing dot do not matter. The API counts the same way
+ * when it applies the run limit (its count also leaves out invalid entries).
+ */
 function dedupeKey(entry: string): string {
   return entry
     .toLowerCase()
     .replace(/^https?:\/\//, "")
+    .replace(/[/?#].*$/, "")
+    .replace(/:\d+$/, "")
     .replace(/^www\./, "")
-    .replace(/\/+$/, "");
+    .replace(/\.+$/, "");
 }
 
 export function parseSeeds(input: string): ParsedSeeds {
@@ -44,7 +53,7 @@ export function parseSeeds(input: string): ParsedSeeds {
     entries,
     duplicates,
     tooLong,
-    overLimit: entries.length > MAX_SEEDS,
+    overLimit: entries.length > RUN_DOMAIN_LIMIT,
     preview: entries.slice(0, PREVIEW_CHIPS),
     hidden: Math.max(0, entries.length - PREVIEW_CHIPS),
   };

@@ -173,7 +173,7 @@ def test_constants_are_positive_and_pairs_ordered() -> None:
     ]
     for low, high in pairs:
         assert ints[low] < ints[high], (low, high)
-    assert ints["DEFAULT_RUN_DOMAINS"] <= ints["MAX_RUN_DOMAINS"]
+    assert ints["RUN_DOMAIN_LIMIT"] <= ints["MAX_SEED_DOMAINS"]
     assert ints["DEFAULT_PAGE_SIZE"] <= ints["MAX_PAGE_SIZE"]
     assert ints["DEFAULT_SEARCH_LIMIT"] <= ints["MAX_SEARCH_LIMIT"]
 
@@ -471,7 +471,7 @@ def test_run_create_adapter_discriminates_on_mode() -> None:
         {"mode": "seed", "seed_domains": ["Acme.com"]}
     )
     assert isinstance(seed, SeedRunRequest)
-    assert seed.max_domains == schemas.DEFAULT_RUN_DOMAINS
+    assert not hasattr(seed, "max_domains")
     sector = RUN_CREATE_ADAPTER.validate_python(
         {"mode": "sector", "sector": "logistics", "region": "India"}
     )
@@ -490,12 +490,13 @@ def test_run_create_adapter_discriminates_on_mode() -> None:
         {"mode": "seed", "seed_domains": ["acme.com"], "unknown": 1},
         {"mode": "sector", "sector": "logistics", "region": "India", "unknown": 1},
         {"mode": "seed", "seed_domains": [f"d{i}.com" for i in range(501)]},
-        {"mode": "seed", "seed_domains": ["acme.com"], "max_domains": 501},
+        # LG-015: a new request may no longer name a domain count.
+        {"mode": "seed", "seed_domains": ["acme.com"], "max_domains": 10},
         {
             "mode": "sector",
             "sector": "logistics",
             "region": "India",
-            "max_domains": 501,
+            "max_domains": 10,
         },
     ],
 )
@@ -506,10 +507,10 @@ def test_run_create_request_rejects_bad_payloads(payload: dict[str, Any]) -> Non
 
 def test_run_create_request_coerces_and_round_trips() -> None:
     req = RUN_CREATE_ADAPTER.validate_python(
-        {"mode": "seed", "seed_domains": ["acme.com"], "max_domains": "10"}
+        {"mode": "seed", "seed_domains": [" acme.com "]}
     )
     assert isinstance(req, SeedRunRequest)
-    assert req.max_domains == 10
+    assert req.seed_domains == ["acme.com"]
     sector = RUN_CREATE_ADAPTER.validate_python(
         {
             "mode": "sector",

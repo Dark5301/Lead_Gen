@@ -29,8 +29,9 @@ from leadgen.config.settings import (
 from leadgen.db.engine import session_scope
 from leadgen.db.models import Run
 from leadgen.domain.enums import RunStatus
-from leadgen.domain.errors import NoValidDomainsError
+from leadgen.domain.errors import NoValidDomainsError, TooManySeedDomainsError
 from leadgen.domain.schemas import (
+    RUN_DOMAIN_LIMIT,
     DiscoveryQuery,
     LeadCounts,
     NormalizedDomain,
@@ -128,7 +129,7 @@ def _make_deps(session_factory: Factory) -> PipelineDeps:
     )
 
 
-async def test_create_run_seed_normalizes_and_caps(
+async def test_create_run_seed_normalizes_and_counts_every_domain(
     session_factory: Factory,
 ) -> None:
     deps = _make_deps(session_factory)
@@ -141,12 +142,12 @@ async def test_create_run_seed_normalizes_and_caps(
             "Beta.io",
             "gamma.org",
         ],
-        max_domains=2,
     )
     created = await create_run(deps, req)
 
     assert created.status is RunStatus.PENDING
-    assert created.accepted_count == 2
+    # LG-015: nothing is cut any more; all three valid domains are accepted.
+    assert created.accepted_count == 3
     assert created.rejected_inputs == ["bad-domain"]
 
     read = await get_run(deps, created.run_id)
@@ -187,7 +188,6 @@ async def test_create_and_get_sector_run_and_missing(
         sector="fintech",
         region="UK",
         keywords=["payments"],
-        max_domains=15,
     )
     created = await create_run(deps, req)
 
@@ -197,6 +197,37 @@ async def test_create_and_get_sector_run_and_missing(
 
     read = await get_run(deps, created.run_id)
     assert read is not None
-    assert read.run.input_params == req
+    assert read.run.input_params.model_dump() == req.model_dump()
 
     assert await get_run(deps, uuid.uuid4()) is None
+
+
+async def test_create_run_refuses_more_than_the_run_limit(
+    session_factory: Factory,
+) -> None:
+    """LG-015 B1: counted after normalization and de-duplication; never cut."""
+    deps = _make_deps(session_factory)
+    seeds = [f"https://www.company{i}.com/about" for i in range(RUN_DOMAIN_LIMIT + 1)]
+
+    with pytest.raises(TooManySeedDomainsError) as err:
+        await create_run(deps, SeedRunRequest(mode="seed", seed_domains=seeds))
+    assert err.value.count == RUN_DOMAIN_LIMIT + 1
+    assert err.value.limit == RUN_DOMAIN_LIMIT
+    assert "the limit is 20 per run" in str(err.value)
+
+    async with session_scope(session_factory) as s:
+        count = await s.scalar(select(func.count()).select_from(Run))
+    assert count == 0
+
+
+async def test_create_run_accepts_duplicates_that_collapse_to_the_limit(
+    session_factory: Factory,
+) -> None:
+    deps = _make_deps(session_factory)
+    seeds = [f"company{i}.com" for i in range(RUN_DOMAIN_LIMIT)]
+    seeds += [f"https://COMPANY{i}.com/" for i in range(5)]
+
+    created = await create_run(deps, SeedRunRequest(mode="seed", seed_domains=seeds))
+
+    assert len(seeds) == 25
+    assert created.accepted_count == RUN_DOMAIN_LIMIT

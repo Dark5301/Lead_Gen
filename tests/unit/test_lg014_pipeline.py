@@ -202,7 +202,7 @@ async def test_each_prompt_version_gets_its_qualifier(
     deps = await build_pipeline_deps(settings)
     try:
         assert type(deps.qualifier) is qualifier
-        assert prompts_loaded == [("discovery", "v1"), ("qualification", version)]
+        assert prompts_loaded == [("discovery", "v2"), ("qualification", version)]
     finally:
         await close_pipeline_deps(deps)
 

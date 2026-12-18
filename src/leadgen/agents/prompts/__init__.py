@@ -7,7 +7,7 @@ from leadgen.domain.schemas import PromptVersion
 
 @functools.cache
 def load_prompt(
-    kind: Literal["qualification", "discovery"],
+    kind: Literal["qualification", "discovery", "site_people"],
     version: PromptVersion,
 ) -> str:
     name = f"{kind}_{version}.md"

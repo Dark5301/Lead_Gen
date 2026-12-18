@@ -19,7 +19,6 @@ function inputRows(input: RunInput): [string, string][] {
     const extra = input.seed_domains.length - SEED_PREVIEW;
     return [
       ["Mode", "Seed domains"],
-      ["Max domains", String(input.max_domains)],
       ["Seeds", `${input.seed_domains.slice(0, SEED_PREVIEW).join(", ")}${extra > 0 ? ` +${extra}` : ""}`],
     ];
   }
@@ -29,7 +28,6 @@ function inputRows(input: RunInput): [string, string][] {
     ["Region", input.region],
     ["Keywords", input.keywords.join(", ") || "—"],
     ["Company size", input.company_size ?? "Any"],
-    ["Max domains", String(input.max_domains)],
   ];
 }
 

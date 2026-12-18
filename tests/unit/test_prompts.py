@@ -33,6 +33,10 @@ _SHA256 = {
     "qualification_v4.md": (
         "d869cf921e2d9c1573c762fb837c342f24544e55f86c7544835dfb9d30a494c1"
     ),
+    # LG-015 B1: v1 unchanged plus a section for follow-up rounds.
+    "discovery_v2.md": (
+        "e9ca26b62ed17014767b950d1565068553c5d8a7bac78dc402804a87ee631b67"
+    ),
 }
 
 
@@ -93,20 +97,31 @@ def test_qualification_v3_prompt_loads() -> None:
     assert len(data) == 6978
 
 
-def test_discovery_stays_on_v1_while_qualification_defaults_to_v3() -> None:
-    """LG-014 U14-3."""
-    assert DISCOVERY_PROMPT_VERSION == "v1"
+def test_discovery_uses_v2_while_qualification_defaults_to_v3() -> None:
+    """LG-014 U14-3, moved to discovery v2 by LG-015 B1."""
+    assert DISCOVERY_PROMPT_VERSION == "v2"
     assert QualificationConfig().prompt_version == "v3"
     assert load_prompt("discovery", DISCOVERY_PROMPT_VERSION) == load_prompt(
-        "discovery", "v1"
+        "discovery", "v2"
     )
     with pytest.raises(FileNotFoundError):
         load_prompt("discovery", "v3")
 
 
-def test_there_is_no_discovery_v2_prompt() -> None:
-    with pytest.raises(FileNotFoundError):
-        load_prompt("discovery", "v2")
+def test_discovery_v2_is_v1_plus_a_follow_up_section() -> None:
+    """LG-015 B1: a first round reads exactly the v1 rules."""
+    v1 = load_prompt("discovery", "v1")
+    v2 = load_prompt("discovery", "v2")
+
+    assert v2.startswith(v1)
+    added = v2.removeprefix(v1)
+    assert added.startswith("\n\n# Follow-up rounds\n")
+    assert added.count("\n# ") == 1
+    assert "only when <run_parameters> contains round 2 or higher" in " ".join(
+        added.split()
+    )
+    assert v2.isascii()
+    assert "\r" not in v2
 
 
 def test_qualification_v4_prompt_loads() -> None:

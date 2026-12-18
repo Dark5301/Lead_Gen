@@ -73,6 +73,18 @@ class NoValidDomainsError(DomainError):
         self.rejected = list(rejected)
 
 
+class TooManySeedDomainsError(DomainError):
+    """Raised when a new seed run has more domains than one run may process."""
+
+    def __init__(self, count: int, limit: int) -> None:
+        super().__init__(
+            f"{count} seed domains after normalization and de-duplication; "
+            f"the limit is {limit} per run"
+        )
+        self.count = count
+        self.limit = limit
+
+
 class UpstreamError(DomainError):
     """Raised when an outside service (Tavily, OpenAI, Qdrant) fails."""
 

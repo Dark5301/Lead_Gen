@@ -194,14 +194,13 @@ async def test_discover_run_seed_mode_and_idempotent_rerun(
                 "alpha.com",
                 "gamma.org",
             ],
-            max_domains=2,
         ),
     )
 
     first = await discover_run(deps, created.run_id)
     assert first.run_id == created.run_id
-    assert first.inserted == 2
-    assert len(first.pending_lead_ids) == 2
+    assert first.inserted == 3
+    assert len(first.pending_lead_ids) == 3
     assert first.searches_failed == 0
 
     read = await get_run(deps, created.run_id)
@@ -271,12 +270,13 @@ async def test_discover_run_sector_filters_dedupes_caps_and_releases_db(
             sector="logistics",
             region="US",
             keywords=[],
-            max_domains=2,
         ),
     )
 
+    # LG-015: no cut below RUN_DOMAIN_LIMIT; the follow-up plan repeats the
+    # same queries, which are dropped, so the search ends after one round.
     outcome = await discover_run(deps, created.run_id)
-    assert outcome.inserted == 2
+    assert outcome.inserted == 3
     assert outcome.searches_failed == 0
 
     async with session_scope(session_factory) as s:
@@ -289,7 +289,7 @@ async def test_discover_run_sector_filters_dedupes_caps_and_releases_db(
                 )
             ).all()
         )
-    assert set(domains) == {"acme.com", "beta.io"}
+    assert set(domains) == {"acme.com", "beta.io", "gamma.org"}
 
 
 async def test_discover_run_partial_search_failure_tolerated(

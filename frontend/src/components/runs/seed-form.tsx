@@ -4,19 +4,20 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm, useWatch } from "react-hook-form";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input, Label, Textarea } from "@/components/ui/input";
+import { Label, Textarea } from "@/components/ui/input";
 import type { RunInput } from "@/lib/api/schemas";
-import { MAX_SEEDS, parseSeeds } from "@/lib/seed-parse";
+import { RUN_DOMAIN_LIMIT } from "@/lib/run-limits";
+import { parseSeeds } from "@/lib/seed-parse";
+import { cn } from "@/components/ui/cn";
 import { FieldError } from "./field-error";
-import { DEFAULT_MAX_DOMAINS, seedFormSchema, type SeedFormValues } from "./forms";
+import { seedFormSchema, type SeedFormValues } from "./forms";
 
 export function SeedForm({ onSubmit, pending }: { onSubmit: (input: RunInput) => void; pending: boolean }) {
   const form = useForm<SeedFormValues>({
     resolver: zodResolver(seedFormSchema),
-    defaultValues: { seeds: "", max_domains: DEFAULT_MAX_DOMAINS },
+    defaultValues: { seeds: "" },
   });
   const seeds = useWatch({ control: form.control, name: "seeds" });
-  const maxDomains = useWatch({ control: form.control, name: "max_domains" });
   const parsed = parseSeeds(seeds);
   const { errors } = form.formState;
 
@@ -28,25 +29,30 @@ export function SeedForm({ onSubmit, pending }: { onSubmit: (input: RunInput) =>
         onSubmit({
           mode: "seed",
           seed_domains: [...parseSeeds(values.seeds).entries],
-          max_domains: values.max_domains,
         }),
       )}
     >
       <div className="space-y-1.5">
         <Label htmlFor="seeds">Seed domains</Label>
+        <p id="seeds-limit" className="text-xs text-muted-foreground">
+          Up to {RUN_DOMAIN_LIMIT} domains per run.
+        </p>
         <Textarea
           id="seeds"
           className="font-mono text-[13px]"
           placeholder={"example.com\nanother.example, third.example"}
           spellCheck={false}
           aria-invalid={errors.seeds ? true : undefined}
-          aria-describedby="seeds-summary"
+          aria-describedby="seeds-limit seeds-summary"
           {...form.register("seeds")}
         />
         <p id="seeds-summary" className="text-xs text-muted-foreground" aria-live="polite">
-          <span className="font-mono">{parsed.entries.length}</span> / {MAX_SEEDS} unique
+          <span className={cn("font-mono", parsed.overLimit && "font-semibold text-rose-700 dark:text-rose-300")}>
+            {parsed.entries.length} / {RUN_DOMAIN_LIMIT}
+          </span>{" "}
+          unique
           {parsed.duplicates > 0 ? ` · ${parsed.duplicates} ${parsed.duplicates === 1 ? "duplicate" : "duplicates"} removed` : ""}
-          {parsed.entries.length > maxDomains ? ` · only ${maxDomains} will be processed` : ""}
+          {parsed.overLimit ? ` · ${parsed.entries.length - RUN_DOMAIN_LIMIT} over the limit` : ""}
         </p>
         {parsed.preview.length > 0 ? (
           <ul className="flex flex-wrap gap-1.5" aria-label="Domain preview">
@@ -66,19 +72,7 @@ export function SeedForm({ onSubmit, pending }: { onSubmit: (input: RunInput) =>
         ) : null}
         <FieldError id="seeds-error" message={errors.seeds?.message} />
       </div>
-      <div className="space-y-1.5">
-        <Label htmlFor="seed-max">Max domains</Label>
-        <Input
-          id="seed-max"
-          type="number"
-          min={1}
-          max={500}
-          className="w-32 font-mono"
-          {...form.register("max_domains", { valueAsNumber: true })}
-        />
-        <FieldError id="seed-max-error" message={errors.max_domains?.message} />
-      </div>
-      <Button type="submit" disabled={pending}>
+      <Button type="submit" disabled={pending || parsed.overLimit}>
         {pending ? "Launching…" : "Launch run"}
       </Button>
     </form>

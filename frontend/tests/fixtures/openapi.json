@@ -759,7 +759,7 @@
         "description": "The immediate receipt returned when a new run is successfully created.",
         "properties": {
           "accepted_count": {
-            "maximum": 500.0,
+            "maximum": 20.0,
             "minimum": 0.0,
             "title": "Accepted Count",
             "type": "integer"
@@ -852,12 +852,6 @@
           "lead_counts": {
             "$ref": "#/components/schemas/LeadCounts"
           },
-          "max_domains": {
-            "maximum": 500.0,
-            "minimum": 1.0,
-            "title": "Max Domains",
-            "type": "integer"
-          },
           "mode": {
             "enum": [
               "seed",
@@ -904,7 +898,6 @@
           "id",
           "status",
           "mode",
-          "max_domains",
           "label",
           "seed_count",
           "company_size",
@@ -985,17 +978,17 @@
           "input_params": {
             "discriminator": {
               "mapping": {
-                "sector": "#/components/schemas/SectorRunRequest",
-                "seed": "#/components/schemas/SeedRunRequest"
+                "sector": "#/components/schemas/SectorRunParams",
+                "seed": "#/components/schemas/SeedRunParams"
               },
               "propertyName": "mode"
             },
             "oneOf": [
               {
-                "$ref": "#/components/schemas/SeedRunRequest"
+                "$ref": "#/components/schemas/SeedRunParams"
               },
               {
-                "$ref": "#/components/schemas/SectorRunRequest"
+                "$ref": "#/components/schemas/SectorRunParams"
               }
             ],
             "title": "Input Params"
@@ -1034,6 +1027,62 @@
         "title": "RunSummary",
         "type": "object"
       },
+      "SectorRunParams": {
+        "additionalProperties": false,
+        "description": "A sector run as stored. Runs created before LG-015 also hold ``max_domains``,\nwhich is ignored.",
+        "properties": {
+          "company_size": {
+            "anyOf": [
+              {
+                "enum": [
+                  "smb",
+                  "mid_market",
+                  "enterprise"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Company Size"
+          },
+          "keywords": {
+            "items": {
+              "maxLength": 50,
+              "minLength": 2,
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Keywords",
+            "type": "array"
+          },
+          "mode": {
+            "const": "sector",
+            "title": "Mode",
+            "type": "string"
+          },
+          "region": {
+            "maxLength": 100,
+            "minLength": 2,
+            "title": "Region",
+            "type": "string"
+          },
+          "sector": {
+            "maxLength": 100,
+            "minLength": 2,
+            "title": "Sector",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode",
+          "sector",
+          "region"
+        ],
+        "title": "SectorRunParams",
+        "type": "object"
+      },
       "SectorRunRequest": {
         "additionalProperties": false,
         "description": "A user request to discover companies based on sector, region, and keywords.",
@@ -1064,13 +1113,6 @@
             "title": "Keywords",
             "type": "array"
           },
-          "max_domains": {
-            "default": 50,
-            "maximum": 500.0,
-            "minimum": 1.0,
-            "title": "Max Domains",
-            "type": "integer"
-          },
           "mode": {
             "const": "sector",
             "title": "Mode",
@@ -1097,23 +1139,46 @@
         "title": "SectorRunRequest",
         "type": "object"
       },
-      "SeedRunRequest": {
+      "SeedRunParams": {
         "additionalProperties": false,
-        "description": "A user request to process a specific list of provided company domains.",
+        "description": "A seed run as stored. Runs created before LG-015 also hold ``max_domains``,\nwhich is ignored, and may hold more than the run limit of seeds.",
         "properties": {
-          "max_domains": {
-            "default": 50,
-            "maximum": 500.0,
-            "minimum": 1.0,
-            "title": "Max Domains",
-            "type": "integer"
-          },
           "mode": {
             "const": "seed",
             "title": "Mode",
             "type": "string"
           },
           "seed_domains": {
+            "description": "Domains or URLs to process. At most 20 remain after normalization and de-duplication; more is rejected.",
+            "items": {
+              "maxLength": 2048,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Seed Domains",
+            "type": "array"
+          }
+        },
+        "required": [
+          "mode",
+          "seed_domains"
+        ],
+        "title": "SeedRunParams",
+        "type": "object"
+      },
+      "SeedRunRequest": {
+        "additionalProperties": false,
+        "description": "A user request to process a specific list of provided company domains.",
+        "properties": {
+          "mode": {
+            "const": "seed",
+            "title": "Mode",
+            "type": "string"
+          },
+          "seed_domains": {
+            "description": "Domains or URLs to process. At most 20 remain after normalization and de-duplication; more is rejected.",
             "items": {
               "maxLength": 2048,
               "minLength": 1,

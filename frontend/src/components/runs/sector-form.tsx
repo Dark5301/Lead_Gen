@@ -6,13 +6,14 @@ import { Button } from "@/components/ui/button";
 import { Input, Label, Select } from "@/components/ui/input";
 import type { RunInput } from "@/lib/api/schemas";
 import { FieldError } from "./field-error";
-import { DEFAULT_MAX_DOMAINS, sectorFormSchema, type SectorFormValues } from "./forms";
+import { RUN_DOMAIN_LIMIT } from "@/lib/run-limits";
+import { sectorFormSchema, type SectorFormValues } from "./forms";
 import { TagInput } from "./tag-input";
 
 export function SectorForm({ onSubmit, pending }: { onSubmit: (input: RunInput) => void; pending: boolean }) {
   const form = useForm<SectorFormValues>({
     resolver: zodResolver(sectorFormSchema),
-    defaultValues: { sector: "", region: "", keywords: [], company_size: "", max_domains: DEFAULT_MAX_DOMAINS },
+    defaultValues: { sector: "", region: "", keywords: [], company_size: "" },
   });
   const { errors } = form.formState;
 
@@ -27,7 +28,6 @@ export function SectorForm({ onSubmit, pending }: { onSubmit: (input: RunInput) 
           region: values.region,
           keywords: values.keywords,
           company_size: values.company_size === "" ? null : values.company_size,
-          max_domains: values.max_domains,
         }),
       )}
     >
@@ -59,19 +59,10 @@ export function SectorForm({ onSubmit, pending }: { onSubmit: (input: RunInput) 
             <option value="enterprise">Enterprise</option>
           </Select>
         </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="sector-max">Max domains</Label>
-          <Input
-            id="sector-max"
-            type="number"
-            min={1}
-            max={500}
-            className="w-32 font-mono"
-            {...form.register("max_domains", { valueAsNumber: true })}
-          />
-          <FieldError id="sector-max-error" message={errors.max_domains?.message} />
-        </div>
       </div>
+      <p className="text-xs text-muted-foreground">
+        Finds up to {RUN_DOMAIN_LIMIT} new companies per run. Companies already in your leads are skipped.
+      </p>
       <Button type="submit" disabled={pending}>
         {pending ? "Launching…" : "Launch run"}
       </Button>

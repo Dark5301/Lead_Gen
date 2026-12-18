@@ -255,7 +255,9 @@ async def test_sector_discovery_defers_but_seed_discovery_runs(
     assert done.inserted == 1
     assert await _run_status(session_factory, sector) is RunStatus.COMPLETED
     used = await _used(budget)
-    assert used["llm"] == calls == 1
+    # LG-015: one domain is short of the run limit, so a follow-up plan is
+    # asked for; it repeats the first query, which is dropped unsearched.
+    assert used["llm"] == calls == 2
     assert used["tavily"] == search.calls == 1
     # A finished run is not deferred, whatever the budget says.
     await budget.halt("llm")

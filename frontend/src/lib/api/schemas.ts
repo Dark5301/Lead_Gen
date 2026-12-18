@@ -51,10 +51,11 @@ export const errorLogEntrySchema = z.object({
   attempt: count,
 });
 
+// New runs. The API also refuses more than RUN_DOMAIN_LIMIT domains once
+// duplicates are removed; the form checks that before sending.
 export const seedRunRequestSchema = z.object({
   mode: z.literal("seed"),
   seed_domains: z.array(z.string().min(1).max(2048)).min(1).max(500),
-  max_domains: z.number().int().min(1).max(500),
 });
 
 export const sectorRunRequestSchema = z.object({
@@ -63,13 +64,17 @@ export const sectorRunRequestSchema = z.object({
   region: z.string().min(2).max(100),
   keywords: z.array(z.string().min(2).max(50)).max(10),
   company_size: companySize.nullable(),
-  max_domains: z.number().int().min(1).max(500),
 });
 
 export const runInputSchema = z.discriminatedUnion("mode", [
   seedRunRequestSchema,
   sectorRunRequestSchema,
 ]);
+
+// Stored runs as the API returns them: the same fields (a run created before
+// LG-015 can hold up to 500 seeds; the API drops its old max_domains).
+export const seedRunParamsSchema = seedRunRequestSchema;
+export const sectorRunParamsSchema = sectorRunRequestSchema;
 
 export const runSummarySchema = z.object({
   id,
@@ -97,7 +102,6 @@ export const runListItemSchema = z.object({
   id,
   status: runStatusSchema,
   mode: z.enum(["seed", "sector"]),
-  max_domains: z.number().int(),
   label: z.string(),
   seed_count: count.nullable(),
   company_size: companySize.nullable(),

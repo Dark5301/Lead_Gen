@@ -168,7 +168,7 @@ describe("query client defaults", () => {
     const { result } = renderHook(() => useCreateRun(), { wrapper: wrapperFor(client) });
 
     await act(async () => {
-      await result.current.mutateAsync({ mode: "seed", seed_domains: ["acme.com"], max_domains: 1 });
+      await result.current.mutateAsync({ mode: "seed", seed_domains: ["acme.com"] });
     });
 
     expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([["runs"], ["leads"]]);

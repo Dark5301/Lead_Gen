@@ -317,6 +317,13 @@ class LeadRepository:
 
         return list(result)
 
+    async def existing_domains(self, domains: Sequence[str]) -> set[str]:
+        """Return which of these normalized domains already have a lead."""
+        if not domains:
+            return set()
+        stmt = select(Lead.domain).where(Lead.domain.in_(list(dict.fromkeys(domains))))
+        return set((await self._session.scalars(stmt)).all())
+
     async def pending_ids_for_run(self, run_id: uuid.UUID) -> list[uuid.UUID]:
         """
         Return ids of DISCOVERED leads in this run, oldest first.

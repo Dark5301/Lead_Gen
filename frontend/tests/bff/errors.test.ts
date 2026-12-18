@@ -50,6 +50,21 @@ describe("T5 error mapping", () => {
     expect(await outcome(await post())).toEqual([422, body]);
   });
 
+  it("explains too many seed domains", async () => {
+    mockUpstream(() => upstreamJson({ detail: "too many seed domains", count: 23, limit: 20 }, 422));
+
+    expect(await outcome(await post())).toEqual([
+      422,
+      { detail: "Too many domains: 23 after removing duplicates; the limit is 20 per run.", count: 23, limit: 20 },
+    ]);
+  });
+
+  it("does not trust a malformed too-many body", async () => {
+    mockUpstream(() => upstreamJson({ detail: "too many seed domains", count: "<b>", limit: 20 }, 422));
+
+    expect(await outcome(await post())).toEqual([422, { detail: "validation error", fields: [] }]);
+  });
+
   it("strips submitted input from validation errors", async () => {
     mockUpstream(() =>
       upstreamJson(

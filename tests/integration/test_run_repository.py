@@ -59,13 +59,12 @@ def _error_entry(msg: str = "boom") -> ErrorLogEntry:
 
 
 async def test_create_and_get_seed_and_sector_runs(session_factory: Factory) -> None:
-    seed_req = SeedRunRequest(mode="seed", seed_domains=["acme.com"], max_domains=10)
+    seed_req = SeedRunRequest(mode="seed", seed_domains=["acme.com"])
     sector_req = SectorRunRequest(
         mode="sector",
         sector="logistics",
         region="US",
         keywords=["freight"],
-        max_domains=20,
     )
 
     async with session_scope(session_factory) as s:
@@ -87,8 +86,10 @@ async def test_create_and_get_seed_and_sector_runs(session_factory: Factory) -> 
     assert fetched_seed is not None
     assert fetched_sector is not None
     assert missing is None
-    assert RunSummary.model_validate(fetched_seed).input_params == seed_req
-    assert RunSummary.model_validate(fetched_sector).input_params == sector_req
+    seed_params = RunSummary.model_validate(fetched_seed).input_params
+    sector_params = RunSummary.model_validate(fetched_sector).input_params
+    assert seed_params.model_dump() == seed_req.model_dump()
+    assert sector_params.model_dump() == sector_req.model_dump()
 
 
 async def test_mark_running_sets_started_at_once_and_is_reentrant(

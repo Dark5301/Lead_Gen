@@ -13,11 +13,14 @@ describe("T8 parseSeeds", () => {
     ]);
   });
 
-  it("dedupes across case, scheme, www and trailing slash", () => {
-    const parsed = parseSeeds("Acme.com https://www.acme.com/ http://ACME.com acme.com/about");
+  it("dedupes across case, scheme, www, port, path and trailing slash or dot", () => {
+    const parsed = parseSeeds(
+      "Acme.com https://www.acme.com/ http://ACME.com acme.com/about acme.com:8080 acme.com. beta.acme.com",
+    );
 
-    expect(parsed.entries).toEqual(["Acme.com", "acme.com/about"]);
-    expect(parsed.duplicates).toBe(2);
+    // The API counts a host once, so the form does too (LG-015).
+    expect(parsed.entries).toEqual(["Acme.com", "beta.acme.com"]);
+    expect(parsed.duplicates).toBe(5);
   });
 
   it("previews eight chips and counts the rest", () => {
@@ -28,9 +31,9 @@ describe("T8 parseSeeds", () => {
   });
 
   it.each([
-    [500, false],
-    [501, true],
-  ])("flags %i entries over the limit: %s", (size, over) => {
+    [20, false],
+    [21, true],
+  ])("flags %i entries over the run limit: %s", (size, over) => {
     const parsed = parseSeeds(Array.from({ length: size }, (_, i) => `d${i}.com`).join("\n"));
 
     expect(parsed.overLimit).toBe(over);

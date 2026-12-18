@@ -7,9 +7,14 @@ from pydantic import AwareDatetime
 
 from leadgen.db.engine import session_scope
 from leadgen.db.repositories.runs import RunRepository
-from leadgen.domain.errors import InvalidCursorError, NoValidDomainsError
+from leadgen.domain.errors import (
+    InvalidCursorError,
+    NoValidDomainsError,
+    TooManySeedDomainsError,
+)
 from leadgen.domain.schemas import (
     MAX_RAW_DOMAIN_CHARS,
+    RUN_DOMAIN_LIMIT,
     InternalContract,
     NormalizedDomain,
     Page,
@@ -52,8 +57,15 @@ def decode_run_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
 def _split_excluded(
     seeds: list[str], excludes: frozenset[str]
 ) -> tuple[list[NormalizedDomain], list[str]]:
-    """Normalize seeds; invalid and excluded inputs are both rejected."""
+    """
+    Normalize seeds; invalid and excluded inputs are both rejected.
+
+    Raises TooManySeedDomainsError when more than RUN_DOMAIN_LIMIT domains
+    remain after normalization and de-duplication, before exclusions.
+    """
     accepted, rejected = normalize_many(seeds)
+    if len(accepted) > RUN_DOMAIN_LIMIT:
+        raise TooManySeedDomainsError(len(accepted), RUN_DOMAIN_LIMIT)
     for raw in seeds:
         domain = normalize_domain(raw)
         if domain is not None and is_excluded(domain, excludes):
@@ -73,7 +85,7 @@ async def create_run(
         )
         if not accepted:
             raise NoValidDomainsError(rejected)
-        accepted_count = min(len(accepted), request.max_domains)
+        accepted_count = len(accepted)
     else:
         accepted_count = 0
         rejected = []

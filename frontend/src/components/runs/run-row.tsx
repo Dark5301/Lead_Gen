@@ -15,7 +15,7 @@ export function RunRow({ run }: { run: RunListItem }) {
           {run.label}
         </Link>
         <p className="text-xs text-muted-foreground">
-          {run.mode === "seed" ? "Seed" : "Sector"} · max <span className="font-mono">{run.max_domains}</span> ·{" "}
+          {run.mode === "seed" ? "Seed" : "Sector"} ·{" "}
           {formatDateTime(run.created_at)}
         </p>
       </div>

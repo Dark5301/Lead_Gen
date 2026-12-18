@@ -107,11 +107,21 @@ class QualificationDeps:
 
 @dataclass(frozen=True, slots=True)
 class DiscoveryDeps:
+    """
+    One planning call. ``round_number`` 1 is the first plan of a run; later
+    rounds also carry the queries already run and the domains already known.
+    """
+
     request: SectorRunRequest
     max_queries: int
+    round_number: int = 1
+    previous_queries: tuple[str, ...] = ()
+    known_domains: tuple[NormalizedDomain, ...] = ()
 
     def __post_init__(self) -> None:
         if not (1 <= self.max_queries <= MAX_DISCOVERY_QUERIES):
             raise ValueError(
                 f"max_queries must be between 1 and {MAX_DISCOVERY_QUERIES}"
             )
+        if self.round_number < 1:
+            raise ValueError("round_number must be at least 1")

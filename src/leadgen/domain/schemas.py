@@ -25,8 +25,12 @@ from leadgen.domain.contacts import (
 from leadgen.domain.enums import LeadStatus, RunStatus
 
 MAX_DISCOVERY_QUERIES: Final[int] = 5
+# Raw seed inputs one request may carry; stored runs from before LG-015 hold up to
+# this many seeds, so the stored form keeps the same bound.
 MAX_SEED_DOMAINS: Final[int] = 500
-MAX_RUN_DOMAINS: Final[int] = 500
+# Domains one run processes: seed domains after normalization and de-duplication,
+# or new companies a sector run looks for (LG-015).
+RUN_DOMAIN_LIMIT: Final[int] = 20
 MAX_QUOTES: Final[int] = 10
 MAX_PAIN_POINTS: Final[int] = 10
 
@@ -74,10 +78,8 @@ EMAIL_MAX_CHARS: Final[int] = 254
 PERSONA_TIERS: Final[int] = 3
 CONFIDENCE_MAX: Final[int] = 100
 
-DEFAULT_RUN_DOMAINS: Final[int] = 50
 DEFAULT_PAGE_SIZE: Final[int] = 25
 DEFAULT_SEARCH_LIMIT: Final[int] = 10
-MIN_RUN_DOMAINS: Final[int] = 1
 MIN_SEARCH_LIMIT: Final[int] = 1
 MIN_PAGE_SIZE: Final[int] = 1
 
@@ -855,16 +857,12 @@ class SeedRunRequest(ApiRequest):
         Field(
             min_length=MIN_LIST_ITEMS,
             max_length=MAX_SEED_DOMAINS,
+            description=(
+                f"Domains or URLs to process. At most {RUN_DOMAIN_LIMIT} remain "
+                "after normalization and de-duplication; more is rejected."
+            ),
         ),
     ]
-
-    max_domains: Annotated[
-        int,
-        Field(
-            ge=MIN_RUN_DOMAINS,
-            le=MAX_RUN_DOMAINS,
-        ),
-    ] = DEFAULT_RUN_DOMAINS
 
 
 class SectorRunRequest(ApiRequest):
@@ -911,14 +909,6 @@ class SectorRunRequest(ApiRequest):
 
     company_size: Literal["smb", "mid_market", "enterprise"] | None = None
 
-    max_domains: Annotated[
-        int,
-        Field(
-            ge=MIN_RUN_DOMAINS,
-            le=MAX_RUN_DOMAINS,
-        ),
-    ] = DEFAULT_RUN_DOMAINS
-
 
 RunCreateRequest = Annotated[
     SeedRunRequest | SectorRunRequest,
@@ -927,6 +917,51 @@ RunCreateRequest = Annotated[
 
 RUN_CREATE_ADAPTER: Final[TypeAdapter[SeedRunRequest | SectorRunRequest]] = TypeAdapter(
     RunCreateRequest
+)
+
+# Keys that runs stored before LG-015 hold and that no longer mean anything.
+LEGACY_RUN_KEYS: Final[frozenset[str]] = frozenset({"max_domains"})
+
+
+def _drop_legacy_run_keys(data: object) -> object:
+    if isinstance(data, Mapping) and LEGACY_RUN_KEYS & data.keys():
+        return {k: v for k, v in data.items() if k not in LEGACY_RUN_KEYS}
+    return data
+
+
+class SeedRunParams(SeedRunRequest):
+    """
+    A seed run as stored. Runs created before LG-015 also hold ``max_domains``,
+    which is ignored, and may hold more than the run limit of seeds.
+    """
+
+    @model_validator(mode="before")
+    @classmethod
+    def drop_legacy_keys(cls, data: object) -> object:
+        return _drop_legacy_run_keys(data)
+
+
+class SectorRunParams(SectorRunRequest):
+    """
+    A sector run as stored. Runs created before LG-015 also hold ``max_domains``,
+    which is ignored.
+    """
+
+    @model_validator(mode="before")
+    @classmethod
+    def drop_legacy_keys(cls, data: object) -> object:
+        return _drop_legacy_run_keys(data)
+
+
+StoredRunParams = Annotated[
+    SeedRunParams | SectorRunParams,
+    Field(discriminator="mode"),
+]
+
+# Reads runs.input_params. Never used for new requests: those go through
+# RUN_CREATE_ADAPTER, which refuses the legacy keys.
+STORED_RUN_ADAPTER: Final[TypeAdapter[SeedRunParams | SectorRunParams]] = TypeAdapter(
+    StoredRunParams
 )
 
 
@@ -1061,7 +1096,7 @@ class RunSummary(ApiResponse):
 
     id: uuid.UUID
     status: RunStatus
-    input_params: RunCreateRequest
+    input_params: StoredRunParams
     error: ErrorLogEntry | None
     created_at: AwareDatetime
     updated_at: AwareDatetime
@@ -1110,7 +1145,6 @@ class RunListItem(ApiResponse):
     id: uuid.UUID
     status: RunStatus
     mode: Literal["seed", "sector"]
-    max_domains: Annotated[int, Field(ge=MIN_RUN_DOMAINS, le=MAX_RUN_DOMAINS)]
     label: ShortText
     seed_count: Annotated[int, Field(ge=0, le=MAX_SEED_DOMAINS)] | None
     company_size: Literal["smb", "mid_market", "enterprise"] | None
@@ -1134,7 +1168,6 @@ class RunListItem(ApiResponse):
             id=run.id,
             status=run.status,
             mode=request.mode,
-            max_domains=request.max_domains,
             label=_run_label(request),
             seed_count=seed_count,
             company_size=company_size,
@@ -1154,7 +1187,7 @@ class RunCreateResponse(ApiResponse):
 
     run_id: uuid.UUID
     status: RunStatus
-    accepted_count: Annotated[int, Field(ge=0, le=MAX_SEED_DOMAINS)]
+    accepted_count: Annotated[int, Field(ge=0, le=RUN_DOMAIN_LIMIT)]
     rejected_inputs: Annotated[list[str], Field(max_length=MAX_SEED_DOMAINS)]
 
 
@@ -1327,7 +1360,6 @@ __all__ = [
     "CITED_PROMPT_VERSIONS",
     "CONFIDENCE_MAX",
     "DEFAULT_PAGE_SIZE",
-    "DEFAULT_RUN_DOMAINS",
     "DEFAULT_SEARCH_LIMIT",
     "DOMAIN_MAX_CHARS",
     "DOMAIN_MIN_CHARS",
@@ -1337,6 +1369,7 @@ __all__ = [
     "EMAIL_PATTERN",
     "KEYWORD_MAX_CHARS",
     "KEYWORD_MIN_CHARS",
+    "LEGACY_RUN_KEYS",
     "LINKEDIN_PATTERN",
     "LONG_TEXT_MAX",
     "MAX_ATTEMPT",
@@ -1354,7 +1387,6 @@ __all__ = [
     "MAX_QUOTES",
     "MAX_QUOTE_CHARS",
     "MAX_RAW_DOMAIN_CHARS",
-    "MAX_RUN_DOMAINS",
     "MAX_SEARCH_LIMIT",
     "MAX_SEED_DOMAINS",
     "MAX_SOURCE_URL_CHARS",
@@ -1362,7 +1394,6 @@ __all__ = [
     "MIN_LIST_ITEMS",
     "MIN_NON_EMPTY_CHARS",
     "MIN_PAGE_SIZE",
-    "MIN_RUN_DOMAINS",
     "MIN_SEARCH_LIMIT",
     "MODEL_NAME_MAX",
     "MODEL_NAME_MIN",
@@ -1376,6 +1407,7 @@ __all__ = [
     "QUERY_MAX_CHARS",
     "QUERY_MIN_CHARS",
     "RUN_CREATE_ADAPTER",
+    "RUN_DOMAIN_LIMIT",
     "SCORE_MAX",
     "SCORE_MIN",
     "SEARCH_Q_MAX",
@@ -1383,6 +1415,7 @@ __all__ = [
     "SHA256_HEX_CHARS",
     "SHA256_PATTERN",
     "SHORT_TEXT_MAX",
+    "STORED_RUN_ADAPTER",
     "ApiRequest",
     "ApiResponse",
     "BudgetUsage",
@@ -1424,7 +1457,9 @@ __all__ = [
     "RunListParams",
     "RunRead",
     "RunSummary",
+    "SectorRunParams",
     "SectorRunRequest",
+    "SeedRunParams",
     "SeedRunRequest",
     "Sha256Hex",
     "ShortText",
@@ -1432,6 +1467,7 @@ __all__ = [
     "SourceQuoteView",
     "SourceUrl",
     "StoredQualification",
+    "StoredRunParams",
     "SystemMeta",
     "VerifiedContact",
     "WorkEmail",

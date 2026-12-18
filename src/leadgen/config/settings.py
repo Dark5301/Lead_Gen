@@ -280,7 +280,8 @@ class TelemetryConfig(BaseModel):
 class PipelineConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    discovery_max_queries: Annotated[int, Field(ge=1, le=5)] = 3
+    # Queries per planning call; a sector run makes up to 4 calls (LG-015).
+    discovery_max_queries: Annotated[int, Field(ge=1, le=5)] = 5
     enrichment_queries_per_domain: Annotated[int, Field(ge=1, le=3)] = 2
     enrichment_max_documents: Annotated[int, Field(ge=1, le=15)] = 8
     exclude_domains: Annotated[tuple[ExcludedDomain, ...], Field(max_length=1000)] = ()

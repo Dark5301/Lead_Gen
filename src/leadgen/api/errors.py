@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from leadgen.domain.errors import (
     InvalidCursorError,
     NoValidDomainsError,
+    TooManySeedDomainsError,
     UpstreamError,
 )
 
@@ -24,6 +25,22 @@ async def _no_valid_domains(
         content={
             "detail": "no valid seed domains",
             "rejected_inputs": error.rejected,
+        },
+    )
+
+
+async def _too_many_seed_domains(
+    request: Request,
+    exc: Exception,
+) -> JSONResponse:
+    error = cast(TooManySeedDomainsError, exc)
+
+    return JSONResponse(
+        status_code=422,
+        content={
+            "detail": "too many seed domains",
+            "count": error.count,
+            "limit": error.limit,
         },
     )
 
@@ -81,6 +98,7 @@ async def _unhandled_error(
 
 def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(NoValidDomainsError, _no_valid_domains)
+    app.add_exception_handler(TooManySeedDomainsError, _too_many_seed_domains)
     app.add_exception_handler(InvalidCursorError, _invalid_cursor)
     app.add_exception_handler(UpstreamError, _upstream_error)
     app.add_exception_handler(Exception, _unhandled_error)
