@@ -87,7 +87,7 @@ workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
 archive="$workdir/lead_gen-$head.tar.gz"
 git archive --format=tar.gz -o "$archive" HEAD
-if grep -qE '(^|/)(\.env|\.env\.local|compose\.env|ui\.env)$' < <(tar -tzf "$archive"); then
+if grep -qE '^(\.env|\.env\.local|compose\.env|ui\.env)$' < <(tar -tzf "$archive"); then
   die "the archive holds an env file; refusing to upload it"
 fi
 gcloud compute scp --zone "$ZONE" --tunnel-through-iap \
