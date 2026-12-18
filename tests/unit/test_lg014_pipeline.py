@@ -202,7 +202,13 @@ async def test_each_prompt_version_gets_its_qualifier(
     deps = await build_pipeline_deps(settings)
     try:
         assert type(deps.qualifier) is qualifier
-        assert prompts_loaded == [("discovery", "v2"), ("qualification", version)]
+        assert prompts_loaded == [
+            ("discovery", "v2"),
+            ("qualification", version),
+            ("site_people", "v1"),
+        ]
+        # LG-015 B4: production always wires the website people agent.
+        assert deps.site_people_agent is not None
     finally:
         await close_pipeline_deps(deps)
 

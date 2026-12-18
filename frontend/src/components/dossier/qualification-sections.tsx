@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardTitle } from "@/components/ui/card";
 import { CollapsibleSection } from "@/components/ui/collapsible";
 import type { CompanyQualification, SourceQuote } from "@/lib/api/schemas";
+import { safeSource } from "@/lib/format";
 
 // Everything here is model output derived from web pages. It is rendered as
 // plain React text only: no HTML, no markdown, no links built from it.
@@ -36,18 +37,6 @@ export function PainPoints({ points }: { points: readonly string[] }) {
       </ul>
     </Card>
   );
-}
-
-/** The hostname of an http(s) URL, or null for anything else (javascript:, data:, garbage). */
-function safeSource(url: string | null): { href: string; host: string } | null {
-  if (url === null) return null;
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-    return { href: parsed.href, host: parsed.host };
-  } catch {
-    return null;
-  }
 }
 
 function QuoteMeta({ quote }: { quote: SourceQuote }) {

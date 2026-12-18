@@ -224,6 +224,36 @@ export function useRequestContacts(leadId: string) {
   });
 }
 
+export function useDeleteSiteContact(leadId: string) {
+  const client = useQueryClient();
+  const key = queryKeys.contacts(leadId);
+  return useMutation({
+    mutationFn: (itemId: string) => apiDelete(`/api/bff/leads/${leadId}/contacts/site/${itemId}`),
+    // The rollback snapshot holds personal data: do not keep it after the call.
+    gcTime: 0,
+    onMutate: async (itemId) => {
+      await client.cancelQueries({ queryKey: key });
+      const previous = client.getQueryData<ContactList>(key);
+      client.setQueryData<ContactList>(key, (current) =>
+        current
+          ? {
+              ...current,
+              website: {
+                channels: current.website.channels.filter((item) => item.id !== itemId),
+                people: current.website.people.filter((item) => item.id !== itemId),
+              },
+            }
+          : current,
+      );
+      return { previous };
+    },
+    onError: (_error, _itemId, context) => {
+      if (context?.previous && client.getQueryState(key)) client.setQueryData(key, context.previous);
+    },
+    onSettled: () => client.invalidateQueries({ queryKey: key }),
+  });
+}
+
 export function useDeleteContact(leadId: string) {
   const client = useQueryClient();
   const key = queryKeys.contacts(leadId);

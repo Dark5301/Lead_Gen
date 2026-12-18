@@ -34,9 +34,10 @@ async def purge_contacts_task(
 
     _logger.info(
         "contacts purge completed leads=%d contacts_deleted=%d "
-        "leads_reset=%d events_deleted=%d",
+        "leads_reset=%d events_deleted=%d site_contacts_deleted=%d",
         outcome.leads_purged,
         outcome.contacts_deleted,
         outcome.leads_reset,
         outcome.events_deleted,
+        outcome.site_contacts_deleted,
     )

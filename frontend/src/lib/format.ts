@@ -53,6 +53,18 @@ export function telHref(phone: string | null): string | null {
   return phone !== null && E164_PATTERN.test(phone) ? `tel:${phone}` : null;
 }
 
+/** The hostname of an http(s) URL, or null for anything else (javascript:, data:, garbage). */
+export function safeSource(url: string | null): { href: string; host: string } | null {
+  if (url === null) return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return { href: parsed.href, host: parsed.host };
+  } catch {
+    return null;
+  }
+}
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function isUuid(value: string): boolean {

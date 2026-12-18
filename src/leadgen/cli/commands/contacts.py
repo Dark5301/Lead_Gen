@@ -19,6 +19,7 @@ from leadgen.domain.schemas import SCORE_MAX, SCORE_MIN
 from leadgen.services.contacts import (
     backfill_contacts,
     count_expired_contacts,
+    count_expired_site_contacts,
     find_backfill_candidates,
     purge_expired,
 )
@@ -101,7 +102,13 @@ async def purge(args: argparse.Namespace, settings: Settings) -> int:
             leads, contacts = await count_expired_contacts(
                 session_factory, retention_days=retention_days
             )
-            out(f"would delete {contacts} contacts from {leads} leads")
+            site_leads, site_items = await count_expired_site_contacts(
+                session_factory, retention_days=retention_days
+            )
+            out(
+                f"would delete {contacts} contacts from {leads} leads and "
+                f"{site_items} website contacts from {site_leads} leads"
+            )
             return EXIT_OK
         outcome = await purge_expired(
             session_factory,
@@ -111,6 +118,7 @@ async def purge(args: argparse.Namespace, settings: Settings) -> int:
     out(
         f"deleted {outcome.contacts_deleted} contacts from "
         f"{outcome.leads_purged} leads; reset {outcome.leads_reset} leads; "
+        f"deleted {outcome.site_contacts_deleted} website contacts; "
         f"deleted {outcome.events_deleted} old audit rows"
     )
     return EXIT_OK

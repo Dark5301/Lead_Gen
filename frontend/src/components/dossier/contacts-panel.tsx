@@ -9,10 +9,17 @@ import { ErrorState, RowSkeletons, errorMessage } from "@/components/common/stat
 import { Button } from "@/components/ui/button";
 import { Card, CardTitle } from "@/components/ui/card";
 import { ApiError } from "@/lib/api/client";
-import { queryKeys, useContacts, useDeleteContact, useRequestContacts } from "@/lib/api/queries";
+import {
+  queryKeys,
+  useContacts,
+  useDeleteContact,
+  useDeleteSiteContact,
+  useRequestContacts,
+} from "@/lib/api/queries";
 import type { ContactList } from "@/lib/api/schemas";
 import { isSearchingContacts, type LeadStatus } from "@/lib/status";
 import { ContactCard } from "./contact-card";
+import { WebsiteContactsBlock } from "./website-contacts";
 
 const LOCKED = "Contacts are locked: the API has no API key configured.";
 const DISABLED = "Contact discovery is disabled on the server.";
@@ -52,6 +59,7 @@ export function ContactsPanel({ leadId, leadStatus, contactsEnabled }: ContactsP
   const { query, capped, restart } = useContacts(leadId);
   const request = useRequestContacts(leadId);
   const remove = useDeleteContact(leadId);
+  const removeSite = useDeleteSiteContact(leadId);
   const [notice, setNotice] = useState<string | null>(null);
 
   // Personal data leaves the cache as soon as the panel closes.
@@ -85,6 +93,13 @@ export function ContactsPanel({ leadId, leadStatus, contactsEnabled }: ContactsP
     remove.mutate(contactId, {
       onSuccess: () => toast.success("Contact deleted and suppressed"),
       onError: () => toast.error("Delete failed. The contact was not removed."),
+    });
+  }
+
+  function deleteSiteContact(itemId: string) {
+    removeSite.mutate(itemId, {
+      onSuccess: () => toast.success("Website contact deleted"),
+      onError: () => toast.error("Delete failed. The website contact was not removed."),
     });
   }
 
@@ -158,7 +173,11 @@ export function ContactsPanel({ leadId, leadStatus, contactsEnabled }: ContactsP
       {forbidden ? (
         <Notice>{LOCKED}</Notice>
       ) : query.data ? (
-        body(query.data)
+        <>
+          {body(query.data)}
+          {/* Decision-makers first, then what the company publishes itself. */}
+          <WebsiteContactsBlock website={query.data.website} onDelete={deleteSiteContact} />
+        </>
       ) : query.isError ? (
         <ErrorState message={errorMessage(query.error)} onRetry={() => void restart()} />
       ) : (

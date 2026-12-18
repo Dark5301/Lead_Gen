@@ -2,6 +2,7 @@
 // T4: state changes need a same-origin, explicitly marked request.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DELETE as removeContact } from "@/app/api/bff/leads/[leadId]/contacts/[contactId]/route";
+import { DELETE as removeSiteContact } from "@/app/api/bff/leads/[leadId]/contacts/site/[itemId]/route";
 import { POST as requestContacts } from "@/app/api/bff/leads/[leadId]/contacts/request/route";
 import { POST as createRun } from "@/app/api/bff/runs/route";
 import {
@@ -24,6 +25,11 @@ const routes = {
     removeContact(
       browserRequest("/x", { method: "DELETE", headers }),
       params({ leadId: LEAD_ID, contactId: CONTACT_ID }),
+    ),
+  removeSiteContact: (headers: Record<string, string>) =>
+    removeSiteContact(
+      browserRequest("/x", { method: "DELETE", headers }),
+      params({ leadId: LEAD_ID, itemId: CONTACT_ID }),
     ),
 };
 

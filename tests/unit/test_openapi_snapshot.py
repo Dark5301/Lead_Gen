@@ -20,6 +20,7 @@ _BFF_OPERATIONS = {
     ("/v1/leads/{lead_id}/contacts", "get"),
     ("/v1/leads/{lead_id}/contacts/request", "post"),
     ("/v1/leads/{lead_id}/contacts/{contact_id}", "delete"),
+    ("/v1/leads/{lead_id}/contacts/site/{item_id}", "delete"),
 }
 
 

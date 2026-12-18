@@ -17,6 +17,7 @@ from leadgen.db.repositories.contacts import (
     sha256_hex,
 )
 from leadgen.db.repositories.leads import LeadRepository
+from leadgen.db.repositories.site_contacts import SiteContactRepository
 from leadgen.domain.contacts import (
     HUNTER_QUOTA_EXHAUSTED,
     ContactAccessAction,
@@ -34,7 +35,10 @@ from leadgen.domain.schemas import (
     ContactList,
     ContactRead,
     NormalizedDomain,
+    SiteChannelRead,
+    SitePersonRead,
     VerifiedContact,
+    WebsiteContacts,
 )
 from leadgen.services.budget import BudgetGuard, Meter
 from leadgen.services.deps import ContactEnricher, EmailVerifier, PipelineDeps
@@ -86,6 +90,8 @@ class PurgeOutcome:
     contacts_deleted: int
     leads_reset: int
     events_deleted: int
+    # Website contacts (LG-015 B4), purged on the same retention.
+    site_contacts_deleted: int = 0
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -471,6 +477,49 @@ async def count_expired_contacts(
         )
 
 
+async def count_expired_site_contacts(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    retention_days: int,
+) -> tuple[int, int]:
+    """Return (leads, website contacts) that a purge would touch."""
+    async with session_scope(session_factory) as session:
+        return await SiteContactRepository(session).count_expired(
+            retention_days=retention_days
+        )
+
+
+async def _purge_site_contacts(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    retention_days: int,
+    actor: ContactAccessActor,
+) -> int:
+    """Delete website contacts older than the retention, one lead per transaction."""
+    deleted_total = 0
+    while True:
+        async with session_scope(session_factory) as session:
+            batch = await SiteContactRepository(session).expired_lead_ids(
+                retention_days=retention_days, limit=PURGE_BATCH_SIZE
+            )
+        progressed = False
+        for lead_id in batch:
+            async with session_scope(session_factory) as session:
+                await ContactRepository(session).lock_lead(lead_id)
+                deleted = await SiteContactRepository(session).delete_expired(
+                    lead_id, retention_days=retention_days
+                )
+                if deleted == 0:
+                    continue
+                await ContactRepository(session).record_access(
+                    lead_id, action=ContactAccessAction.PURGE, actor=actor
+                )
+            progressed = True
+            deleted_total += deleted
+        if len(batch) < PURGE_BATCH_SIZE or not progressed:
+            return deleted_total
+
+
 async def purge_expired(
     session_factory: async_sessionmaker[AsyncSession],
     *,
@@ -480,8 +529,9 @@ async def purge_expired(
     """
     Delete contacts older than the retention period, one lead per transaction.
 
-    Also drops audit rows older than 400 days. Suppressions are never purged.
-    Does nothing when ``retention_days`` is None.
+    Then does the same for website contacts. Also drops audit rows older than
+    400 days. Suppressions are never purged. Does nothing when
+    ``retention_days`` is None.
     """
     if retention_days is None:
         return PurgeOutcome(0, 0, 0, 0)
@@ -513,12 +563,22 @@ async def purge_expired(
         if len(batch) < PURGE_BATCH_SIZE or not progressed:
             break
 
+    site_deleted = await _purge_site_contacts(
+        session_factory, retention_days=retention_days, actor=actor
+    )
+
     async with session_scope(session_factory) as session:
         events_deleted = await ContactRepository(
             session
         ).delete_access_events_older_than(ACCESS_EVENT_RETENTION_DAYS)
 
-    return PurgeOutcome(leads_purged, contacts_deleted, leads_reset, events_deleted)
+    return PurgeOutcome(
+        leads_purged,
+        contacts_deleted,
+        leads_reset,
+        events_deleted,
+        site_contacts_deleted=site_deleted,
+    )
 
 
 async def list_contacts(deps: PipelineDeps, lead_id: uuid.UUID) -> ContactList | None:
@@ -529,6 +589,7 @@ async def list_contacts(deps: PipelineDeps, lead_id: uuid.UUID) -> ContactList |
             return None
         repo = ContactRepository(session)
         rows = await repo.list_for_lead(lead_id)
+        site_rows = await SiteContactRepository(session).list_for_lead(lead_id)
         await repo.record_access(
             lead_id, action=ContactAccessAction.LIST, actor=ContactAccessActor.API
         )
@@ -536,6 +597,28 @@ async def list_contacts(deps: PipelineDeps, lead_id: uuid.UUID) -> ContactList |
             lead_id=lead_id,
             contacts_status=leads[0].contacts_status,
             items=[ContactRead.model_validate(row) for row in rows],
+            website=WebsiteContacts(
+                channels=[
+                    SiteChannelRead(
+                        id=row.id,
+                        kind=row.kind,
+                        value=row.value,
+                        # A general inbox, labelled so it is never taken for
+                        # a decision-maker.
+                        is_role_inbox=row.kind == "email"
+                        and is_role_inbox(row.value or ""),
+                        source_url=row.source_url,
+                        created_at=row.created_at,
+                    )
+                    for row in site_rows
+                    if row.kind != "person"
+                ],
+                people=[
+                    SitePersonRead.model_validate(row)
+                    for row in site_rows
+                    if row.kind == "person"
+                ],
+            ),
         )
 
 
@@ -561,6 +644,36 @@ async def delete_contact(
     return True
 
 
+async def delete_site_contact(
+    deps: PipelineDeps,
+    lead_id: uuid.UUID,
+    item_id: uuid.UUID,
+) -> bool:
+    """
+    Delete one website contact and suppress the email it held, if any.
+
+    False if it doesn't exist. A suppressed email is never saved again, as a
+    decision-maker or from the website.
+    """
+    async with session_scope(deps.session_factory) as session:
+        repo = ContactRepository(session)
+        await repo.lock_lead(lead_id)
+        deleted, digest = await SiteContactRepository(session).delete_item(
+            lead_id, item_id
+        )
+        if not deleted:
+            return False
+        if digest is not None:
+            await repo.suppress(digest)
+        await repo.record_access(
+            lead_id,
+            action=ContactAccessAction.DELETE,
+            actor=ContactAccessActor.API,
+            contact_id=item_id,
+        )
+    return True
+
+
 __all__ = [
     "ACCESS_EVENT_RETENTION_DAYS",
     "CONTACTS_LOCK_TTL_S",
@@ -571,7 +684,9 @@ __all__ = [
     "RankedCandidate",
     "backfill_contacts",
     "count_expired_contacts",
+    "count_expired_site_contacts",
     "delete_contact",
+    "delete_site_contact",
     "enrich_contacts",
     "find_backfill_candidates",
     "list_contacts",

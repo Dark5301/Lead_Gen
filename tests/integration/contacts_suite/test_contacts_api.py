@@ -116,6 +116,8 @@ async def test_get_empty_list_for_lead_without_contacts(
         "lead_id": str(lead_id),
         "contacts_status": "NOT_REQUESTED",
         "items": [],
+        # LG-015: what the lead's website publishes; empty for older leads.
+        "website": {"channels": [], "people": []},
     }
 
 

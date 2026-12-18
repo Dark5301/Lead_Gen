@@ -159,10 +159,36 @@ export const contactReadSchema = z.object({
   updated_at: timestamp,
 });
 
+// What the lead's own website publishes (LG-015). Personal data, like contacts.
+export const siteChannelSchema = z.object({
+  id,
+  kind: z.enum(["email", "phone", "contact_page"]),
+  value: z.string(),
+  is_role_inbox: z.boolean(),
+  source_url: z.string(),
+  created_at: timestamp,
+});
+
+export const sitePersonSchema = z.object({
+  id,
+  full_name: z.string(),
+  role: z.string(),
+  quote: z.string(),
+  email: z.string().nullable(),
+  source_url: z.string(),
+  created_at: timestamp,
+});
+
+export const websiteContactsSchema = z.object({
+  channels: z.array(siteChannelSchema).max(11),
+  people: z.array(sitePersonSchema).max(10),
+});
+
 export const contactListSchema = z.object({
   lead_id: id,
   contacts_status: contactStatusSchema,
   items: z.array(contactReadSchema),
+  website: websiteContactsSchema,
 });
 
 export const contactRequestResponseSchema = z.object({
@@ -218,6 +244,9 @@ export type LeadDetail = z.infer<typeof leadDetailSchema>;
 export type LeadPage = z.infer<typeof leadPageSchema>;
 export type ContactRead = z.infer<typeof contactReadSchema>;
 export type ContactList = z.infer<typeof contactListSchema>;
+export type SiteChannel = z.infer<typeof siteChannelSchema>;
+export type SitePerson = z.infer<typeof sitePersonSchema>;
+export type WebsiteContacts = z.infer<typeof websiteContactsSchema>;
 export type BudgetUsage = z.infer<typeof budgetUsageSchema>;
 export type SystemMeta = z.infer<typeof systemMetaSchema>;
 export type SystemStatus = z.infer<typeof systemStatusSchema>;

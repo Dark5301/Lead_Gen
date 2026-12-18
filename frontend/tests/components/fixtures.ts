@@ -1,4 +1,4 @@
-import type { ContactList, LeadDetail, SourceQuote, SystemStatus } from "@/lib/api/schemas";
+import type { ContactList, LeadDetail, SourceQuote, SystemStatus, WebsiteContacts } from "@/lib/api/schemas";
 
 export const LEAD_ID = "11111111-1111-4111-8111-111111111111";
 export const CONTACT_ID = "22222222-2222-4222-8222-222222222222";
@@ -35,6 +35,51 @@ export const lead: LeadDetail = {
   error_logs: [],
 };
 
+export const EMPTY_WEBSITE: WebsiteContacts = { channels: [], people: [] };
+export const SITE_EMAIL_ID = "33333333-3333-4333-8333-333333333333";
+export const SITE_PERSON_ID = "44444444-4444-4444-8444-444444444444";
+
+/** What acme.com publishes itself (LG-015). */
+export const website: WebsiteContacts = {
+  channels: [
+    {
+      id: SITE_EMAIL_ID,
+      kind: "email",
+      value: "sales@acme.com",
+      is_role_inbox: true,
+      source_url: "https://acme.com/contact",
+      created_at: NOW,
+    },
+    {
+      id: "55555555-5555-4555-8555-555555555555",
+      kind: "phone",
+      value: "(330) 555-1234",
+      is_role_inbox: false,
+      source_url: "https://acme.com/contact",
+      created_at: NOW,
+    },
+    {
+      id: "66666666-6666-4666-8666-666666666666",
+      kind: "contact_page",
+      value: "javascript:alert(1)",
+      is_role_inbox: false,
+      source_url: "https://acme.com/contact",
+      created_at: NOW,
+    },
+  ],
+  people: [
+    {
+      id: SITE_PERSON_ID,
+      full_name: `Sam ${SCRIPT}`,
+      role: "Purchasing Manager",
+      quote: "Sam Lee, Purchasing Manager, handles every order.",
+      email: null,
+      source_url: "https://acme.com/team",
+      created_at: NOW,
+    },
+  ],
+};
+
 export const contacts: ContactList = {
   lead_id: LEAD_ID,
   contacts_status: "FOUND",
@@ -57,6 +102,7 @@ export const contacts: ContactList = {
       updated_at: NOW,
     },
   ],
+  website: EMPTY_WEBSITE,
 };
 
 export const V1_QUOTE: SourceQuote = { text: "We still take orders by phone.", url: null, is_first_party: null };

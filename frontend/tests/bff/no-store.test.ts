@@ -2,6 +2,7 @@
 // T2: nothing is cached, and contact answers must say so themselves.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DELETE as removeContact } from "@/app/api/bff/leads/[leadId]/contacts/[contactId]/route";
+import { DELETE as removeSiteContact } from "@/app/api/bff/leads/[leadId]/contacts/site/[itemId]/route";
 import { GET as readContacts } from "@/app/api/bff/leads/[leadId]/contacts/route";
 import { GET as listLeads } from "@/app/api/bff/leads/route";
 import { GET as health } from "@/app/api/health/self/route";
@@ -68,6 +69,34 @@ describe("T2 no-store", () => {
 
     expect(response.status).toBe(204);
     expect(await response.text()).toBe("");
+  });
+
+  it("forwards a website contact delete to its own upstream path", async () => {
+    const upstream = mockUpstream(() => upstreamJson(null, 204, { "cache-control": "no-store" }));
+
+    const response = await removeSiteContact(
+      browserRequest("/x", { method: "DELETE", headers: csrfHeaders }),
+      params({ leadId: LEAD_ID, itemId: CONTACT_ID }),
+    );
+
+    expect(response.status).toBe(204);
+    expect(String(upstream.mock.calls[0]?.[0])).toContain(`/v1/leads/${LEAD_ID}/contacts/site/${CONTACT_ID}`);
+  });
+
+  it("refuses a website contact delete with a bad id or without no-store", async () => {
+    mockUpstream(() => upstreamJson(null, 204));
+
+    const bad = await removeSiteContact(
+      browserRequest("/x", { method: "DELETE", headers: csrfHeaders }),
+      params({ leadId: LEAD_ID, itemId: "../../runs" }),
+    );
+    const cached = await removeSiteContact(
+      browserRequest("/x", { method: "DELETE", headers: csrfHeaders }),
+      params({ leadId: LEAD_ID, itemId: CONTACT_ID }),
+    );
+
+    expect(bad.status).toBe(400);
+    expect(cached.status).toBe(502);
   });
 
   it("keeps the healthcheck uncached", () => {

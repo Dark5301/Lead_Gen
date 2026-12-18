@@ -58,8 +58,11 @@ const objects: [string, z.ZodObject][] = [
   ["SectorRunRequest", schemas.sectorRunRequestSchema],
   ["SeedRunParams", schemas.seedRunParamsSchema],
   ["SeedRunRequest", schemas.seedRunRequestSchema],
+  ["SiteChannelRead", schemas.siteChannelSchema],
+  ["SitePersonRead", schemas.sitePersonSchema],
   ["SourceQuoteView", schemas.sourceQuoteSchema],
   ["SystemMeta", schemas.systemMetaSchema],
+  ["WebsiteContacts", schemas.websiteContactsSchema],
 ];
 
 const enums: [string, readonly string[]][] = [

@@ -18,6 +18,7 @@ from pydantic import (
     model_validator,
 )
 
+from leadgen.domain import site_contacts as site_limits
 from leadgen.domain.contacts import (
     ContactProvider,
     ContactSearchStatus,
@@ -1330,9 +1331,94 @@ class ContactRead(ApiResponse):
     updated_at: AwareDatetime
 
 
+class SitePersonCitation(LLMContract):
+    """One person a company's own page names, with the words that name them."""
+
+    full_name: Annotated[
+        ShortText,
+        Field(description="The person's name exactly as the page writes it."),
+    ]
+    role: Annotated[
+        ShortText,
+        Field(description="Their job title or role exactly as the page writes it."),
+    ]
+    document_index: Annotated[
+        int,
+        Field(
+            ge=0,
+            le=MAX_EVIDENCE_DOCUMENTS - 1,
+            description="The index attribute of the <document> the quote is from.",
+        ),
+    ]
+    quote: Annotated[
+        QuoteText,
+        Field(
+            description=(
+                "Exact characters copied from that document that contain both "
+                "the name and the role."
+            )
+        ),
+    ]
+
+
+class SitePeopleOutput(LLMContract):
+    """The tool argument schema of the site people agent (LG-015 B4)."""
+
+    people: Annotated[
+        list[SitePersonCitation],
+        Field(
+            max_length=site_limits.MAX_SITE_PEOPLE,
+            description=(
+                f"At most {site_limits.MAX_SITE_PEOPLE} people. An empty list when the "
+                "pages name nobody with a role."
+            ),
+        ),
+    ]
+
+
+class SiteChannelRead(ApiResponse):
+    """
+    A company channel published on the lead's own website: a general email,
+    a phone number or the contact page. Not a decision-maker.
+    """
+
+    id: uuid.UUID
+    kind: Literal["email", "phone", "contact_page"]
+    value: Annotated[str, Field(repr=False)]
+    is_role_inbox: bool
+    source_url: str
+    created_at: AwareDatetime
+
+
+class SitePersonRead(ApiResponse):
+    """A person the lead's own website names, with their role and the source."""
+
+    id: uuid.UUID
+    full_name: Annotated[str, Field(repr=False)]
+    role: Annotated[str, Field(repr=False)]
+    quote: Annotated[str, Field(repr=False)]
+    email: Annotated[str | None, Field(repr=False)]
+    source_url: str
+    created_at: AwareDatetime
+
+
+class WebsiteContacts(ApiResponse):
+    """What the lead's own website publishes, kept apart from decision-makers."""
+
+    channels: Annotated[
+        list[SiteChannelRead],
+        Field(max_length=site_limits.MAX_SITE_CHANNELS, repr=False),
+    ]
+    people: Annotated[
+        list[SitePersonRead],
+        Field(max_length=site_limits.MAX_SITE_PEOPLE, repr=False),
+    ]
+
+
 class ContactList(ApiResponse):
     """
-    The saved contacts of one lead, in rank order.
+    The saved contacts of one lead: decision-makers in rank order, then what
+    the company's own website publishes.
     """
 
     lead_id: uuid.UUID
@@ -1341,6 +1427,7 @@ class ContactList(ApiResponse):
         list[ContactRead],
         Field(max_length=MAX_CONTACTS_PER_LEAD, repr=False),
     ]
+    website: WebsiteContacts
 
 
 class ContactRequestResponse(ApiResponse):
@@ -1503,6 +1590,10 @@ __all__ = [
     "SeedRunRequest",
     "Sha256Hex",
     "ShortText",
+    "SiteChannelRead",
+    "SitePeopleOutput",
+    "SitePersonCitation",
+    "SitePersonRead",
     "SourceQuote",
     "SourceQuoteView",
     "SourceUrl",
@@ -1510,6 +1601,7 @@ __all__ = [
     "StoredRunParams",
     "SystemMeta",
     "VerifiedContact",
+    "WebsiteContacts",
     "WorkEmail",
     "parse_stored_qualification",
 ]

@@ -54,7 +54,7 @@
       },
       "ContactList": {
         "additionalProperties": false,
-        "description": "The saved contacts of one lead, in rank order.",
+        "description": "The saved contacts of one lead: decision-makers in rank order, then what\nthe company's own website publishes.",
         "properties": {
           "contacts_status": {
             "$ref": "#/components/schemas/ContactSearchStatus"
@@ -71,12 +71,16 @@
             "format": "uuid",
             "title": "Lead Id",
             "type": "string"
+          },
+          "website": {
+            "$ref": "#/components/schemas/WebsiteContacts"
           }
         },
         "required": [
           "lead_id",
           "contacts_status",
-          "items"
+          "items",
+          "website"
         ],
         "title": "ContactList",
         "type": "object"
@@ -1204,6 +1208,107 @@
         "title": "SeedRunRequest",
         "type": "object"
       },
+      "SiteChannelRead": {
+        "additionalProperties": false,
+        "description": "A company channel published on the lead's own website: a general email,\na phone number or the contact page. Not a decision-maker.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "is_role_inbox": {
+            "title": "Is Role Inbox",
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "email",
+              "phone",
+              "contact_page"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "source_url": {
+            "title": "Source Url",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "value",
+          "is_role_inbox",
+          "source_url",
+          "created_at"
+        ],
+        "title": "SiteChannelRead",
+        "type": "object"
+      },
+      "SitePersonRead": {
+        "additionalProperties": false,
+        "description": "A person the lead's own website names, with their role and the source.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "full_name": {
+            "title": "Full Name",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "quote": {
+            "title": "Quote",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "source_url": {
+            "title": "Source Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "full_name",
+          "role",
+          "quote",
+          "email",
+          "source_url",
+          "created_at"
+        ],
+        "title": "SitePersonRead",
+        "type": "object"
+      },
       "SourceQuoteView": {
         "additionalProperties": false,
         "description": "A quote as the API shows it; ``url`` and ``is_first_party`` are null for v1.",
@@ -1372,6 +1477,34 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "WebsiteContacts": {
+        "additionalProperties": false,
+        "description": "What the lead's own website publishes, kept apart from decision-makers.",
+        "properties": {
+          "channels": {
+            "items": {
+              "$ref": "#/components/schemas/SiteChannelRead"
+            },
+            "maxItems": 11,
+            "title": "Channels",
+            "type": "array"
+          },
+          "people": {
+            "items": {
+              "$ref": "#/components/schemas/SitePersonRead"
+            },
+            "maxItems": 10,
+            "title": "People",
+            "type": "array"
+          }
+        },
+        "required": [
+          "channels",
+          "people"
+        ],
+        "title": "WebsiteContacts",
         "type": "object"
       }
     }
@@ -1921,6 +2054,66 @@
           }
         },
         "summary": "Request Contacts Route"
+      }
+    },
+    "/v1/leads/{lead_id}/contacts/site/{item_id}": {
+      "delete": {
+        "description": "Delete one website contact; an email it held is suppressed.",
+        "operationId": "remove_site_contact_v1_leads__lead_id__contacts_site__item_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lead_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Lead Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Item Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Remove Site Contact"
       }
     },
     "/v1/leads/{lead_id}/contacts/{contact_id}": {

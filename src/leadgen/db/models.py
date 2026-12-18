@@ -31,6 +31,18 @@ from leadgen.domain.contacts import (
     ContactVerificationStatus,
 )
 from leadgen.domain.enums import LeadStatus, RunStatus
+from leadgen.domain.site_contacts import (
+    MAX_SITE_POSITION,
+    SITE_EMAIL_MAX_CHARS,
+    SITE_EMAIL_REGEX,
+    SITE_NAME_MAX_CHARS,
+    SITE_PHONE_REGEX,
+    SITE_QUOTE_MAX_CHARS,
+    SITE_ROLE_MAX_CHARS,
+    SITE_URL_MAX_CHARS,
+    SITE_URL_REGEX,
+    SITE_VALUE_MAX_CHARS,
+)
 
 __all__ = [
     "Base",
@@ -39,6 +51,7 @@ __all__ = [
     "ContactSuppression",
     "Lead",
     "Run",
+    "SiteContact",
     "VectorCollection",
 ]
 
@@ -475,6 +488,85 @@ class ContactAccessEvent(Base):
         Index("ix_contact_access_events_lead_id_at", "lead_id", "at"),
         Index("ix_contact_access_events_at", "at"),
     )
+
+
+# The CHECK constraints of site_contacts. domain.site_contacts.check_site_item
+# applies the same rules in Python before every insert (LG-015 B4).
+SITE_CONTACT_CHECKS: dict[str, str] = {
+    "kind_valid": "kind IN ('email', 'phone', 'contact_page', 'person')",
+    "source_url_shape": f"source_url ~ '{SITE_URL_REGEX}'",
+    "position_range": f"position BETWEEN 1 AND {MAX_SITE_POSITION}",
+    "person_shape": (
+        "kind <> 'person' OR (value IS NULL"
+        " AND coalesce(btrim(full_name), '') <> ''"
+        " AND coalesce(btrim(role), '') <> ''"
+        " AND coalesce(btrim(quote), '') <> '')"
+    ),
+    "channel_shape": (
+        "kind = 'person' OR (coalesce(btrim(value), '') <> ''"
+        " AND full_name IS NULL AND role IS NULL AND quote IS NULL"
+        " AND email IS NULL)"
+    ),
+    "email_normalized": (
+        "(kind <> 'email' OR (value = lower(value)"
+        f" AND value ~ '{SITE_EMAIL_REGEX}'))"
+        " AND (email IS NULL OR (email = lower(email)"
+        f" AND email ~ '{SITE_EMAIL_REGEX}'))"
+    ),
+    "phone_shape": f"kind <> 'phone' OR value ~ '{SITE_PHONE_REGEX}'",
+    "url_shape": f"kind <> 'contact_page' OR value ~ '{SITE_URL_REGEX}'",
+}
+
+
+class SiteContact(Base):
+    """
+    What a qualified lead's own website publishes (LG-015 B4): company
+    channels (email, phone, contact page) and people named with their role.
+
+    Personal data: served only through the contacts API, never exported,
+    indexed or logged, and purged with the decision-maker contacts.
+    """
+
+    __tablename__ = "site_contacts"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        primary_key=True, server_default=text("gen_random_uuid()")
+    )
+
+    lead_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("leads.id", ondelete="CASCADE"), nullable=False
+    )
+
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+
+    value: Mapped[str | None] = mapped_column(String(SITE_VALUE_MAX_CHARS))
+
+    full_name: Mapped[str | None] = mapped_column(String(SITE_NAME_MAX_CHARS))
+
+    role: Mapped[str | None] = mapped_column(String(SITE_ROLE_MAX_CHARS))
+
+    quote: Mapped[str | None] = mapped_column(String(SITE_QUOTE_MAX_CHARS))
+
+    email: Mapped[str | None] = mapped_column(String(SITE_EMAIL_MAX_CHARS))
+
+    source_url: Mapped[str] = mapped_column(String(SITE_URL_MAX_CHARS), nullable=False)
+
+    position: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        UniqueConstraint("lead_id", "kind", "position"),
+        *(CheckConstraint(sql, name=name) for name, sql in SITE_CONTACT_CHECKS.items()),
+        Index("ix_site_contacts_created_at", "created_at"),
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"SiteContact(id={self.id!r}, lead_id={self.lead_id!r}, kind={self.kind!r})"
+        )
 
 
 class VectorCollection(Base):

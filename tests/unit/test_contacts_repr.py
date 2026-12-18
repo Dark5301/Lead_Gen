@@ -12,7 +12,10 @@ from leadgen.domain.schemas import (
     ContactCandidate,
     ContactList,
     ContactRead,
+    SiteChannelRead,
+    SitePersonRead,
     VerifiedContact,
+    WebsiteContacts,
 )
 from leadgen.services.contacts import RankedCandidate
 
@@ -91,6 +94,29 @@ def test_contact_read_and_list_repr_are_masked() -> None:
                 lead_id=uuid.uuid4(),
                 contacts_status=ContactSearchStatus.FOUND,
                 items=[read],
+                website=WebsiteContacts(
+                    channels=[
+                        SiteChannelRead(
+                            id=uuid.uuid4(),
+                            kind="email",
+                            value=_EMAIL,
+                            is_role_inbox=False,
+                            source_url="https://acme.com/contact",
+                            created_at=now,
+                        )
+                    ],
+                    people=[
+                        SitePersonRead(
+                            id=uuid.uuid4(),
+                            full_name=_NAME,
+                            role=_TITLE,
+                            quote=f"{_NAME}, {_TITLE}",
+                            email=_EMAIL,
+                            source_url="https://acme.com/team",
+                            created_at=now,
+                        )
+                    ],
+                ),
             )
         )
     )

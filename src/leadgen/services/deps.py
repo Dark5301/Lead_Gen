@@ -20,6 +20,11 @@ from leadgen.agents.qualification import (
     build_qualification_agent_v2,
     build_qualification_agent_v3,
 )
+from leadgen.agents.site_people import (
+    SITE_PEOPLE_PROMPT_VERSION,
+    SitePeopleDeps,
+    build_site_people_agent,
+)
 from leadgen.clients.contacts import CandidateSearch, build_contact_clients
 from leadgen.clients.embeddings import Embedder, build_embedder
 from leadgen.clients.probe import ProbeResult, build_host_probe
@@ -41,6 +46,7 @@ from leadgen.domain.schemas import (
     DiscoveryPlan,
     DiscoveryQuery,
     NormalizedDomain,
+    SitePeopleOutput,
 )
 from leadgen.services.budget import BudgetGuard
 from leadgen.services.vector_admin import expected_provenance, verify_provenance
@@ -163,6 +169,8 @@ class PipelineDeps:
     host_probe: Prober | None = None
     contact_enricher: ContactEnricher | None = None
     email_verifier: EmailVerifier | None = None
+    # None skips the people step of the website contacts (LG-015 B4).
+    site_people_agent: Agent[SitePeopleDeps, SitePeopleOutput] | None = None
     _closer: AsyncExitStack = field(default_factory=AsyncExitStack, repr=False)
 
 
@@ -185,6 +193,7 @@ async def build_pipeline_deps(
     qualification_prompt = load_prompt(
         "qualification", settings.qualification.prompt_version
     )
+    site_people_prompt = load_prompt("site_people", SITE_PEOPLE_PROMPT_VERSION)
 
     async with AsyncExitStack() as stack:
         engine = build_engine(
@@ -252,6 +261,7 @@ async def build_pipeline_deps(
                 )
             case unreachable:
                 assert_never(unreachable)
+        site_people_agent = build_site_people_agent(settings.llm, site_people_prompt)
         llm_semaphore = asyncio.Semaphore(settings.llm.max_concurrency)
 
         closer = stack.pop_all()
@@ -271,6 +281,7 @@ async def build_pipeline_deps(
             budget=budget,
             contact_enricher=contact_enricher,
             email_verifier=email_verifier,
+            site_people_agent=site_people_agent,
             _closer=closer,
         )
 

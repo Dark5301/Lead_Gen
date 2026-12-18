@@ -148,6 +148,11 @@ def test_cli_never_touches_contact_fields() -> None:
         _SRC / "services" / "contacts.py",
         _SRC / "services" / "exports.py",
         _SRC / "workers" / "tasks" / "purge.py",
+        # LG-015 B4: website contacts hold names, emails and phones.
+        _SRC / "services" / "site_contacts.py",
+        _SRC / "db" / "repositories" / "site_contacts.py",
+        _SRC / "utils" / "site_contacts.py",
+        _SRC / "agents" / "site_people.py",
     ],
     ids=_relative,
 )
@@ -164,6 +169,49 @@ def test_exports_never_read_contacts() -> None:
     imports = _imports(_SRC / "services" / "exports.py")
     assert not any("repositories.contacts" in name for name in imports)
     assert not any(name.endswith((".Contact", "ContactRead")) for name in imports)
+    assert not any("site_contacts" in name for name in imports)
+    assert not any(name.endswith(".SiteContact") for name in imports)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        _SRC / "services" / "exports.py",
+        _SRC / "services" / "indexing.py",
+        _SRC / "services" / "search.py",
+        _SRC / "clients" / "qdrant.py",
+        _SRC / "clients" / "embeddings.py",
+    ],
+    ids=_relative,
+)
+def test_website_contacts_stay_out_of_exports_and_the_index(path: Path) -> None:
+    """LG-015 B4: never in the CSV, the Qdrant payload or the embedding text."""
+    for name in _imports(path):
+        assert "site_contacts" not in name, (path, name)
+        assert "site_people" not in name, (path, name)
+        assert not name.endswith((".SiteContact", "WebsiteContacts")), (path, name)
+
+
+def test_site_contacts_service_logs_no_values() -> None:
+    """Website contacts log only ids, counts, kinds and error types."""
+    allowed = {
+        "lead_id",
+        "channels",
+        "people",
+        "item.kind",
+        "type(exc).__name__",
+        "exc.reason",
+    }
+    tree = _tree(_SRC / "services" / "site_contacts.py")
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "_logger"
+        ):
+            for arg in node.args[1:]:
+                assert ast.unparse(arg) in allowed, ast.unparse(arg)
 
 
 @pytest.mark.parametrize("path", _FILES, ids=_relative)

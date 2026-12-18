@@ -18,9 +18,13 @@ import {
   V1_QUOTE,
   V2_FIRST_PARTY,
   V2_THIRD_PARTY,
+  EMPTY_WEBSITE,
+  SITE_EMAIL_ID,
+  SITE_PERSON_ID,
   contacts,
   lead,
   systemStatus,
+  website,
 } from "./fixtures";
 import { json, mockBff, renderWithClient, type Call } from "./harness";
 
@@ -188,6 +192,7 @@ describe("T9 contact states", () => {
     lead_id: LEAD_ID,
     contacts_status,
     items: [],
+    website: EMPTY_WEBSITE,
   });
 
   it.each([
@@ -281,7 +286,7 @@ describe("T13 v1 source quotes", () => {
 });
 
 describe("T14 contacts need a qualified lead", () => {
-  const notRequested: ContactList = { lead_id: LEAD_ID, contacts_status: "NOT_REQUESTED", items: [] };
+  const notRequested: ContactList = { lead_id: LEAD_ID, contacts_status: "NOT_REQUESTED", items: [], website: EMPTY_WEBSITE };
 
   it.each(["DISQUALIFIED", "FAILED", "DISCOVERED", "ENRICHING"] as const)(
     "offers no search for a %s lead",
@@ -314,7 +319,7 @@ describe("T14 contacts need a qualified lead", () => {
 });
 
 describe("T15 contacts need the feature on", () => {
-  const notRequested: ContactList = { lead_id: LEAD_ID, contacts_status: "NOT_REQUESTED", items: [] };
+  const notRequested: ContactList = { lead_id: LEAD_ID, contacts_status: "NOT_REQUESTED", items: [], website: EMPTY_WEBSITE };
 
   it.each([
     [false, "Contact discovery is turned off on the server."],
@@ -381,5 +386,63 @@ describe("error log labels", () => {
     expect(screen.getByText("Redirects to another domain")).toBeInTheDocument();
     expect(screen.queryByText("DomainRedirected")).not.toBeInTheDocument();
     expect(screen.getByText("UpstreamError")).toBeInTheDocument();
+  });
+});
+
+describe("LG-015 website contacts", () => {
+  const withWebsite: ContactList = { ...contacts, website };
+
+  it("lists what the website publishes after the decision-makers", async () => {
+    mockBff(() => json(withWebsite));
+    renderWithClient(<ContactsPanel leadId={LEAD_ID} {...enabled} />);
+
+    const block = await screen.findByRole("region", { name: "From the company's website" });
+    const panelText = screen.getByLabelText("Contacts").textContent ?? "";
+
+    expect(panelText.indexOf(EMAIL)).toBeLessThan(panelText.indexOf("From the company"));
+    expect(within(block).getByText("sales@acme.com")).toBeInTheDocument();
+    expect(within(block).getByText("General inbox, not a decision-maker")).toBeInTheDocument();
+    expect(within(block).getByText("(330) 555-1234")).toBeInTheDocument();
+    // A person's name is text, never markup; the role and the source are shown.
+    expect(within(block).getByText(`Sam ${SCRIPT}`)).toBeInTheDocument();
+    expect(within(block).getByText("Purchasing Manager")).toBeInTheDocument();
+    const people = within(block).getByRole("list", { name: "People named on the website" });
+    expect(within(people).getByRole("link", { name: /acme\.com/ })).toHaveAttribute("href", "https://acme.com/team");
+    // An unsafe contact page is shown as text, not as a link.
+    expect(within(block).getByText("javascript:alert(1)").closest("a")).toBeNull();
+    expect(document.querySelector("script")).toBeNull();
+  });
+
+  it("shows nothing for a lead without website contacts", async () => {
+    mockBff(() => json(contacts));
+    renderWithClient(<ContactsPanel leadId={LEAD_ID} {...enabled} />);
+
+    await screen.findByText(EMAIL);
+
+    expect(screen.queryByText("From the company's website")).not.toBeInTheDocument();
+  });
+
+  it("still shows the website block when contact discovery is off", async () => {
+    mockBff(() => json({ ...withWebsite, items: [], contacts_status: "NOT_REQUESTED" }));
+    renderWithClient(<ContactsPanel leadId={LEAD_ID} leadStatus="INDEXED" contactsEnabled={false} />);
+
+    expect(await screen.findByText("sales@acme.com")).toBeInTheDocument();
+  });
+
+  it("deletes a website item through its own route", async () => {
+    const calls = mockBff((call) => (call.method === "DELETE" ? new Response(null, { status: 204 }) : json(withWebsite)));
+    renderWithClient(<ContactsPanel leadId={LEAD_ID} {...enabled} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Delete person" }));
+    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete" }));
+
+    await waitFor(() =>
+      expect(calls.filter((call) => call.method === "DELETE").map((call) => call.url)).toEqual([
+        `/api/bff/leads/${LEAD_ID}/contacts/site/${SITE_PERSON_ID}`,
+      ]),
+    );
+    expect(toast.success).toHaveBeenCalledWith("Website contact deleted");
+    expect(toastText()).not.toContain("Sam");
+    expect(SITE_EMAIL_ID).not.toBe(SITE_PERSON_ID);
   });
 });

@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 from leadgen.agents.deps import QualificationDeps
 from leadgen.agents.qualification import run_cited_qualification, run_qualification
+from leadgen.clients.tavily import SourceDocument
 from leadgen.domain.policies import decide_outcome
 from leadgen.domain.schemas import (
     MAX_ERROR_MESSAGE_CHARS,
@@ -23,6 +24,7 @@ from leadgen.services.deps import (
 )
 from leadgen.services.enrichment import gather_documents, select_documents
 from leadgen.services.identity import judge_identity
+from leadgen.utils.domains import normalize_domain
 from leadgen.utils.text import strip_legal_suffix
 
 
@@ -37,6 +39,9 @@ class AssessmentDone:
     result: QualificationResult
     agent_requests: int
     searches: int
+    # The fetched pages on the lead's own domain, for its website contacts
+    # (LG-015 B4). Nothing in the qualification reads them.
+    site_documents: tuple[SourceDocument, ...] = ()
 
 
 type Assessment = AssessmentFailed | AssessmentDone
@@ -173,4 +178,7 @@ async def assess_domain(
         ),
         agent_requests=requests,
         searches=searches,
+        site_documents=tuple(
+            d for d in documents if normalize_domain(str(d.url)) == domain
+        ),
     )

@@ -59,6 +59,25 @@ class EvidenceDocument:
     is_first_party: bool
 
 
+def evidence_documents(
+    domain: NormalizedDomain, documents: Sequence[SourceDocument]
+) -> tuple[EvidenceDocument, ...]:
+    """
+    The documents as a grounding check sees them, indexed as rendered.
+
+    The same rule as QualificationDeps.from_documents, which keeps its own copy
+    so the scoring path is untouched (LG-015).
+    """
+    return tuple(
+        EvidenceDocument(
+            url=str(doc.url),
+            normalized_text=normalize_for_quote(_render_document(i, doc)),
+            is_first_party=normalize_domain(str(doc.url)) == domain,
+        )
+        for i, doc in enumerate(documents)
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class QualificationDeps:
     domain: NormalizedDomain

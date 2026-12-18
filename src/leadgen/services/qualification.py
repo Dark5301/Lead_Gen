@@ -10,6 +10,7 @@ from leadgen.domain.errors import StaleStateError
 from leadgen.domain.schemas import ErrorLogEntry
 from leadgen.services.assessment import AssessmentFailed, assess_domain
 from leadgen.services.deps import PipelineDeps
+from leadgen.services.site_contacts import capture_site_contacts
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +106,12 @@ async def enrich_and_qualify(
             return _skipped(lead_id, agent_requests=assessment.agent_requests)
         if outcome == LeadStatus.QUALIFIED and deps.contact_enricher is not None:
             contacts_required = await ContactRepository(session).request(lead_id)
+
+    if outcome == LeadStatus.QUALIFIED:
+        # Best effort, after the outcome is saved; it never raises (LG-015 B4).
+        await capture_site_contacts(
+            deps, lead_id, lead.domain, assessment.site_documents
+        )
 
     return QualifyOutcome(
         lead_id=lead_id,

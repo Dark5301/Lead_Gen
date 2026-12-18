@@ -37,7 +37,20 @@ _SHA256 = {
     "discovery_v2.md": (
         "e9ca26b62ed17014767b950d1565068553c5d8a7bac78dc402804a87ee631b67"
     ),
+    # LG-015 B4: the website people agent.
+    "site_people_v1.md": (
+        "451e333294d6b3b00a5130a8419f6aed57bce53b1dfe3053e968bbe0f1b47d3f"
+    ),
 }
+
+
+def test_every_prompt_file_is_pinned() -> None:
+    present = {
+        entry.name
+        for entry in files("leadgen.agents.prompts").iterdir()
+        if entry.name.endswith(".md")
+    }
+    assert present == set(_SHA256)
 
 
 def test_qualification_prompt_loads() -> None:
