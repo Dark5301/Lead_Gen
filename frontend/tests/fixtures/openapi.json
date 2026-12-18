@@ -726,8 +726,15 @@
             "type": "array"
           },
           "personalized_pitch_angle": {
-            "title": "Personalized Pitch Angle",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Personalized Pitch Angle"
           },
           "reasoning": {
             "title": "Reasoning",

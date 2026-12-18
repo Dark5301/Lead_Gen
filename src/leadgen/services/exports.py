@@ -9,7 +9,7 @@ from typing import Any, Final
 
 from leadgen.db.engine import session_scope
 from leadgen.db.repositories.leads import LeadRepository
-from leadgen.domain.schemas import LeadExportParams
+from leadgen.domain.schemas import PITCH_STATUSES, LeadExportParams
 from leadgen.services.deps import PipelineDeps
 
 CSV_COLUMNS: Final[tuple[str, ...]] = (
@@ -56,6 +56,10 @@ def _pain_points(raw: str | None) -> str:
 
 def _row(lead: Mapping[str, Any]) -> list[str]:
     indexed_at = lead["indexed_at"]
+    # The pitch of a lead that did not pass is never shown (LG-015 B2).
+    pitch = (
+        lead["personalized_pitch_angle"] if lead["status"] in PITCH_STATUSES else None
+    )
     values: tuple[object, ...] = (
         lead["lead_id"],
         lead["domain"],
@@ -66,7 +70,7 @@ def _row(lead: Mapping[str, Any]) -> list[str]:
         # Already "true" or "false": Postgres returned the value as text.
         lead["needs_automation"],
         _pain_points(lead["pain_points_detected"]),
-        lead["personalized_pitch_angle"],
+        pitch,
         lead["contacts_status"].value,
         lead["run_id"],
         lead["created_at"].isoformat(),

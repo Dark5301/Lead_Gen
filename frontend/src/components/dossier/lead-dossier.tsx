@@ -55,7 +55,9 @@ export function LeadDossier({ leadId }: { leadId: string }) {
       <Header lead={lead} />
       {qualification ? (
         <>
-          <PitchCard pitch={qualification.personalized_pitch_angle} />
+          {qualification.personalized_pitch_angle !== null ? (
+            <PitchCard pitch={qualification.personalized_pitch_angle} />
+          ) : null}
           <PainPoints points={qualification.pain_points_detected} />
           <SourceQuotes quotes={qualification.source_quotes} />
           <Reasoning qualification={qualification} />

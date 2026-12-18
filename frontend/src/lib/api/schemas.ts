@@ -38,7 +38,8 @@ export const companyQualificationSchema = z.object({
   needs_automation: z.boolean(),
   pain_points_detected: z.array(z.string()),
   source_quotes: z.array(sourceQuoteSchema),
-  personalized_pitch_angle: z.string(),
+  // null unless the lead passed (QUALIFIED or INDEXED).
+  personalized_pitch_angle: z.string().nullable(),
   reasoning: z.string(),
 });
 

@@ -12,6 +12,7 @@ from pydantic import (
     HttpUrl,
     StringConstraints,
     TypeAdapter,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -25,6 +26,10 @@ from leadgen.domain.contacts import (
 from leadgen.domain.enums import LeadStatus, RunStatus
 
 MAX_DISCOVERY_QUERIES: Final[int] = 5
+# Only a lead that passed shows its pitch (LG-015 B2); the stored pitch is kept.
+PITCH_STATUSES: Final[frozenset[LeadStatus]] = frozenset(
+    {LeadStatus.QUALIFIED, LeadStatus.INDEXED}
+)
 # Raw seed inputs one request may carry; stored runs from before LG-015 hold up to
 # this many seeds, so the stored form keeps the same bound.
 MAX_SEED_DOMAINS: Final[int] = 500
@@ -594,7 +599,8 @@ class QualificationView(ApiResponse):
     needs_automation: bool
     pain_points_detected: list[str]
     source_quotes: Annotated[list[SourceQuoteView], BeforeValidator(_legacy_quotes)]
-    personalized_pitch_angle: str
+    # None unless the lead passed: see LeadRead and PITCH_STATUSES.
+    personalized_pitch_angle: str | None
     reasoning: str
 
 
@@ -1207,6 +1213,21 @@ class LeadRead(ApiResponse):
     indexed_at: AwareDatetime | None
     contacts_status: ContactSearchStatus
 
+    @field_validator("qualification")
+    @classmethod
+    def _pitch_only_when_passed(
+        cls, value: QualificationView | None, info: ValidationInfo
+    ) -> QualificationView | None:
+        """Hide the pitch of a lead that did not pass; the stored row keeps it."""
+        if value is None or value.personalized_pitch_angle is None:
+            return value
+        # A status that failed validation is missing here: hide to be safe.
+        if info.data.get("status") in PITCH_STATUSES:
+            return value
+        return QualificationView.model_validate(
+            value.model_dump() | {"personalized_pitch_angle": None}
+        )
+
 
 def _keep_last_errors(v: object) -> object:
     if isinstance(v, list):
@@ -1401,6 +1422,7 @@ __all__ = [
     "PARAM_MAX_CHARS",
     "PARAM_MIN_CHARS",
     "PERSONA_TIERS",
+    "PITCH_STATUSES",
     "PROMPT_VERSION_MAX",
     "PROMPT_VERSION_MIN",
     "PROMPT_VERSION_PATTERN",

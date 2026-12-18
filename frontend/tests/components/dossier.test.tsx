@@ -114,6 +114,23 @@ describe("T9 contacts lifecycle", () => {
     expect(toast.success).toHaveBeenCalledWith("Pitch copied");
   });
 
+  it("hides the pitch of a lead that did not pass and keeps the reasoning", async () => {
+    const failed: LeadDetail = {
+      ...lead,
+      status: "DISQUALIFIED",
+      contacts_status: "NOT_REQUESTED",
+      qualification: { ...lead.qualification!, personalized_pitch_angle: null, reasoning: "Too small to need it." },
+    };
+    mockBff((call) => (call.url.endsWith("/detail") ? json(failed) : standard(call)));
+    renderWithClient(<LeadDossier leadId={LEAD_ID} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Reasoning" }));
+
+    expect(screen.getByText("Too small to need it.")).toBeInTheDocument();
+    expect(screen.queryByText("Pitch angle")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Copy pitch" })).not.toBeInTheDocument();
+  });
+
   it("shows only links that pass validation", async () => {
     const bad: ContactList = {
       ...contacts,
