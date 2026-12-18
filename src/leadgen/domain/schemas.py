@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Final, Literal, Self
 
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
     BaseModel,
     BeforeValidator,
@@ -24,6 +25,7 @@ from leadgen.domain.contacts import (
     ContactVerificationStatus,
 )
 from leadgen.domain.enums import LeadStatus, RunStatus
+from leadgen.domain.quotes import select_display_quotes
 
 MAX_DISCOVERY_QUERIES: Final[int] = 5
 # Only a lead that passed shows its pitch (LG-015 B2); the stored pitch is kept.
@@ -590,6 +592,18 @@ def _legacy_quotes(v: object) -> object:
     ]
 
 
+def _display_quotes(quotes: list[SourceQuoteView]) -> list[SourceQuoteView]:
+    """Clean quotes for display (LG-015 B3); each keeps its link and badge."""
+    return [
+        SourceQuoteView(
+            text=text,
+            url=quotes[index].url,
+            is_first_party=quotes[index].is_first_party,
+        )
+        for index, text in select_display_quotes([quote.text for quote in quotes])
+    ]
+
+
 class QualificationView(ApiResponse):
     """A stored qualification of either prompt version, as the API shows it."""
 
@@ -598,7 +612,11 @@ class QualificationView(ApiResponse):
     ai_readiness_score: Annotated[int, Field(ge=SCORE_MIN, le=SCORE_MAX)]
     needs_automation: bool
     pain_points_detected: list[str]
-    source_quotes: Annotated[list[SourceQuoteView], BeforeValidator(_legacy_quotes)]
+    source_quotes: Annotated[
+        list[SourceQuoteView],
+        BeforeValidator(_legacy_quotes),
+        AfterValidator(_display_quotes),
+    ]
     # None unless the lead passed: see LeadRead and PITCH_STATUSES.
     personalized_pitch_angle: str | None
     reasoning: str
