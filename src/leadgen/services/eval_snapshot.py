@@ -16,9 +16,10 @@ from typing import Annotated, Final, Literal, Self
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from leadgen.clients.probe import ProbeKind, ProbeResult
-from leadgen.clients.tavily import SearchResult
+from leadgen.clients.tavily import ExtractResult, SearchResult
 from leadgen.config.settings import Settings
 from leadgen.domain.errors import SnapshotMissError, UpstreamError
+from leadgen.domain.research import ExtractDepth, SearchDepth
 from leadgen.domain.schemas import DiscoveryQuery, NormalizedDomain
 from leadgen.services.deps import PipelineDeps, Prober, SearchClient
 from leadgen.services.enrichment import ENRICHMENT_QUERIES
@@ -238,13 +239,17 @@ class _RecordingSearch:
         self,
         query: DiscoveryQuery | str,
         *,
+        depth: SearchDepth,
+        raw: bool,
         include_domains: Sequence[NormalizedDomain] = (),
     ) -> SearchResult:
         if isinstance(query, DiscoveryQuery):
             raise TypeError(_ENRICHMENT_ONLY)
         domains = tuple(include_domains)
         try:
-            result = await self._inner.search(query, include_domains=include_domains)
+            result = await self._inner.search(
+                query, depth=depth, raw=raw, include_domains=include_domains
+            )
         except UpstreamError as exc:
             if exc.service == "tavily":
                 self._searches[(query, domains)] = SnapshotSearch(
@@ -261,6 +266,28 @@ class _RecordingSearch:
             query=query, include_domains=domains, result=result
         )
         return result
+
+    async def map(
+        self,
+        url: str,
+        *,
+        max_depth: int,
+        limit: int,
+        select_domains: Sequence[str],
+        exclude_paths: Sequence[str],
+        timeout_s: float,
+        allow_external: bool = False,
+    ) -> list[str]:
+        raise TypeError(_ENRICHMENT_ONLY)
+
+    async def extract(
+        self,
+        urls: Sequence[str],
+        *,
+        timeout_s: float,
+        depth: ExtractDepth = "basic",
+    ) -> ExtractResult:
+        raise TypeError(_ENRICHMENT_ONLY)
 
     async def aclose(self) -> None:
         await self._inner.aclose()
@@ -324,6 +351,8 @@ class ReplaySearchClient:
         self,
         query: DiscoveryQuery | str,
         *,
+        depth: SearchDepth,
+        raw: bool,
         include_domains: Sequence[NormalizedDomain] = (),
     ) -> SearchResult:
         if isinstance(query, DiscoveryQuery):
@@ -340,6 +369,28 @@ class ReplaySearchClient:
                     error_type=recorded.error.error_type,
                 )
         raise SnapshotMissError("search", query)
+
+    async def map(
+        self,
+        url: str,
+        *,
+        max_depth: int,
+        limit: int,
+        select_domains: Sequence[str],
+        exclude_paths: Sequence[str],
+        timeout_s: float,
+        allow_external: bool = False,
+    ) -> list[str]:
+        raise TypeError(_ENRICHMENT_ONLY)
+
+    async def extract(
+        self,
+        urls: Sequence[str],
+        *,
+        timeout_s: float,
+        depth: ExtractDepth = "basic",
+    ) -> ExtractResult:
+        raise TypeError(_ENRICHMENT_ONLY)
 
     async def aclose(self) -> None:
         return None

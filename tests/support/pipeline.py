@@ -21,12 +21,13 @@ from leadgen import main as main_mod
 from leadgen.agents.discovery import build_discovery_agent
 from leadgen.agents.qualification import build_qualification_agent
 from leadgen.clients.qdrant import LeadHit, LeadPointPayload, lead_point_id
-from leadgen.clients.tavily import SearchResult, SourceDocument
+from leadgen.clients.tavily import ExtractResult, SearchResult, SourceDocument
 from leadgen.config.settings import Settings
+from leadgen.domain.research import ExtractDepth, SearchDepth
 from leadgen.domain.schemas import DiscoveryQuery, NormalizedDomain
 from leadgen.services.budget import BudgetGuard
 from leadgen.services.deps import (
-    MeteredSearchClient,
+    MeteredTavilyClient,
     PipelineDeps,
     Prober,
     Qualifier,
@@ -43,7 +44,47 @@ def document(url: str, text: str = EVIDENCE) -> SourceDocument:
     return SourceDocument(url=HttpUrl(url), title="Page", text=text, used_raw=False)
 
 
-class FakeSearch:
+class StubSearch:
+    """A Tavily client that finds nothing. Fakes override what they need."""
+
+    async def search(
+        self,
+        query: DiscoveryQuery | str,
+        *,
+        depth: SearchDepth,
+        raw: bool,
+        include_domains: Sequence[NormalizedDomain] = (),
+    ) -> SearchResult:
+        text = query.query if isinstance(query, DiscoveryQuery) else query
+        return SearchResult(query=text, documents=[], response_time_s=0.0)
+
+    async def map(
+        self,
+        url: str,
+        *,
+        max_depth: int,
+        limit: int,
+        select_domains: Sequence[str],
+        exclude_paths: Sequence[str],
+        timeout_s: float,
+        allow_external: bool = False,
+    ) -> list[str]:
+        return []
+
+    async def extract(
+        self,
+        urls: Sequence[str],
+        *,
+        timeout_s: float,
+        depth: ExtractDepth = "basic",
+    ) -> ExtractResult:
+        return ExtractResult(documents=[], succeeded=0, failed=len(urls))
+
+    async def aclose(self) -> None:
+        return None
+
+
+class FakeSearch(StubSearch):
     def __init__(self, documents: list[SourceDocument] | None = None) -> None:
         self.documents = documents if documents is not None else []
         self.calls = 0
@@ -52,14 +93,13 @@ class FakeSearch:
         self,
         query: DiscoveryQuery | str,
         *,
+        depth: SearchDepth,
+        raw: bool,
         include_domains: Sequence[NormalizedDomain] = (),
     ) -> SearchResult:
         self.calls += 1
         text = query.query if isinstance(query, DiscoveryQuery) else query
         return SearchResult(query=text, documents=self.documents, response_time_s=0.0)
-
-    async def aclose(self) -> None:
-        return None
 
 
 class FakeEmbedder:
@@ -162,7 +202,7 @@ def make_deps(
     settings: Settings,
     session_factory: SessionFactory,
     *,
-    search: FakeSearch | None = None,
+    search: StubSearch | None = None,
     embedder: FakeEmbedder | None = None,
     store: MemoryStore | None = None,
     model: Model | None = None,
@@ -180,7 +220,7 @@ def make_deps(
     return PipelineDeps(
         settings=settings,
         session_factory=session_factory,
-        search_client=MeteredSearchClient(inner, guard),
+        search_client=MeteredTavilyClient(inner, guard),
         embedder=embedder or FakeEmbedder(),
         vector_store=store or MemoryQdrant().store(),
         model=model or forbidden_model(),

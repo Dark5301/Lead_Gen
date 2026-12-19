@@ -132,10 +132,18 @@ class TavilyConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     api_key: Annotated[SecretStr, Field(min_length=1)]
-    search_depth: Literal["advanced"] = "advanced"
+    # Accepted so an existing .env still loads (LG-016).
+    search_depth: Annotated[
+        Literal["advanced"],
+        Field(
+            description="deprecated since LG-016; ignored (each call sets its depth)"
+        ),
+    ] = "advanced"
     include_raw_content: Literal["markdown"] = "markdown"
     max_results: Annotated[int, Field(ge=1, le=5)] = 5
-    chunks_per_source: Annotated[int, Field(ge=1, le=3)] = 3
+    chunks_per_source: Annotated[
+        int, Field(ge=1, le=3, description="sent with advanced searches only")
+    ] = 3
     max_concurrency: Annotated[int, Field(ge=1, le=20)] = 5
     timeout_s: Annotated[float, Field(ge=5.0, le=120.0)] = 60.0
     max_chars_per_source: Annotated[int, Field(ge=1000, le=20000)] = 8000
@@ -390,7 +398,20 @@ class BudgetConfig(BaseModel):
             description="Hunter verifications per UTC day (0.5 credit each)",
         ),
     ] = 300
-    tavily_daily: Annotated[int, Field(ge=0, le=1_000_000)] | None = None
+    tavily_daily: (
+        Annotated[
+            int,
+            Field(
+                ge=0,
+                le=1_000_000,
+                description=(
+                    "Tavily credits per UTC day (searches before LG-016): basic "
+                    "search 1, advanced 2, map 1 per 10 URLs, extract 1 per 5 pages"
+                ),
+            ),
+        ]
+        | None
+    ) = None
     llm_requests_daily: Annotated[int, Field(ge=0, le=1_000_000)] | None = None
 
 

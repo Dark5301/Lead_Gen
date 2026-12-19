@@ -37,6 +37,7 @@ from leadgen.db.models import Lead
 from leadgen.db.repositories.runs import RunRepository
 from leadgen.domain.enums import RunStatus
 from leadgen.domain.errors import RunNotFoundError, RunStaleStateError, UpstreamError
+from leadgen.domain.research import SearchDepth
 from leadgen.domain.schemas import (
     DiscoveryQuery,
     ErrorLogEntry,
@@ -48,13 +49,14 @@ from leadgen.services.deps import PipelineDeps, QualifierV1, SearchClient
 from leadgen.services.discovery import discover_run
 from leadgen.services.runs import create_run, get_run
 from tests.support.infra import UnlimitedBudget, memory_redis
+from tests.support.pipeline import StubSearch
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 Factory = async_sessionmaker[AsyncSession]
 
 
-class _FakeSearch:
+class _FakeSearch(StubSearch):
     def __init__(
         self,
         handler: (
@@ -74,6 +76,8 @@ class _FakeSearch:
         self,
         query: DiscoveryQuery | str,
         *,
+        depth: SearchDepth,
+        raw: bool,
         include_domains: Sequence[NormalizedDomain] = (),
     ) -> SearchResult:
         if self._on_call is not None:

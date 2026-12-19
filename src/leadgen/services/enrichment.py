@@ -7,6 +7,7 @@ from leadgen.clients.tavily import SearchResult, SourceDocument
 from leadgen.domain.errors import UpstreamError
 from leadgen.domain.schemas import NormalizedDomain
 from leadgen.services.deps import SearchClient
+from leadgen.utils.text import truncate
 
 ENRICHMENT_QUERIES: Final[tuple[tuple[str, bool], ...]] = (
     ("{domain} company overview services operations", True),
@@ -20,6 +21,7 @@ async def gather_documents(
     domain: NormalizedDomain,
     *,
     queries: int,
+    max_chars: int,
 ) -> tuple[list[SourceDocument], int]:
     if not 1 <= queries <= len(ENRICHMENT_QUERIES):
         raise ValueError(f"queries must be between 1 and {len(ENRICHMENT_QUERIES)}")
@@ -29,6 +31,8 @@ async def gather_documents(
         *(
             search_client.search(
                 template.format(domain=domain),
+                depth="advanced",
+                raw=True,
                 include_domains=(domain,) if site_only else (),
             )
             for template, site_only in templates
@@ -62,7 +66,7 @@ async def gather_documents(
             if url in seen_urls:
                 continue
             seen_urls.add(url)
-            documents.append(doc)
+            documents.append(doc.revised(text=truncate(doc.text, max_chars)))
 
     return documents, searches_failed
 

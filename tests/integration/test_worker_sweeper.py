@@ -15,7 +15,6 @@ from leadgen.agents.discovery import build_discovery_agent
 from leadgen.agents.prompts import load_prompt
 from leadgen.agents.qualification import build_qualification_agent
 from leadgen.clients.qdrant import LeadHit, LeadPointPayload, lead_point_id
-from leadgen.clients.tavily import SearchResult
 from leadgen.config.settings import Settings
 from leadgen.db.engine import session_scope
 from leadgen.db.models import Lead, Run
@@ -24,7 +23,6 @@ from leadgen.db.repositories.runs import RunRepository
 from leadgen.domain.enums import LeadStatus, RunStatus
 from leadgen.domain.schemas import (
     CompanyQualification,
-    DiscoveryQuery,
     ErrorLogEntry,
     NormalizedDomain,
     QualificationResult,
@@ -33,19 +31,7 @@ from leadgen.domain.schemas import (
 from leadgen.services.deps import PipelineDeps, QualifierV1
 from leadgen.workers.names import TASK_DISCOVER, TASK_INDEX, TASK_QUALIFY, TASK_SWEEP
 from tests.support.infra import UnlimitedBudget, memory_redis
-
-
-class _NoopSearch:
-    async def search(
-        self,
-        query: DiscoveryQuery | str,
-        *,
-        include_domains: Sequence[NormalizedDomain] = (),
-    ) -> SearchResult:
-        return SearchResult(query=str(query), documents=[], response_time_s=0.0)
-
-    async def aclose(self) -> None:
-        return None
+from tests.support.pipeline import StubSearch
 
 
 class _NoopEmbedder:
@@ -95,7 +81,7 @@ def _sweeper_deps(
         budget=UnlimitedBudget(),
         settings=settings,
         session_factory=session_factory,
-        search_client=_NoopSearch(),
+        search_client=StubSearch(),
         embedder=_NoopEmbedder(),
         vector_store=_NoopVectorStore(),
         model=TestModel(),

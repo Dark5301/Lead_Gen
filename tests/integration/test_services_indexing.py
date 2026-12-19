@@ -13,7 +13,6 @@ from leadgen.agents.discovery import build_discovery_agent
 from leadgen.agents.qualification import build_qualification_agent
 from leadgen.clients.embeddings import Embedder
 from leadgen.clients.qdrant import LeadHit, LeadPointPayload, lead_point_id
-from leadgen.clients.tavily import SearchResult
 from leadgen.config.settings import (
     AppConfig,
     EmbeddingConfig,
@@ -36,7 +35,6 @@ from leadgen.domain.errors import LeadNotFoundError, UpstreamError
 from leadgen.domain.schemas import (
     CompanyQualification,
     CompanyQualificationV2,
-    DiscoveryQuery,
     ErrorLogEntry,
     NormalizedDomain,
     QualificationResult,
@@ -45,6 +43,7 @@ from leadgen.domain.schemas import (
 from leadgen.services.deps import PipelineDeps, QualifierV1, VectorStore
 from leadgen.services.indexing import build_index_text, index_lead
 from tests.support.infra import UnlimitedBudget, memory_redis
+from tests.support.pipeline import StubSearch
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -67,19 +66,6 @@ _QUAL_RESULT = QualificationResult(
     model_name="openai:gpt-4o-mini",
     context_sha256="a" * 64,
 )
-
-
-class _NoopSearch:
-    async def search(
-        self,
-        query: DiscoveryQuery | str,
-        *,
-        include_domains: Sequence[NormalizedDomain] = (),
-    ) -> SearchResult:
-        return SearchResult(query=str(query), documents=[], response_time_s=0.0)
-
-    async def aclose(self) -> None:
-        return None
 
 
 class _FakeEmbedder:
@@ -164,7 +150,7 @@ def _make_deps(
         budget=UnlimitedBudget(),
         settings=cfg,
         session_factory=session_factory,
-        search_client=_NoopSearch(),
+        search_client=StubSearch(),
         embedder=embedder,
         vector_store=vector_store,
         model=TestModel(),

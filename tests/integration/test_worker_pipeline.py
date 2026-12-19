@@ -24,16 +24,18 @@ from leadgen.db.repositories.leads import LeadRepository
 from leadgen.db.repositories.runs import RunRepository
 from leadgen.domain.enums import LeadStatus, RunStatus
 from leadgen.domain.errors import UpstreamError
+from leadgen.domain.research import SearchDepth
 from leadgen.domain.schemas import DiscoveryQuery, NormalizedDomain, SeedRunRequest
 from leadgen.services.deps import PipelineDeps, QualifierV1, SearchClient, VectorStore
 from leadgen.workers.kick import kick_discovery
 from leadgen.workers.names import TASK_INDEX, TASK_QUALIFY
 from tests.support.infra import UnlimitedBudget, memory_redis
+from tests.support.pipeline import StubSearch
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
-class _FlakySearch:
+class _FlakySearch(StubSearch):
     def __init__(self, fail_times: int = 0, retryable: bool = True) -> None:
         self._remaining_failures = fail_times
         self._retryable = retryable
@@ -43,6 +45,8 @@ class _FlakySearch:
         self,
         query: DiscoveryQuery | str,
         *,
+        depth: SearchDepth,
+        raw: bool,
         include_domains: Sequence[NormalizedDomain] = (),
     ) -> SearchResult:
         self.calls += 1

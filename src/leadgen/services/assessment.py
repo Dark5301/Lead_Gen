@@ -105,6 +105,7 @@ async def assess_domain(
         deps.search_client,
         domain,
         queries=pipeline_cfg.enrichment_queries_per_domain,
+        max_chars=settings.tavily.max_chars_per_source,
     )
     searches = pipeline_cfg.enrichment_queries_per_domain
 

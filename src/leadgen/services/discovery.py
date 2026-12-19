@@ -108,7 +108,8 @@ async def _search(
     state.searches += len(queries)
     state.queries.extend(query.query for query in queries)
     results = await asyncio.gather(
-        *(deps.search_client.search(q) for q in queries),
+        # Only the result URLs are used, so whole pages would be paid for nothing.
+        *(deps.search_client.search(q, depth="basic", raw=False) for q in queries),
         return_exceptions=True,
     )
 

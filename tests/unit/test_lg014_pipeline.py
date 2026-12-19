@@ -34,6 +34,7 @@ from leadgen.config.settings import (
     TavilyConfig,
 )
 from leadgen.domain.enums import LeadStatus
+from leadgen.domain.research import SearchDepth
 from leadgen.domain.schemas import (
     CompanyQualificationV2,
     DiscoveryQuery,
@@ -53,6 +54,7 @@ from tests.support.pipeline import (
     FakeSearch,
     QualifyModel,
     SessionFactory,
+    StubSearch,
     document,
     make_deps,
 )
@@ -289,7 +291,7 @@ def test_enrichment_templates() -> None:
     assert PipelineConfig().enrichment_queries_per_domain == 2
 
 
-class _RecordingSearch:
+class _RecordingSearch(StubSearch):
     def __init__(self) -> None:
         self.calls: list[tuple[str, tuple[str, ...]]] = []
 
@@ -297,6 +299,8 @@ class _RecordingSearch:
         self,
         query: DiscoveryQuery | str,
         *,
+        depth: SearchDepth,
+        raw: bool,
         include_domains: Sequence[NormalizedDomain] = (),
     ) -> SearchResult:
         assert isinstance(query, str)
@@ -310,7 +314,7 @@ class _RecordingSearch:
 async def test_both_default_searches_are_site_restricted() -> None:
     search = _RecordingSearch()
 
-    await gather_documents(search, "example.com", queries=2)
+    await gather_documents(search, "example.com", queries=2, max_chars=8000)
 
     assert search.calls == [
         ("example.com company overview services operations", ("example.com",)),

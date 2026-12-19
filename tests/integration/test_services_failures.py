@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from leadgen.agents.discovery import build_discovery_agent
 from leadgen.agents.qualification import build_qualification_agent
 from leadgen.clients.qdrant import LeadHit, LeadPointPayload, lead_point_id
-from leadgen.clients.tavily import SearchResult
 from leadgen.config.settings import (
     AppConfig,
     EmbeddingConfig,
@@ -32,7 +31,6 @@ from leadgen.db.repositories.leads import LeadRepository
 from leadgen.db.repositories.runs import RunRepository
 from leadgen.domain.enums import LeadStatus, RunStatus
 from leadgen.domain.schemas import (
-    DiscoveryQuery,
     ErrorLogEntry,
     NormalizedDomain,
     SeedRunRequest,
@@ -40,23 +38,11 @@ from leadgen.domain.schemas import (
 from leadgen.services.deps import PipelineDeps, QualifierV1
 from leadgen.services.failures import fail_lead, fail_run, note_lead_error
 from tests.support.infra import UnlimitedBudget, memory_redis
+from tests.support.pipeline import StubSearch
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 Factory = async_sessionmaker[AsyncSession]
-
-
-class _NoopSearch:
-    async def search(
-        self,
-        query: DiscoveryQuery | str,
-        *,
-        include_domains: Sequence[NormalizedDomain] = (),
-    ) -> SearchResult:
-        return SearchResult(query=str(query), documents=[], response_time_s=0.0)
-
-    async def aclose(self) -> None:
-        return None
 
 
 class _NoopEmbedder:
@@ -116,7 +102,7 @@ def _make_deps(session_factory: Factory) -> PipelineDeps:
         budget=UnlimitedBudget(),
         settings=cfg,
         session_factory=session_factory,
-        search_client=_NoopSearch(),
+        search_client=StubSearch(),
         embedder=_NoopEmbedder(),
         vector_store=_NoopVectorStore(),
         model=TestModel(),

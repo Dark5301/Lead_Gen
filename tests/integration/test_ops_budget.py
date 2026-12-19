@@ -180,7 +180,8 @@ async def test_qualification_defers_without_using_an_attempt(
     assert done.status is LeadStatus.QUALIFIED
     assert not done.deferred
     used = await _used(budget)
-    assert used["tavily"] == search.calls > 0
+    # LG-016: credits, not searches; an advanced search costs 2.
+    assert used["tavily"] == 2 * search.calls > 0
     assert used["llm"] == done.agent_requests == 1
 
 

@@ -21,7 +21,6 @@ from leadgen import main as main_mod
 from leadgen.agents.discovery import build_discovery_agent
 from leadgen.agents.qualification import build_qualification_agent
 from leadgen.clients.qdrant import LeadPointPayload, lead_point_id
-from leadgen.clients.tavily import SearchResult
 from leadgen.config.settings import Settings, WorkerConfig
 from leadgen.db.engine import session_scope
 from leadgen.db.models import Lead, Run
@@ -29,7 +28,6 @@ from leadgen.domain.enums import LeadStatus, RunStatus
 from leadgen.domain.errors import UpstreamError
 from leadgen.domain.schemas import (
     CompanyQualification,
-    DiscoveryQuery,
     NormalizedDomain,
 )
 from leadgen.services.deps import PipelineDeps, QualifierV1
@@ -41,6 +39,7 @@ from leadgen.workers.middleware import (
 )
 from leadgen.workers.names import DISCOVER_TIMEOUT_S, TASK_DISCOVER
 from tests.support.infra import UnlimitedBudget, memory_redis
+from tests.support.pipeline import StubSearch
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -67,19 +66,6 @@ _SEED_BODY: dict[str, Any] = {
 # --------------------------------------------------------------------------
 # Fakes and builders
 # --------------------------------------------------------------------------
-
-
-class _NoopSearch:
-    async def search(
-        self,
-        query: DiscoveryQuery | str,
-        *,
-        include_domains: Sequence[NormalizedDomain] = (),
-    ) -> SearchResult:
-        return SearchResult(query=str(query), documents=[], response_time_s=0.0)
-
-    async def aclose(self) -> None:
-        return None
 
 
 class _NoopEmbedder:
@@ -190,7 +176,7 @@ def _make_deps(
         budget=UnlimitedBudget(),
         settings=settings,
         session_factory=factory,
-        search_client=_NoopSearch(),
+        search_client=StubSearch(),
         embedder=_NoopEmbedder(),
         vector_store=vector_store,
         model=TestModel(),

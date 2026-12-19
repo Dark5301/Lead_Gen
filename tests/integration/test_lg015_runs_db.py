@@ -24,6 +24,7 @@ from leadgen.db.models import Lead, Run
 from leadgen.db.repositories.leads import LeadRepository
 from leadgen.domain.enums import LeadStatus, RunStatus
 from leadgen.domain.errors import UpstreamError
+from leadgen.domain.research import SearchDepth
 from leadgen.domain.schemas import (
     RUN_DOMAIN_LIMIT,
     DiscoveryQuery,
@@ -205,8 +206,11 @@ class Search(FakeSearch):
         self,
         query: DiscoveryQuery | str,
         *,
+        depth: SearchDepth,
+        raw: bool,
         include_domains: Sequence[NormalizedDomain] = (),
     ) -> SearchResult:
+        assert (depth, raw) == ("basic", False)
         text = query.query if isinstance(query, DiscoveryQuery) else query
         self.calls_made.append(text)
         if self.fail(text):

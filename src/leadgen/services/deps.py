@@ -34,11 +34,18 @@ from leadgen.clients.qdrant import (
     build_vector_store,
 )
 from leadgen.clients.redis import build_redis_client
-from leadgen.clients.tavily import SearchResult, build_tavily_client
+from leadgen.clients.tavily import ExtractResult, SearchResult, build_tavily_client
 from leadgen.config.settings import Settings
 from leadgen.db.engine import build_engine, build_session_factory
 from leadgen.domain.contacts import ContactVerificationStatus
 from leadgen.domain.personas import PersonaSpec
+from leadgen.domain.research import (
+    ExtractDepth,
+    SearchDepth,
+    extract_credits,
+    map_credits,
+    search_credits,
+)
 from leadgen.domain.schemas import (
     CompanyQualification,
     CompanyQualificationV2Output,
@@ -54,12 +61,36 @@ from leadgen.utils.domains import warm_psl
 
 
 class SearchClient(Protocol):
+    """Everything the pipeline asks of Tavily."""
+
     async def search(
         self,
         query: DiscoveryQuery | str,
         *,
+        depth: SearchDepth,
+        raw: bool,
         include_domains: Sequence[NormalizedDomain] = (),
     ) -> SearchResult: ...
+
+    async def map(
+        self,
+        url: str,
+        *,
+        max_depth: int,
+        limit: int,
+        select_domains: Sequence[str],
+        exclude_paths: Sequence[str],
+        timeout_s: float,
+        allow_external: bool = False,
+    ) -> list[str]: ...
+
+    async def extract(
+        self,
+        urls: Sequence[str],
+        *,
+        timeout_s: float,
+        depth: ExtractDepth = "basic",
+    ) -> ExtractResult: ...
 
     async def aclose(self) -> None: ...
 
@@ -107,8 +138,13 @@ class EmailVerifier(Protocol):
     async def aclose(self) -> None: ...
 
 
-class MeteredSearchClient:
-    """Counts every search against the daily Tavily budget."""
+class MeteredTavilyClient:
+    """
+    Counts the Tavily credits of every call against the daily budget (LG-016).
+
+    A search is counted before the call, because a failed one may still be
+    billed. Map and Extract are billed by result, so they are counted after.
+    """
 
     def __init__(self, inner: SearchClient, budget: BudgetGuard) -> None:
         self._inner = inner
@@ -118,11 +154,48 @@ class MeteredSearchClient:
         self,
         query: DiscoveryQuery | str,
         *,
+        depth: SearchDepth,
+        raw: bool,
         include_domains: Sequence[NormalizedDomain] = (),
     ) -> SearchResult:
-        # Counted before the call: a failed search may still be billed.
-        await self._budget.record("tavily", 1)
-        return await self._inner.search(query, include_domains=include_domains)
+        await self._budget.record("tavily", search_credits(depth))
+        return await self._inner.search(
+            query, depth=depth, raw=raw, include_domains=include_domains
+        )
+
+    async def map(
+        self,
+        url: str,
+        *,
+        max_depth: int,
+        limit: int,
+        select_domains: Sequence[str],
+        exclude_paths: Sequence[str],
+        timeout_s: float,
+        allow_external: bool = False,
+    ) -> list[str]:
+        urls = await self._inner.map(
+            url,
+            max_depth=max_depth,
+            limit=limit,
+            select_domains=select_domains,
+            exclude_paths=exclude_paths,
+            timeout_s=timeout_s,
+            allow_external=allow_external,
+        )
+        await self._budget.record("tavily", map_credits(len(urls)))
+        return urls
+
+    async def extract(
+        self,
+        urls: Sequence[str],
+        *,
+        timeout_s: float,
+        depth: ExtractDepth = "basic",
+    ) -> ExtractResult:
+        result = await self._inner.extract(urls, timeout_s=timeout_s, depth=depth)
+        await self._budget.record("tavily", extract_credits(result.succeeded))
+        return result
 
     async def aclose(self) -> None:
         await self._inner.aclose()
@@ -210,7 +283,7 @@ async def build_pipeline_deps(
         stack.push_async_callback(_safe_close, "redis", redis.aclose)
         budget = BudgetGuard(redis, settings.budget)
 
-        search_client = MeteredSearchClient(
+        search_client = MeteredTavilyClient(
             build_tavily_client(settings.tavily), budget
         )
         stack.push_async_callback(_safe_close, "search_client", search_client.aclose)

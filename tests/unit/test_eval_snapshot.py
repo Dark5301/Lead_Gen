@@ -30,6 +30,7 @@ from leadgen.config.settings import (
     get_settings,
 )
 from leadgen.domain.errors import SnapshotMissError, UpstreamError
+from leadgen.domain.research import SearchDepth
 from leadgen.domain.schemas import DiscoveryQuery, NormalizedDomain
 from leadgen.services.deps import PipelineDeps, Prober, QualifierV3, SearchClient
 from leadgen.services.enrichment import ENRICHMENT_QUERIES, gather_documents
@@ -60,6 +61,7 @@ from tests.support.pipeline import (
     FakeSearch,
     QualifyModel,
     SessionFactory,
+    StubSearch,
     document,
     make_deps,
 )
@@ -113,7 +115,7 @@ class _FakeProbe:
         return None
 
 
-class _FailingSearch:
+class _FailingSearch(StubSearch):
     def __init__(self, error: Exception) -> None:
         self._error = error
 
@@ -121,6 +123,8 @@ class _FailingSearch:
         self,
         query: DiscoveryQuery | str,
         *,
+        depth: SearchDepth,
+        raw: bool,
         include_domains: Sequence[NormalizedDomain] = (),
     ) -> SearchResult:
         raise self._error
@@ -134,6 +138,8 @@ class _ForbiddenSearch(FakeSearch):
         self,
         query: DiscoveryQuery | str,
         *,
+        depth: SearchDepth,
+        raw: bool,
         include_domains: Sequence[NormalizedDomain] = (),
     ) -> SearchResult:
         raise AssertionError("replay must not search")
@@ -288,7 +294,9 @@ async def test_the_recorder_keeps_and_returns_each_answer() -> None:
     search = recorder.wrap_search(FakeSearch([document("https://a.com/x")]))
 
     probed = await probe.probe("a.com")
-    found = await search.search("a.com things", include_domains=("a.com",))
+    found = await search.search(
+        "a.com things", include_domains=("a.com",), depth="advanced", raw=True
+    )
     await probe.aclose()
     await search.aclose()
 
@@ -306,7 +314,9 @@ async def test_a_tavily_error_is_recorded_and_raised() -> None:
     error = _tavily_error()
 
     with pytest.raises(UpstreamError) as info:
-        await recorder.wrap_search(_FailingSearch(error)).search("q")
+        await recorder.wrap_search(_FailingSearch(error)).search(
+            "q", depth="advanced", raw=True
+        )
 
     assert info.value is error
     recorded = _round_trip(recorder, _settings()).searches[0]
@@ -331,7 +341,9 @@ async def test_other_errors_are_raised_and_not_recorded(error: Exception) -> Non
     recorder = SnapshotRecorder()
 
     with pytest.raises(type(error)):
-        await recorder.wrap_search(_FailingSearch(error)).search("q")
+        await recorder.wrap_search(_FailingSearch(error)).search(
+            "q", depth="advanced", raw=True
+        )
 
     assert recorder.counts() == (0, 0)
 
@@ -350,7 +362,7 @@ async def test_discovery_searches_are_refused() -> None:
 
     for client in (recorder.wrap_search(inner), replay):
         with pytest.raises(TypeError, match="enrichment searches only"):
-            await client.search(query)
+            await client.search(query, depth="advanced", raw=True)
 
     assert inner.calls == 0
 
@@ -361,20 +373,22 @@ async def test_discovery_searches_are_refused() -> None:
 async def test_replay_returns_what_was_recorded() -> None:
     recorder = SnapshotRecorder()
     live = await recorder.wrap_search(FakeSearch([document("https://a.com/x")])).search(
-        "ok query"
+        "ok query", depth="advanced", raw=True
     )
     await recorder.wrap_probe(_FakeProbe()).probe("a.com")
     with pytest.raises(UpstreamError):
-        await recorder.wrap_search(_FailingSearch(_tavily_error())).search("bad query")
+        await recorder.wrap_search(_FailingSearch(_tavily_error())).search(
+            "bad query", depth="advanced", raw=True
+        )
     snapshot = _round_trip(recorder, _settings())
 
     search: SearchClient = ReplaySearchClient(snapshot)
     probe: Prober = ReplayProbe(snapshot)
 
-    assert await search.search("ok query") == live
+    assert await search.search("ok query", depth="advanced", raw=True) == live
     assert await probe.probe("a.com") == _ok_probe()
     with pytest.raises(UpstreamError) as info:
-        await search.search("bad query")
+        await search.search("bad query", depth="advanced", raw=True)
     error = info.value
     assert (error.service, error.retryable, error.status_code, error.error_type) == (
         "tavily",
@@ -383,7 +397,9 @@ async def test_replay_returns_what_was_recorded() -> None:
         "HTTPStatusError",
     )
     with pytest.raises(SnapshotMissError) as missed_search:
-        await search.search("ok query", include_domains=("a.com",))
+        await search.search(
+            "ok query", include_domains=("a.com",), depth="advanced", raw=True
+        )
     with pytest.raises(SnapshotMissError) as missed_probe:
         await probe.probe("b.com")
     assert (missed_search.value.kind, missed_search.value.key) == ("search", "ok query")
@@ -399,20 +415,27 @@ class _HalfSearch(FakeSearch):
         self,
         query: DiscoveryQuery | str,
         *,
+        depth: SearchDepth,
+        raw: bool,
         include_domains: Sequence[NormalizedDomain] = (),
     ) -> SearchResult:
         if "request a quote" in str(query):
             raise _tavily_error()
-        return await super().search(query, include_domains=include_domains)
+        return await super().search(
+            query, depth=depth, raw=raw, include_domains=include_domains
+        )
 
 
 async def test_a_partly_failed_retrieval_replays_the_same() -> None:
     recorder = SnapshotRecorder()
     search = recorder.wrap_search(_HalfSearch([document("https://a.com/x")]))
-    live = await gather_documents(search, "a.com", queries=2)
+    live = await gather_documents(search, "a.com", queries=2, max_chars=8000)
 
     replayed = await gather_documents(
-        ReplaySearchClient(_round_trip(recorder, _settings())), "a.com", queries=2
+        ReplaySearchClient(_round_trip(recorder, _settings())),
+        "a.com",
+        queries=2,
+        max_chars=8000,
     )
 
     assert replayed == live
@@ -435,6 +458,8 @@ class _PerDomainSearch(FakeSearch):
         self,
         query: DiscoveryQuery | str,
         *,
+        depth: SearchDepth,
+        raw: bool,
         include_domains: Sequence[NormalizedDomain] = (),
     ) -> SearchResult:
         self.calls += 1
@@ -553,7 +578,7 @@ async def _recorded_snapshot(*domains: str) -> EvalSnapshot:
     for domain in domains:
         probed = await probes.probe(domain)
         if probed.kind == "ok" and probed is not _PARKED:
-            await gather_documents(search, domain, queries=2)
+            await gather_documents(search, domain, queries=2, max_chars=8000)
     return _round_trip(recorder, _settings())
 
 
