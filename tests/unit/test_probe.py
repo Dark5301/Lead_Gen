@@ -49,11 +49,18 @@ class _Net:
             response = await response
         return on_the_wire(response)
 
-    def probe(self, *, timeout_s: float = 5.0) -> HostProbe:
+    def probe(
+        self, *, timeout_s: float = 5.0, max_body_bytes: int = 1_048_576
+    ) -> HostProbe:
         client = httpx.AsyncClient(
             transport=httpx.MockTransport(self.handle), follow_redirects=False
         )
-        return HostProbe(client, timeout_s=timeout_s, resolver=self.resolve)
+        return HostProbe(
+            client,
+            timeout_s=timeout_s,
+            resolver=self.resolve,
+            max_body_bytes=max_body_bytes,
+        )
 
     @property
     def urls(self) -> list[str]:
@@ -107,6 +114,7 @@ async def test_a_same_domain_redirect_chain_is_followed_and_counted() -> None:
 
     assert result.kind == "ok"
     assert result.body == "landing"
+    assert result.final_url == "https://www.acme.com/home"
     assert result.hops == 2
     assert net.urls == [
         "https://acme.com/",
@@ -362,12 +370,60 @@ async def test_a_redirect_without_a_location_is_just_a_response() -> None:
     assert result.status_code == 301
 
 
-async def test_the_body_is_capped_at_64_kib() -> None:
-    big = "x" * 200_000
-    result = await _probe(_Net(lambda _r: _ok(big)))
+async def test_the_body_is_capped_at_the_configured_limit() -> None:
+    net = _Net(lambda _r: _ok("x" * 1_200_000))
+
+    assert len((await _probe(net)).body) == 1_048_576
+    probe = net.probe(max_body_bytes=100_000)
+    try:
+        assert len((await probe.probe(_DOMAIN)).body) == 100_000
+    finally:
+        await probe.aclose()
+
+
+class _Chunks(httpx.AsyncByteStream):
+    """Sends some chunks, then stalls or breaks."""
+
+    def __init__(self, chunks: list[bytes], error: Exception | None = None) -> None:
+        self._chunks = chunks
+        self._error = error
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for chunk in self._chunks:
+            yield chunk
+        if self._error is not None:
+            raise self._error
+        await asyncio.sleep(30)
+
+
+@pytest.mark.parametrize("error", [None, httpx.ReadError("reset")])
+async def test_trouble_after_the_first_64_kib_keeps_the_page(
+    error: Exception | None,
+) -> None:
+    body = [b"a" * 40_000, b"b" * 40_000]
+    net = _Net(lambda _r: httpx.Response(200, stream=_Chunks(body, error)))
+    probe = net.probe(timeout_s=1.2)
+    try:
+        result = await asyncio.wait_for(probe.probe(_DOMAIN), timeout=5)
+    finally:
+        await probe.aclose()
 
     assert result.kind == "ok"
-    assert len(result.body) == 65_536
+    assert len(result.body) == 80_000
+    assert net.urls == ["https://acme.com/"]
+
+
+async def test_trouble_before_the_first_64_kib_is_still_unreachable() -> None:
+    net = _Net(
+        lambda _r: httpx.Response(
+            200, stream=_Chunks([b"a" * 40_000], httpx.ReadError("reset"))
+        )
+    )
+
+    result = await _probe(net)
+
+    assert (result.kind, result.body, result.final_url) == ("unreachable", "", None)
+    assert len(net.requests) == 3
 
 
 async def test_a_body_that_is_not_utf8_is_decoded_with_replacement() -> None:
@@ -457,7 +513,12 @@ async def test_a_gzip_bomb_is_neither_read_nor_inflated() -> None:
     result = await _probe(net)
 
     assert result == ProbeResult(
-        kind="ok", final_domain=None, status_code=200, body="", hops=0
+        kind="ok",
+        final_domain=None,
+        status_code=200,
+        body="",
+        hops=0,
+        final_url="https://acme.com/",
     )
     assert wire.reads == 0, "an encoded body is not even pulled off the wire"
     assert net.urls == ["https://acme.com/"]

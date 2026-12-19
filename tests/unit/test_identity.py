@@ -88,3 +88,25 @@ def test_every_probe_kind_is_handled() -> None:
     )
     for kind in kinds:
         judge_identity("example.com", _result(kind, final_domain="other.com"))
+
+
+# --- LG-016: a larger body must not change which sites count as parked ----------
+
+
+@pytest.mark.parametrize(
+    ("padding", "parked"), [("x " * 30_000, True), ("x " * 32_768, False)]
+)
+def test_only_the_first_64_kib_decide_whether_a_site_is_parked(
+    padding: str, parked: bool
+) -> None:
+    result = _result("ok", body=padding + _PARKED_BODY, status=200)
+
+    failure = judge_identity("example.com", result)
+
+    assert (failure is not None) is parked
+
+
+def test_the_64_kib_are_bytes_not_characters() -> None:
+    result = _result("ok", body="\u00e9 " * 22_000 + _PARKED_BODY, status=200)
+
+    assert judge_identity("example.com", result) is None

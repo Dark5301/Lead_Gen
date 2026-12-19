@@ -25,6 +25,8 @@ from leadgen.utils.text import normalize_for_compliance
 
 _QUALIFY_TIMEOUT_S: Final[int] = 600
 _CONTACTS_TIMEOUT_S: Final[int] = 180
+# Also bounds the page bodies an evaluation snapshot may hold.
+RESEARCH_MAX_PROBE_BODY_BYTES: Final[int] = 4_194_304
 # Passed explicitly so an OPENAI_BASE_URL in the process env can never redirect
 # traffic: the OpenAI SDK reads that variable whenever base_url is None.
 OPENAI_DEFAULT_BASE_URL: Final = "https://api.openai.com/v1"
@@ -311,6 +313,17 @@ class PipelineConfig(BaseModel):
         return value
 
 
+class ResearchConfig(BaseModel):
+    """How a company's pages are found and cut (LG-016). The defaults are live."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    # At least what the parked check reads (utils.parking.PARKING_CHECK_BYTES).
+    probe_body_max_bytes: Annotated[
+        int, Field(ge=65_536, le=RESEARCH_MAX_PROBE_BODY_BYTES)
+    ] = 1_048_576
+
+
 class SweeperConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -440,6 +453,7 @@ class Settings(BaseSettings):
     worker: WorkerConfig = Field(default_factory=WorkerConfig)
     telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
     pipeline: PipelineConfig = Field(default_factory=PipelineConfig)
+    research: ResearchConfig = Field(default_factory=ResearchConfig)
     sweeper: SweeperConfig = Field(default_factory=SweeperConfig)
     contacts: ContactsConfig = Field(default_factory=ContactsConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
@@ -519,6 +533,7 @@ def get_settings() -> Settings:
 
 __all__ = [
     "OPENAI_DEFAULT_HOST",
+    "RESEARCH_MAX_PROBE_BODY_BYTES",
     "ApiConfig",
     "AppConfig",
     "BudgetConfig",
@@ -530,6 +545,7 @@ __all__ = [
     "QdrantConfig",
     "QualificationConfig",
     "RedisConfig",
+    "ResearchConfig",
     "Settings",
     "SweeperConfig",
     "TavilyConfig",

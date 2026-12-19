@@ -4,17 +4,19 @@ Host identity probe (LG-013, R16).
 Before any paid call, look at what the lead's own domain serves: does it
 resolve, to a public address, without sending visitors to another site?
 
-Every GET goes to a public hostname the lead named, and the body is never
-stored or forwarded. A redirect to another registrable domain is reported,
+Every GET goes to a public hostname the lead named. The body is returned to the
+caller, which checks it for parking and reads it as the homepage (LG-016); it is
+never logged. A redirect to another registrable domain is reported,
 never followed. Network trouble is "unreachable", which callers treat as
 fail-open. The three URLs tried (https apex, https www, http apex) are
 fallbacks, each tried once; Taskiq stays the only retry layer.
 
 Residual risk, accepted: DNS rebinding between the address check and the
-connection. The probe only sends GETs and keeps nothing it reads.
+connection. The probe only sends GETs.
 """
 
 import asyncio
+import contextlib
 import ipaddress
 import socket
 from collections.abc import Awaitable, Callable
@@ -27,6 +29,7 @@ import httpx
 from leadgen.config.settings import PipelineConfig
 from leadgen.domain.schemas import NormalizedDomain
 from leadgen.utils.domains import normalize_domain
+from leadgen.utils.parking import PARKING_CHECK_BYTES
 
 type Resolver = Callable[[str], Awaitable[list[str]]]
 
@@ -43,8 +46,9 @@ class ProbeResult:
     kind: ProbeKind
     final_domain: NormalizedDomain | None  # set for "redirected"
     status_code: int | None  # set for "ok"
-    body: str  # at most 64 KiB, decoded; "" unless "ok"
+    body: str  # at most the configured limit, decoded; "" unless "ok"
     hops: int  # redirect responses seen
+    final_url: str | None = None  # set for "ok": the URL that served the body
 
 
 def _result(kind: ProbeKind, hops: int = 0) -> ProbeResult:
@@ -66,7 +70,9 @@ async def _system_resolver(host: str) -> list[str]:
 
 class HostProbe:
     MAX_HOPS: Final = 5
-    MAX_BODY_BYTES: Final = 65_536
+    DEFAULT_BODY_BYTES: Final = 1_048_576
+    # The part of the total time kept back, so a slow body cannot use it all up.
+    BODY_MARGIN_S: Final = 1.0
 
     def __init__(
         self,
@@ -74,19 +80,26 @@ class HostProbe:
         *,
         timeout_s: float,
         resolver: Resolver | None = None,
+        max_body_bytes: int = DEFAULT_BODY_BYTES,
     ) -> None:
         self._client = client
+        self._max_body_bytes = max_body_bytes
         self._timeout_s = timeout_s
         self._resolver: Resolver = resolver or _system_resolver
 
     async def probe(self, domain: NormalizedDomain) -> ProbeResult:
+        body_deadline = (
+            asyncio.get_running_loop().time() + self._timeout_s - self.BODY_MARGIN_S
+        )
         try:
             async with asyncio.timeout(self._timeout_s):
-                return await self._probe(domain)
+                return await self._probe(domain, body_deadline)
         except TimeoutError:
             return _result("unreachable")
 
-    async def _probe(self, domain: NormalizedDomain) -> ProbeResult:
+    async def _probe(
+        self, domain: NormalizedDomain, body_deadline: float
+    ) -> ProbeResult:
         candidates = (
             f"https://{domain}/",
             f"https://www.{domain}/",
@@ -94,7 +107,7 @@ class HostProbe:
         )
         outcomes: list[ProbeResult] = []
         for url in candidates:
-            outcome = await self._follow(url, domain)
+            outcome = await self._follow(url, domain, body_deadline)
             if outcome.kind in ("ok", "redirected", "unsafe"):
                 return outcome
             outcomes.append(outcome)
@@ -102,7 +115,9 @@ class HostProbe:
             return _result("unresolvable")
         return _result("unreachable")
 
-    async def _follow(self, start: str, domain: NormalizedDomain) -> ProbeResult:
+    async def _follow(
+        self, start: str, domain: NormalizedDomain, body_deadline: float
+    ) -> ProbeResult:
         url = start
         hops = 0
         while True:
@@ -134,13 +149,14 @@ class HostProbe:
                             return _result("unreachable", hops)
                         url = target
                         continue
-                    body = await self._read_body(response)
+                    body = await self._read_body(response, body_deadline)
                     return ProbeResult(
                         kind="ok",
                         final_domain=None,
                         status_code=response.status_code,
                         body=body,
                         hops=hops,
+                        final_url=url,
                     )
             except httpx.HTTPError, httpx.InvalidURL:
                 return _result("unreachable", hops)
@@ -173,26 +189,43 @@ class HostProbe:
             return _result("unreachable")
         return None if public else _result("unsafe")
 
-    async def _read_body(self, response: httpx.Response) -> str:
+    async def _read_body(self, response: httpx.Response, deadline: float) -> str:
+        """
+        Up to the body limit, decoded.
+
+        Only the first PARKING_CHECK_BYTES must arrive. Trouble after them ends
+        the reading and keeps what came, so a slow or broken large page gives
+        the same kind of result as before the limit was raised.
+        """
         # httpx inflates any declared Content-Encoding, a whole chunk at a time,
         # whatever we asked for. Read raw bytes; an encoded body is not evidence.
         encoding = response.headers.get("content-encoding", "").strip().lower()
         if encoding not in _IDENTITY_ENCODINGS:
             return ""
-        chunks: list[bytes] = []
-        size = 0
-        async for chunk in response.aiter_raw():
-            chunks.append(chunk)
-            size += len(chunk)
-            if size >= self.MAX_BODY_BYTES:
+        limit = self._max_body_bytes
+        required = min(PARKING_CHECK_BYTES, limit)
+        chunks = response.aiter_raw()
+        body = bytearray()
+        async for chunk in chunks:
+            body += chunk
+            if len(body) >= required:
                 break
-        return b"".join(chunks)[: self.MAX_BODY_BYTES].decode("utf-8", errors="replace")
+        if required <= len(body) < limit:
+            with contextlib.suppress(TimeoutError, httpx.HTTPError):
+                async with asyncio.timeout_at(deadline):
+                    async for chunk in chunks:
+                        body += chunk
+                        if len(body) >= limit:
+                            break
+        return bytes(body[:limit]).decode("utf-8", errors="replace")
 
     async def aclose(self) -> None:
         await self._client.aclose()
 
 
-def build_host_probe(cfg: PipelineConfig) -> HostProbe | None:
+def build_host_probe(
+    cfg: PipelineConfig, *, max_body_bytes: int = HostProbe.DEFAULT_BODY_BYTES
+) -> HostProbe | None:
     """Build the probe, or None when ``host_probe`` is turned off."""
     if not cfg.host_probe:
         return None
@@ -202,7 +235,9 @@ def build_host_probe(cfg: PipelineConfig) -> HostProbe | None:
         timeout=httpx.Timeout(10.0, connect=5.0),
         headers={"User-Agent": _USER_AGENT, "Accept-Encoding": "identity"},
     )
-    return HostProbe(client, timeout_s=cfg.host_probe_timeout_s)
+    return HostProbe(
+        client, timeout_s=cfg.host_probe_timeout_s, max_body_bytes=max_body_bytes
+    )
 
 
 __all__ = [

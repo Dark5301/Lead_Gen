@@ -47,6 +47,10 @@ PARKING_PHRASES: Final[tuple[str, ...]] = (
     "this web page is parked",
 )
 
+# How much of a page the parked check reads. Fixed, so reading more of a page as
+# evidence never changes which sites count as parked (LG-016).
+PARKING_CHECK_BYTES: Final[int] = 65_536
+
 # One phrase alone is never enough: a shop that sells "domain" products stays clean.
 MIN_PARKING_PHRASES: Final[int] = 2
 

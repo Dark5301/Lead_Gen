@@ -17,7 +17,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 
 from leadgen.clients.probe import ProbeKind, ProbeResult
 from leadgen.clients.tavily import ExtractResult, SearchResult
-from leadgen.config.settings import Settings
+from leadgen.config.settings import RESEARCH_MAX_PROBE_BODY_BYTES, Settings
 from leadgen.domain.errors import SnapshotMissError, UpstreamError
 from leadgen.domain.research import ExtractDepth, SearchDepth
 from leadgen.domain.schemas import DiscoveryQuery, NormalizedDomain
@@ -26,7 +26,7 @@ from leadgen.services.enrichment import ENRICHMENT_QUERIES
 from leadgen.services.identity import judge_identity
 
 SNAPSHOT_SCHEMA_VERSION: Final[int] = 1
-MAX_PROBE_BODY_CHARS: Final[int] = 65_536
+MAX_PROBE_BODY_CHARS: Final[int] = RESEARCH_MAX_PROBE_BODY_BYTES
 _ENRICHMENT_ONLY: Final[str] = "eval records enrichment searches only"
 
 type SearchKey = tuple[str, tuple[str, ...]]
@@ -55,6 +55,7 @@ class SnapshotProbe(_Model):
     status_code: int | None
     body: Annotated[str, Field(max_length=MAX_PROBE_BODY_CHARS)]
     hops: Annotated[int, Field(ge=0)]
+    final_url: str | None = None
 
 
 class SnapshotSearchError(_Model):
@@ -204,6 +205,7 @@ def _probe_result(probe: SnapshotProbe) -> ProbeResult:
         status_code=probe.status_code,
         body=probe.body,
         hops=probe.hops,
+        final_url=probe.final_url,
     )
 
 
@@ -221,6 +223,7 @@ class _RecordingProbe:
             status_code=result.status_code,
             body=result.body,
             hops=result.hops,
+            final_url=result.final_url,
         )
         return result
 

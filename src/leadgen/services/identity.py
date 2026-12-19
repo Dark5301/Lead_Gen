@@ -3,7 +3,7 @@ from typing import Literal
 
 from leadgen.clients.probe import ProbeResult
 from leadgen.domain.schemas import NormalizedDomain
-from leadgen.utils.parking import PARKING_DOMAINS, looks_parked
+from leadgen.utils.parking import PARKING_CHECK_BYTES, PARKING_DOMAINS, looks_parked
 
 
 @dataclass(frozen=True, slots=True)
@@ -12,6 +12,12 @@ class IdentityFailure:
         "DomainRedirected", "ParkedDomain", "DomainUnresolvable", "UnsafeAddress"
     ]
     message: str
+
+
+def _parking_text(body: str) -> str:
+    """The first PARKING_CHECK_BYTES of the page, whatever more was read."""
+    head = body.encode("utf-8")[:PARKING_CHECK_BYTES]
+    return head.decode("utf-8", errors="replace")
 
 
 def judge_identity(
@@ -34,7 +40,7 @@ def judge_identity(
             return IdentityFailure(
                 "DomainRedirected", f"redirects to {result.final_domain}"
             )
-        case "ok" if looks_parked(result.body):
+        case "ok" if looks_parked(_parking_text(result.body)):
             return IdentityFailure("ParkedDomain", "parked or for-sale page")
         case "unresolvable":
             return IdentityFailure(

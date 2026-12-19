@@ -292,7 +292,10 @@ async def build_pipeline_deps(
         vector_store = build_vector_store(settings.qdrant, settings.embedding.dimension)
         stack.push_async_callback(_safe_close, "vector_store", vector_store.aclose)
 
-        host_probe = build_host_probe(settings.pipeline)
+        host_probe = build_host_probe(
+            settings.pipeline,
+            max_body_bytes=settings.research.probe_body_max_bytes,
+        )
         if host_probe is not None:
             stack.push_async_callback(_safe_close, "host_probe", host_probe.aclose)
 
