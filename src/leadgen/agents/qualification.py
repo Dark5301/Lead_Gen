@@ -16,7 +16,7 @@ from leadgen.domain.schemas import (
     CompanyQualificationV2Output,
     CompanyQualificationV3Output,
 )
-from leadgen.utils.text import quote_in_context
+from leadgen.utils.text import GAP_MARKER, has_gap_marker, quote_in_context
 
 # The one output tool of every qualification agent; the evaluation suite reads it
 # back from the message history to tell a rejected answer from other failures.
@@ -108,6 +108,13 @@ def _build_cited_agent[O: CompanyQualificationV2Output](
             raise ModelRetry(
                 f"source_quotes at indices {bad} cite a document_index that "
                 "does not exist"
+            )
+
+        joined = [i for i, c in enumerate(out.source_quotes) if has_gap_marker(c.text)]
+        if joined:
+            raise ModelRetry(
+                f"source_quotes at indices {joined} contain {GAP_MARKER}, which marks "
+                "text left out of the document; quote one unbroken span instead"
             )
 
         ungrounded = [

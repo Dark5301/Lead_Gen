@@ -110,13 +110,25 @@ def normalize_for_quote(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+# The line that stands where text was cut from a page (see utils/trim.py).
+GAP_MARKER: Final[str] = "[…]"
+_NORMALIZED_GAP_MARKER: Final[str] = normalize_for_quote(GAP_MARKER)
+
+
+def has_gap_marker(quote: str) -> bool:
+    """Whether a quote spans a cut, so it is not one passage of the page."""
+    return _NORMALIZED_GAP_MARKER in normalize_for_quote(quote)
+
+
 def quote_in_context(quote: str, normalized_context: str) -> bool:
     """
     Check whether a quote appears in text normalized with ``normalize_for_quote``.
+
+    A quote with the gap marker never does: the marker is ours, not the page's.
     """
     norm_quote = normalize_for_quote(quote)
 
-    if not norm_quote:
+    if not norm_quote or _NORMALIZED_GAP_MARKER in norm_quote:
         return False
 
     return norm_quote in normalized_context

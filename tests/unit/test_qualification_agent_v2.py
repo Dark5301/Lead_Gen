@@ -282,6 +282,27 @@ async def test_min_source_quotes_counts_first_party_quotes(
     assert run.requests == 2
 
 
+@pytest.mark.parametrize("marker", ["[…]", "[...]"])
+async def test_a_quote_across_a_gap_is_retried_with_its_own_message(
+    build: _Builder, cfg: LLMConfig, marker: str
+) -> None:
+    """LG-016: the marker is in the document, yet a quote must not contain it."""
+    page = "Fax your order to us.\n[…]\nWe are hiring clerks."
+    script = _Script(
+        _args([{"document_index": 0, "text": f"order to us. {marker} We are hiring"}]),
+        _args([{"document_index": 0, "text": "We are hiring clerks."}]),
+    )
+
+    run = await _run(
+        build, cfg, script, _deps([_doc("https://example.com/about", page)])
+    )
+
+    assert run.output.source_quotes[0].text == "We are hiring clerks."
+    assert script.calls == 2
+    assert "quote one unbroken span" in script.retry_texts[0]
+    assert "indices [0]" in script.retry_texts[0]
+
+
 async def test_persistent_ungrounded_quotes_fail_after_the_retry_budget(
     build: _Builder,
     cfg: LLMConfig,

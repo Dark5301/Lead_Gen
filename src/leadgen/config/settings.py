@@ -148,7 +148,15 @@ class TavilyConfig(BaseModel):
     ] = 3
     max_concurrency: Annotated[int, Field(ge=1, le=20)] = 5
     timeout_s: Annotated[float, Field(ge=5.0, le=120.0)] = 60.0
-    max_chars_per_source: Annotated[int, Field(ge=1000, le=20000)] = 8000
+    max_chars_per_source: Annotated[
+        int,
+        Field(
+            ge=1000,
+            le=20000,
+            description="page text the website contacts read; since LG-016 the "
+            "scoring evidence is cut by research.trim_* instead",
+        ),
+    ] = 8000
 
 
 class LLMConfig(BaseModel):
@@ -353,6 +361,20 @@ class ResearchConfig(BaseModel):
             description="run one basic search when there are fewer documents",
         ),
     ] = 2
+    trim_head_chars: Annotated[int, Field(ge=200, le=10_000)] = 1500
+    trim_window_chars: Annotated[
+        int, Field(ge=100, le=5000, description="text kept around a keyword")
+    ] = 600
+    trim_max_chars_per_page: Annotated[int, Field(ge=1000, le=20_000)] = 8000
+
+    @model_validator(mode="after")
+    def head_and_a_window_fit(self) -> Self:
+        if self.trim_head_chars + self.trim_window_chars > self.trim_max_chars_per_page:
+            raise ValueError(
+                "trim_head_chars + trim_window_chars must not exceed "
+                "trim_max_chars_per_page"
+            )
+        return self
 
 
 class SweeperConfig(BaseModel):

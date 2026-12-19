@@ -1,10 +1,11 @@
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from leadgen.agents.deps import QualificationDeps
 from leadgen.agents.qualification import run_cited_qualification, run_qualification
 from leadgen.clients.probe import ProbeResult
 from leadgen.clients.tavily import SourceDocument
+from leadgen.config.settings import ResearchConfig
 from leadgen.domain.policies import decide_outcome
 from leadgen.domain.schemas import (
     MAX_ERROR_MESSAGE_CHARS,
@@ -28,6 +29,7 @@ from leadgen.services.identity import judge_identity
 from leadgen.services.research import ResearchTrace, research_company
 from leadgen.utils.domains import normalize_domain
 from leadgen.utils.text import strip_legal_suffix, truncate
+from leadgen.utils.trim import strip_gap_markers, trim_pages
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +82,24 @@ def _clean_company_name(q: StoredQualification) -> StoredQualification:
     return type(q).model_validate(q.model_dump() | {"company_name": cleaned})
 
 
+def _trimmed(
+    documents: Sequence[SourceDocument], domain: NormalizedDomain, cfg: ResearchConfig
+) -> list[SourceDocument]:
+    """The documents as the model reads them; a page with nothing left is gone."""
+    texts = trim_pages(
+        [d.text for d in documents],
+        [normalize_domain(str(d.url)) == domain for d in documents],
+        head_chars=cfg.trim_head_chars,
+        window_chars=cfg.trim_window_chars,
+        max_chars=cfg.trim_max_chars_per_page,
+    )
+    return [
+        d.revised(title=strip_gap_markers(d.title), text=text)
+        for d, text in zip(documents, texts, strict=True)
+        if text
+    ]
+
+
 async def assess_domain(
     deps: PipelineDeps,
     domain: NormalizedDomain,
@@ -124,14 +144,10 @@ async def assess_domain(
         return AssessmentFailed("ComplianceExcluded", message[:MAX_ERROR_MESSAGE_CHARS])
 
     # A URL the stored form cannot hold would fail validation after the LLM call.
-    max_chars = settings.tavily.max_chars_per_source
-    documents = [
-        d.revised(text=truncate(d.text, max_chars))
-        for d in documents
-        if len(str(d.url)) <= MAX_SOURCE_URL_CHARS
-    ]
+    documents = [d for d in documents if len(str(d.url)) <= MAX_SOURCE_URL_CHARS]
     selected = select_documents(
-        documents, max_documents=pipeline_cfg.enrichment_max_documents
+        _trimmed(documents, domain, settings.research),
+        max_documents=pipeline_cfg.enrichment_max_documents,
     )
     if not selected:
         if probe is not None and probe.kind == "unreachable":
@@ -191,7 +207,10 @@ async def assess_domain(
             context_sha256=qdeps.context_sha256,
         ),
         agent_requests=requests,
+        # Website contacts read the pages themselves, not the trimmed evidence.
         site_documents=tuple(
-            d for d in documents if normalize_domain(str(d.url)) == domain
+            d.revised(text=truncate(d.text, settings.tavily.max_chars_per_source))
+            for d in documents
+            if normalize_domain(str(d.url)) == domain
         ),
     )

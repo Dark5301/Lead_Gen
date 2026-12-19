@@ -7,6 +7,7 @@ from typing import Any, cast
 import pytest
 from pydantic import HttpUrl, SecretStr
 
+from leadgen.agents.deps import QualificationDeps
 from leadgen.clients.probe import ProbeKind, ProbeResult
 from leadgen.clients.tavily import SourceDocument
 from leadgen.config.settings import (
@@ -29,6 +30,7 @@ from leadgen.services.assessment import (
 )
 from leadgen.services.deps import PipelineDeps
 from leadgen.services.research import ResearchTrace, research_company
+from leadgen.utils.text import GAP_MARKER
 from tests.support.pipeline import (
     FakeSite,
     QualifyModel,
@@ -353,3 +355,28 @@ async def test_a_disqualifier_deep_in_a_page_is_still_seen() -> None:
 
     assert isinstance(assessment, AssessmentFailed)
     assert assessment.error_type == "ComplianceExcluded"
+
+
+async def test_the_model_reads_trimmed_pages_and_contacts_read_whole_ones() -> None:
+    nav = "Products\nBrands\nLocations\n"
+    body = " ".join(f"word{n}" for n in range(3000))
+    pages = {
+        "https://acme.com/rfq": f"{nav}{_QUOTE}",
+        "https://acme.com/contact": f"{nav}Call us.",
+        "https://acme.com/about": f"{nav}{body}",
+    }
+    evidence: list[QualificationDeps] = []
+
+    assessment = await assess_domain(
+        _deps(FakeSite(pages=pages), _home()), "acme.com", on_evidence=evidence.append
+    )
+
+    assert isinstance(assessment, AssessmentDone)
+    context = evidence[0].context
+    assert context.count("Brands") == 1
+    assert GAP_MARKER in context
+    assert len(context) < 5000
+    texts = {str(d.url): d.text for d in assessment.site_documents}
+    assert texts["https://acme.com/contact"] == f"{nav}Call us."
+    assert 7900 <= len(texts["https://acme.com/about"]) <= 8000
+    assert texts["https://acme.com/about"].startswith(nav)
