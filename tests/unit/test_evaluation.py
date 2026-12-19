@@ -37,6 +37,8 @@ from leadgen.services.evaluation import (
     EvalCase,
     EvalReport,
     EvalSet,
+    coverage_lines,
+    coverage_totals,
     load_eval_set,
     max_credits_per_case,
     run_eval,
@@ -761,6 +763,86 @@ async def test_run_eval_aborts_when_tavily_credits_exceed_the_guard(
     report = await run_eval(_deps(), _cases(("a.com", "positive_target")))
 
     assert report.aborted == "tavily credits 6 exceed 5"
+
+
+def _covered(domain: str, error_type: str | None = None, **fields: Any) -> CaseOutcome:
+    coverage: dict[str, Any] = {
+        "homepage_used": False,
+        "page_types": (),
+        "map_ran": False,
+        "map_error": None,
+        "extract_failed": 0,
+        "extract_error": None,
+        "fallback_ran": False,
+        "fallback_error": None,
+        "tavily_credits": 0,
+    }
+    status = "QUALIFIED" if error_type is None else "FAILED"
+    outcome = _outcome(domain, "positive_target", status, error_type=error_type)
+    return CaseOutcome.model_validate(
+        outcome.model_dump() | {"coverage": coverage | fields}
+    )
+
+
+def test_coverage_totals_and_table() -> None:
+    outcomes = [
+        _covered(
+            "a.com",
+            homepage_used=True,
+            page_types=("quote", "contact"),
+            extract_failed=2,
+            tavily_credits=1,
+        ),
+        _covered("b.com", page_types=("about",), map_ran=True, tavily_credits=4),
+        _covered("c.com", "NoEvidence", map_ran=True, fallback_ran=True),
+        _covered("d.com", "SiteUnreachable", map_ran=True, map_error="TimeoutError"),
+        _covered("e.com", "ParkedDomain"),
+    ]
+
+    totals = coverage_totals(outcomes)
+
+    assert totals.model_dump() == {
+        "researched": 4,
+        "homepage_used": 1,
+        "friction_pages": 1,
+        "page_types": {
+            "quote": 1,
+            "ordering": 0,
+            "credit": 0,
+            "careers": 0,
+            "contact": 1,
+            "about": 1,
+            "integration": 0,
+        },
+        "map_ran": 3,
+        "fallback_ran": 1,
+        "extract_failures": 2,
+        "no_evidence": 1,
+        "site_unreachable": 1,
+        "tavily_credits": 5,
+    }
+    lines = coverage_lines(_report(outcomes, coverage=totals))
+    assert [line.split() for line in lines[2:7]] == [
+        ["a.com", "yes", "-", "-", "2", "quote,contact", "QUALIFIED"],
+        ["b.com", "-", "yes", "-", "-", "about", "QUALIFIED"],
+        ["c.com", "-", "yes", "yes", "-", "-", "NoEvidence"],
+        ["d.com", "-", "TimeoutError", "-", "-", "-", "SiteUnreachable"],
+        ["e.com", "-", "-", "-", "-", "-", "ParkedDomain"],
+    ]
+    assert "friction_pages=1" in lines[7]
+    assert "NoEvidence=1 SiteUnreachable=1 tavily_credits~5" in lines[9]
+
+
+def test_coverage_is_not_a_criterion() -> None:
+    plain = _good_outcomes()
+    covered = [
+        CaseOutcome.model_validate(
+            o.model_dump() | {"coverage": _covered("x.com").coverage}
+        )
+        for o in plain
+    ]
+
+    assert score(_report(covered)) == score(_report(plain))
 
 
 async def test_run_eval_never_touches_the_database(

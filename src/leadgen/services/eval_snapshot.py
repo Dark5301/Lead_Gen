@@ -45,7 +45,7 @@ class _Model(BaseModel):
 
 
 class RetrievalFingerprint(_Model):
-    """The settings that decide which evidence a run retrieves."""
+    """The settings that decide which evidence a run retrieves and keeps."""
 
     host_probe: bool
     probe_body_max_bytes: int
@@ -58,6 +58,9 @@ class RetrievalFingerprint(_Model):
     fallback_search_depth: SearchDepth
     tavily_max_results: int
     tavily_include_raw_content: str
+    trim_head_chars: int
+    trim_window_chars: int
+    trim_max_chars_per_page: int
 
 
 class SnapshotProbe(_Model):
@@ -156,6 +159,19 @@ class EvalSnapshot(_Model):
     # The domains the recording run covered, in run order. None when unknown.
     selection: tuple[NormalizedDomain, ...] | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def known_version(cls, data: object) -> object:
+        # Checked first: an old file would otherwise fail on every field.
+        if isinstance(data, dict):
+            version = data.get("schema_version")
+            if version != SNAPSHOT_SCHEMA_VERSION:
+                raise ValueError(
+                    f"this version reads snapshot schema {SNAPSHOT_SCHEMA_VERSION} "
+                    "only; re-record with the LG-016 research"
+                )
+        return data
+
     @model_validator(mode="after")
     def unique_keys(self) -> Self:
         domains = [p.domain for p in self.probes]
@@ -184,6 +200,9 @@ def fingerprint_of(settings: Settings) -> RetrievalFingerprint:
         fallback_search_depth=FALLBACK_SEARCH_DEPTH,
         tavily_max_results=settings.tavily.max_results,
         tavily_include_raw_content=settings.tavily.include_raw_content,
+        trim_head_chars=research.trim_head_chars,
+        trim_window_chars=research.trim_window_chars,
+        trim_max_chars_per_page=research.trim_max_chars_per_page,
     )
 
 

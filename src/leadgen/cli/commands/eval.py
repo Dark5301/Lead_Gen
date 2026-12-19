@@ -49,6 +49,7 @@ from leadgen.services.evaluation import (
     EvalSource,
     EvalVerdict,
     SnapshotRef,
+    coverage_lines,
     load_eval_set,
     run_eval,
     score,
@@ -70,7 +71,7 @@ def _print_errors(exc: ValidationError) -> None:
         include_url=False, include_input=False, include_context=False
     ):
         location = ".".join(str(part) for part in error["loc"])
-        err(f"  {location}: {error['msg']}")
+        err(f"  {location}: {error['msg']}" if location else f"  {error['msg']}")
 
 
 def _can_record(path: Path, *, force: bool) -> bool:
@@ -298,6 +299,9 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
             counts = " ".join(f"{k}={n}" for k, n in recorder.counts().items())
             err(f"wrote snapshot {record_path} {counts} sha256={digest}")
 
+    # Stdout stays one JSON document; the same numbers are in the report.
+    for line in coverage_lines(report):
+        err(line)
     verdict = score(report)
     out(_Output(verdict=verdict, report=report).model_dump_json(indent=2))
     if write_failed:

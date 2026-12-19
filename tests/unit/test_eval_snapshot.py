@@ -216,16 +216,25 @@ def test_the_fingerprint_mirrors_the_settings() -> None:
         "fallback_search_depth": "basic",
         "tavily_max_results": settings.tavily.max_results,
         "tavily_include_raw_content": "markdown",
+        "trim_head_chars": 1500,
+        "trim_window_chars": 600,
+        "trim_max_chars_per_page": 8000,
     }
     assert fingerprint_mismatch(fingerprint, fingerprint_of(settings)) == []
 
 
 def test_changed_research_settings_are_named() -> None:
     changed = fingerprint_of(
-        _settings(research=ResearchConfig(map_limit=10, max_pages=3))
+        _settings(
+            research=ResearchConfig(map_limit=10, max_pages=3, trim_head_chars=1000)
+        )
     )
 
-    assert fingerprint_mismatch(_fingerprint(), changed) == ["max_pages", "map_limit"]
+    assert fingerprint_mismatch(_fingerprint(), changed) == [
+        "max_pages",
+        "map_limit",
+        "trim_head_chars",
+    ]
 
 
 def test_timeouts_do_not_invalidate_a_snapshot() -> None:
@@ -325,8 +334,10 @@ def test_duplicate_keys_are_rejected(key: str, message: str) -> None:
 
 
 def test_another_schema_version_is_rejected() -> None:
-    with pytest.raises(ValidationError, match="schema_version"):
-        _validate(_snapshot_dict(schema_version=3))
+    for version in (1, 3, None):
+        with pytest.raises(ValidationError, match="re-record with the LG-016") as info:
+            _validate(_snapshot_dict(schema_version=version))
+        assert info.value.error_count() == 1
 
 
 def test_a_snapshot_survives_a_json_round_trip() -> None:
@@ -694,6 +705,39 @@ async def test_a_replay_reproduces_the_recorded_run_offline() -> None:
     assert replayed.tavily_credits == live.tavily_credits == 3
     assert await coverage_gaps(snapshot, list(_DOMAINS), settings) == []
 
+    good, parked, casino, empty = (o.coverage for o in replayed.outcomes)
+    assert good is not None
+    assert good.model_dump() == {
+        "homepage_used": True,
+        "page_types": ("ordering",),
+        "map_ran": True,
+        "map_error": None,
+        "extract_failed": 0,
+        "extract_error": None,
+        "fallback_ran": False,
+        "fallback_error": None,
+        "tavily_credits": 1,
+    }
+    assert parked is not None
+    assert (parked.map_ran, parked.fallback_ran, parked.tavily_credits) == (
+        False,
+        False,
+        0,
+    )
+    for case in (casino, empty):
+        assert case is not None
+        assert (case.homepage_used, case.map_ran, case.fallback_ran) == (
+            False,
+            True,
+            True,
+        )
+    total = replayed.coverage
+    assert total is not None
+    assert (total.researched, total.homepage_used, total.friction_pages) == (3, 1, 1)
+    assert (total.map_ran, total.fallback_ran, total.tavily_credits) == (3, 2, 3)
+    assert (total.no_evidence, total.site_unreachable) == (1, 0)
+    assert {t: n for t, n in total.page_types.items() if n} == {"ordering": 1}
+
 
 def test_replay_deps_drop_the_probe_when_none_was_recorded() -> None:
     settings = _settings(pipeline=PipelineConfig(host_probe=False))
@@ -1054,6 +1098,9 @@ def test_record_then_replay(
         in captured.err
     )
     assert "source record" in captured.err
+    assert "research coverage:" in captured.err
+    assert "researched=30 homepage=30 friction_pages=0 map=30 search=30" in captured.err
+    assert recorded["coverage"]["tavily_credits"] == recorded["tavily_credits"] == 30
     assert not Path("snap.json.tmp").exists()
     paid = fake_pipeline.search.calls
 
@@ -1127,6 +1174,24 @@ def test_replaying_an_invalid_file_exits_2(
         "snapshot snap.json is invalid:",
         "searches.0.result.documents.0.url",
     )
+
+
+@pytest.mark.parametrize("extra", [(), ("--replay", "new.json")], ids=["one", "two"])
+def test_a_version_1_snapshot_is_refused_alone_and_with_others(
+    fake_pipeline: _CliPipeline,
+    capsys: pytest.CaptureFixture[str],
+    extra: tuple[str, ...],
+) -> None:
+    data = _recorded_file(capsys)
+    Path("new.json").write_text(json.dumps(data), encoding="utf-8")
+    old = {"schema_version": 1, "probes": [], "searches": data["searches"]}
+    Path("snap.json").write_text(json.dumps(old), encoding="utf-8")
+
+    err = _refused_with(capsys, fake_pipeline, "--replay", "snap.json", *extra)
+
+    assert "snapshot snap.json is invalid:" in err
+    assert "re-record with the LG-016 research" in err
+    assert _SENTINEL not in err
 
 
 def test_replaying_with_other_retrieval_settings_exits_2(

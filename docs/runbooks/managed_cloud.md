@@ -182,6 +182,10 @@ Run in order and stop at the first failure.
   `service_completed_successfully`.
 - **Docker DNS override.** A DNS override set on the Docker daemon of a local
   machine is local only. Do not copy it to the VPS.
+- **Tavily budget.** The `tavily` meter and `LEADGEN_BUDGET__TAVILY_DAILY` count
+  credits per UTC day, rounded up per call, so the meter can read slightly higher
+  than Tavily's dashboard but never lower for the calls that succeeded. A company
+  costs at most 5 credits (`docs/runbooks/gcp_vm.md`, "Before deploying LG-016").
 - **Hunter budget reconciliation.** `hunter_search` counts credits, so
   `dU == dH + 0.5 * C` holds: `dU` is the change in credits used on Hunter's
   dashboard, `dH` the change in the `hunter_search` meter and `C` the number of

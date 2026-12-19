@@ -29,8 +29,9 @@ services that can scale to zero.
 
 | Capability | What it does |
 |---|---|
-| **Discovery** | A pydantic-ai discovery agent turns a run's brief into candidate company domains, using Tavily web search. Domains on the configured exclusion list are dropped. |
+| **Discovery** | A pydantic-ai discovery agent turns a run's brief into candidate company domains, using basic Tavily web searches. Domains on the configured exclusion list are dropped. |
 | **Identity checks** | Before any paid search, a host probe rejects parked domains and domains that redirect elsewhere (`ParkedDomain`, `DomainRedirected`). |
+| **Company research** | The worker reads the company's homepage, picks at most five telling pages from its links (quote request, ordering, credit, careers, contact, about, integration) and fetches them with one Tavily Extract call. Tavily Map and one basic search step in only when the site gives too little. Pages are trimmed to the passages about orders, quotes and accounts, with a `[…]` line at every cut. `SiteUnreachable` and `NoEvidence` mark leads with nothing to read. |
 | **Enrichment & qualification** | A qualification agent scores each lead against the profile. Prompts are versioned (`agents/prompts/qualification_v{1,2}.md`). The default `v2` stores cited quotes and marks which ones are first-party. Leads that match configured disqualifier tokens are rejected. |
 | **Semantic indexing** | `QUALIFIED` leads are embedded (OpenAI `text-embedding-3-small` by default) into Qdrant. Each collection records the model, dimension, distance and embedding host that built it, and the service will not start if those records don't match its settings. Postgres is the source of truth, so the index can always be rebuilt. |
 | **Contact enrichment** *(optional, off by default)* | Hunter.io domain search and email verification with daily credit budgets, a cap on queued requests, and automatic purging after the retention period. Contact data never appears in logs, CLI output, error text or CSV exports. |
@@ -237,7 +238,7 @@ LEADGEN_QDRANT__COLLECTION_NAME=qualified_leads
 LEADGEN_QUALIFICATION__PROMPT_VERSION=v2
 LEADGEN_PIPELINE__HOST_PROBE=true
 LEADGEN_LLM__MODEL=openai:gpt-4o-mini            # reasoning models (o*, gpt-5*): LEADGEN_LLM__TEMPERATURE=null
-LEADGEN_BUDGET__TAVILY_DAILY=null                # null = uncapped
+LEADGEN_BUDGET__TAVILY_DAILY=null                # credits per UTC day; null = uncapped
 LEADGEN_BUDGET__LLM_REQUESTS_DAILY=null
 LEADGEN_CONTACTS__ENABLED=false                  # Hunter.io contacts stay off unless enabled
 LEADGEN_CONTACTS__HUNTER_API_KEY=
@@ -426,7 +427,8 @@ docker compose run --rm -v ./eval:/eval:ro api \
 - It runs the host probe, Tavily and the LLM on the labelled domains in
   `eval/labels.toml`, and writes **nothing** to Postgres or Qdrant.
 - Stdout is a single JSON document (`verdict` + per-case `report`). Exit code
-  `0` means `PASS`. `FAIL` and `INCOMPLETE` exit non-zero.
+  `0` means `PASS`. `FAIL` and `INCOMPLETE` exit non-zero. Stderr shows a table
+  of the pages each case's research found.
 - Only cases marked `reviewed = true` are scored. Any unreviewed case, any
   subset run (`--category` / `--limit` / `--domain`), any provider error, or going over the
   per-case cost guard makes the verdict `INCOMPLETE`. One exception: a single

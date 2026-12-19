@@ -26,7 +26,14 @@ from leadgen.agents.deps import QualificationDeps
 from leadgen.config.settings import ResearchConfig
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import DomainError, UpstreamError
-from leadgen.domain.research import extract_credits, map_credits, search_credits
+from leadgen.domain.research import (
+    FRICTION_PAGE_TYPES,
+    PAGE_TYPES,
+    PageType,
+    extract_credits,
+    map_credits,
+    search_credits,
+)
 from leadgen.domain.schemas import (
     CITED_PROMPT_VERSIONS,
     CompanyQualificationV2,
@@ -187,6 +194,37 @@ def load_eval_set(path: Path) -> EvalSet:
     return EvalSet.model_validate(raw)
 
 
+class CaseCoverage(_Model):
+    """What research did for one case. Informational: no criterion reads it."""
+
+    homepage_used: bool
+    # The picked pages the model received.
+    page_types: tuple[PageType, ...]
+    map_ran: bool
+    map_error: str | None
+    extract_failed: int
+    extract_error: str | None
+    fallback_ran: bool
+    fallback_error: str | None
+    tavily_credits: int
+
+
+class CoverageTotals(_Model):
+    # Cases that passed the identity checks, so research ran.
+    researched: int
+    homepage_used: int
+    # Cases with at least one quote, ordering, credit or careers page.
+    friction_pages: int
+    page_types: dict[PageType, int]
+    map_ran: int
+    fallback_ran: int
+    extract_failures: int
+    no_evidence: int
+    site_unreachable: int
+    # Estimated; a replay spends none of them.
+    tavily_credits: int
+
+
 class CaseOutcome(_Model):
     domain: NormalizedDomain
     category: Category
@@ -204,6 +242,7 @@ class CaseOutcome(_Model):
     # True for an ERROR where the model's answer was rejected by output
     # validation after the retries (never carries a status code or a message).
     grounding_error: bool = False
+    coverage: CaseCoverage | None = None
 
 
 class SnapshotRef(_Model):
@@ -211,6 +250,43 @@ class SnapshotRef(_Model):
 
     path: Annotated[str, Field(min_length=1, max_length=4096)]
     sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+def _coverage_of(trace: ResearchTrace) -> CaseCoverage:
+    return CaseCoverage(
+        homepage_used=trace.homepage_used,
+        page_types=trace.page_types,
+        map_ran=trace.map_ran,
+        map_error=trace.map_error,
+        extract_failed=trace.extract_failed,
+        extract_error=trace.extract_error,
+        fallback_ran=trace.fallback_ran,
+        fallback_error=trace.fallback_error,
+        tavily_credits=trace.credits,
+    )
+
+
+def coverage_totals(outcomes: Sequence[CaseOutcome]) -> CoverageTotals:
+    cases = [
+        o.coverage
+        for o in outcomes
+        if o.coverage is not None and o.error_type not in IDENTITY_ERRORS
+    ]
+    errors = [o.error_type for o in outcomes]
+    return CoverageTotals(
+        researched=len(cases),
+        homepage_used=sum(c.homepage_used for c in cases),
+        friction_pages=sum(
+            any(t in FRICTION_PAGE_TYPES for t in c.page_types) for c in cases
+        ),
+        page_types={t: sum(t in c.page_types for c in cases) for t in PAGE_TYPES},
+        map_ran=sum(c.map_ran for c in cases),
+        fallback_ran=sum(c.fallback_ran for c in cases),
+        extract_failures=sum(c.extract_failed for c in cases),
+        no_evidence=errors.count("NoEvidence"),
+        site_unreachable=errors.count("SiteUnreachable"),
+        tavily_credits=sum(c.tavily_credits for c in cases),
+    )
 
 
 class EvalReport(_Model):
@@ -233,6 +309,7 @@ class EvalReport(_Model):
     snapshots: list[SnapshotRef] = Field(default_factory=list)
     # The domains of a filtered run, in labels-file order.
     selected_domains: list[NormalizedDomain] | None = None
+    coverage: CoverageTotals | None = None
 
 
 class Criterion(_Model):
@@ -289,7 +366,9 @@ async def _assess_case(
     return result, list(messages), (evidence[0] if evidence else None)
 
 
-def _outcome_of(case: EvalCase, status: CaseStatus, **fields: object) -> CaseOutcome:
+def _outcome_of(
+    case: EvalCase, status: CaseStatus, trace: ResearchTrace, **fields: object
+) -> CaseOutcome:
     return CaseOutcome.model_validate(
         {
             "domain": case.domain,
@@ -303,6 +382,7 @@ def _outcome_of(case: EvalCase, status: CaseStatus, **fields: object) -> CaseOut
             "quotes_total": 0,
             "quotes_first_party": 0,
             "company_name": None,
+            "coverage": _coverage_of(trace),
         }
         | fields
     )
@@ -353,6 +433,7 @@ async def run_eval(
                 _outcome_of(
                     case,
                     "ERROR",
+                    trace,
                     error_type=type(result).__name__,
                     grounding_error=grounding,
                 )
@@ -361,7 +442,7 @@ async def run_eval(
             assessment = result
             if isinstance(assessment, AssessmentFailed):
                 outcomes.append(
-                    _outcome_of(case, "FAILED", error_type=assessment.error_type)
+                    _outcome_of(case, "FAILED", trace, error_type=assessment.error_type)
                 )
             else:
                 requests += assessment.agent_requests
@@ -376,6 +457,7 @@ async def run_eval(
                     _outcome_of(
                         case,
                         status,
+                        trace,
                         score=q.ai_readiness_score,
                         quotes_total=total,
                         quotes_first_party=first_party,
@@ -405,7 +487,47 @@ async def run_eval(
         snapshot_sha256=snapshot_sha256,
         snapshots=list(snapshots),
         selected_domains=None if selected_domains is None else list(selected_domains),
+        coverage=coverage_totals(outcomes),
     )
+
+
+def coverage_lines(report: EvalReport) -> list[str]:
+    """The coverage of a run as a short table, one line per case, then totals."""
+    rows = [("domain", "home", "map", "search", "failed", "pages", "result")]
+    for outcome in report.outcomes:
+        case = outcome.coverage
+        if case is None:
+            continue
+        rows.append(
+            (
+                outcome.domain,
+                "yes" if case.homepage_used else "-",
+                case.map_error or ("yes" if case.map_ran else "-"),
+                case.fallback_error or ("yes" if case.fallback_ran else "-"),
+                case.extract_error or str(case.extract_failed or "-"),
+                ",".join(case.page_types) or "-",
+                outcome.error_type or outcome.status,
+            )
+        )
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    lines = ["research coverage:"]
+    lines += [
+        "  " + "  ".join(c.ljust(w) for c, w in zip(row, widths, strict=True)).rstrip()
+        for row in rows
+    ]
+    total = report.coverage
+    if total is not None:
+        by_type = " ".join(f"{t}={n}" for t, n in total.page_types.items())
+        lines += [
+            f"  researched={total.researched} homepage={total.homepage_used} "
+            f"friction_pages={total.friction_pages} map={total.map_ran} "
+            f"search={total.fallback_ran} extract_failures={total.extract_failures}",
+            f"  pages: {by_type}",
+            f"  NoEvidence={total.no_evidence} "
+            f"SiteUnreachable={total.site_unreachable} "
+            f"tavily_credits~{total.tavily_credits}",
+        ]
+    return lines
 
 
 def _ratio(numerator: int, denominator: int) -> float:
@@ -560,7 +682,9 @@ __all__ = [
     "IDENTITY_ERRORS",
     "MIN_CASES",
     "QUOTAS",
+    "CaseCoverage",
     "CaseOutcome",
+    "CoverageTotals",
     "Criterion",
     "EvalCase",
     "EvalReport",
@@ -568,6 +692,8 @@ __all__ = [
     "EvalSource",
     "EvalVerdict",
     "SnapshotRef",
+    "coverage_lines",
+    "coverage_totals",
     "load_eval_set",
     "max_credits_per_case",
     "run_eval",

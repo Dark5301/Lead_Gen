@@ -1,6 +1,6 @@
 # Evaluation suite
 
-`leadgen eval run` runs the real pipeline (host probe, Tavily search, LLM) on the
+`leadgen eval run` runs the real pipeline (host probe, Tavily, LLM) on the
 domains in `labels.toml` and scores the results. It writes nothing to Postgres or
 Qdrant. It does spend Tavily and LLM requests, so run it on purpose, not in CI.
 
@@ -15,7 +15,7 @@ docker compose run --rm -v ./eval:/eval:ro api leadgen eval run --labels /eval/l
 
 - Stdout holds one JSON document: `verdict` and `report` (per-case status,
   `error_type`, score, first-party and total quote counts, `company_name`).
-  Progress and errors go to stderr.
+  Progress, errors and the research coverage table go to stderr.
 - Exit code 0 means `PASS`. Anything else (`FAIL`, `INCOMPLETE`, bad labels
   file) exits non-zero.
 - `--category C`, `--limit N` and `--domain D` (repeatable) run a subset. A subset
@@ -71,9 +71,25 @@ An empty group fails its criterion instead of passing silently.
 
 ### Cost guard
 
-The run stops with `INCOMPLETE` when Tavily searches exceed 3 per case or LLM
-requests exceed (1 + `LEADGEN_LLM__AGENT_RETRIES`) per case. A provider error on
+The run stops with `INCOMPLETE` when the estimated Tavily credits exceed what
+research can cost per case (5 with the default settings: Map 3, Extract 1,
+fallback search 1) or LLM requests exceed (1 + `LEADGEN_LLM__AGENT_RETRIES`) per case. A provider error on
 a case is reported as `ERROR` and also makes the verdict `INCOMPLETE`.
+
+### Research coverage
+
+Each case in the report has a `coverage` object, and `report.coverage` holds the
+totals. stderr prints the same as a table. It says which evidence the model got:
+
+- `homepage_used`, and `page_types`: the picked pages it received (`quote`,
+  `ordering`, `credit`, `careers`, `contact`, `about`, `integration`);
+- `map_ran` and `fallback_ran`, with the error type if that call failed;
+- `extract_failed`: picked pages Tavily could not fetch;
+- totals: `friction_pages` (cases with a quote, ordering, credit or careers page),
+  `no_evidence`, `site_unreachable` and the estimated `tavily_credits`. In a replay
+  the credits are what the recording cost; nothing is spent.
+
+It is informational: P1-P7 do not read it.
 
 ### Grounding errors (L5 amendment)
 
@@ -110,17 +126,21 @@ grounding error: it is a provider error and keeps the verdict `INCOMPLETE`.
 
 Compare prompts and models on identical evidence. `--record PATH` runs the normal
 live eval and also saves every host-probe and Tavily answer to `PATH`.
-`--replay PATH` serves those answers back: no Tavily searches, no live probe, no
+`--replay PATH` serves those answers back: no Tavily calls, no live probe, no
 Postgres or Qdrant writes. Only LLM tokens are spent, and they still count
 against the daily `llm` budget.
 
-**Record once.** Record with 3 queries per domain, so that 2 and 3 can both be
-replayed. The directory must exist; `--force` overwrites an existing file.
+**Record once.** A full recording costs at most 5 Tavily credits per case that
+passes the identity checks: about 165 for the current 41 cases, usually much less.
+Raise `LEADGEN_BUDGET__TAVILY_DAILY` for that day if the cap is lower. The
+directory must exist; `--force` overwrites an existing file.
+
+Snapshots recorded before LG-016 (schema 1) are refused: they hold two fixed
+searches per company, not the pages research reads now. Record them again.
 
 ```sh
 mkdir -p eval/snapshots
-LEADGEN_PIPELINE__ENRICHMENT_QUERIES_PER_DOMAIN=3 \
-  uv run leadgen eval run --labels eval/labels.toml \
+uv run leadgen eval run --labels eval/labels.toml \
   --record eval/snapshots/base-$(date +%F).json > eval-report-record.json
 ```
 
@@ -145,13 +165,12 @@ uv run leadgen eval run --labels eval/labels.toml \
 ```
 
 **Record new cases only.** After adding cases to `labels.toml`, record just those
-with one `--domain` per case, using the same retrieval settings as the base
-snapshot (3 queries per domain). The snapshot keeps only those cases and stores
+with one `--domain` per case, using the same research settings as the base
+snapshot. The snapshot keeps only those cases and stores
 them as its `selection`.
 
 ```sh
-LEADGEN_PIPELINE__ENRICHMENT_QUERIES_PER_DOMAIN=3 \
-  uv run leadgen eval run --labels eval/labels.toml \
+uv run leadgen eval run --labels eval/labels.toml \
   --domain new-one.example --domain new-two.example \
   --record eval/snapshots/supp-$(date +%F).json > eval-report-supp.json
 ```
@@ -169,19 +188,20 @@ uv run leadgen eval run --labels eval/labels.toml \
 
 - Append `@<sha256>` to a path (`--replay base.json@d851...`) to refuse the run
   if that file's bytes have changed.
-- Exit 2 if two snapshots hold the same probe or search (a case must live in one
+- Exit 2 if two snapshots hold the same probe or Tavily call (a case must live in one
   snapshot), if they were recorded with different retrieval settings, or if the
   combined set misses a selected case.
 - The report lists every snapshot as `{path, sha256}` under `snapshots`.
   `snapshot_sha256` is set only when exactly one snapshot was replayed.
 
-`context_sha256` of each case must be identical across all replays that use the
-same number of queries: that is the proof of identical evidence.
+`context_sha256` of each case must be identical across all replays: that is the
+proof of identical evidence.
 
-A replay is refused (exit 2) when the retrieval settings differ from the recorded
-ones (query templates, Tavily depth, raw content, result and size limits, host
-probe on or off), or when the snapshot lacks data for a selected case. Running
-fewer queries than were recorded is allowed. Settings applied after retrieval
+A replay is refused (exit 2) when the settings that decide the evidence differ from
+the recorded ones (`LEADGEN_RESEARCH__*` except the timeouts, Tavily result count
+and raw format, host probe on or off), or when the snapshot lacks data for a
+selected case. A change to the page picker's keywords can ask for pages that were
+not recorded; that shows up as missing data too. Settings applied after retrieval
 (`enrichment_max_documents`, `disqualifier_*`, `exclude_domains`,
 `min_source_quotes`, the score threshold) take effect on replay.
 

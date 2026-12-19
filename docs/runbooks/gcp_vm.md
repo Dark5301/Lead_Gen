@@ -110,6 +110,42 @@ came after step 4, the new version is in place but not healthy: read the logs
 `deploy.sh` exits `0` only when the new version is live, healthy and passed
 preflight.
 
+### Before deploying LG-016: the Tavily cap
+
+`LEADGEN_BUDGET__TAVILY_DAILY` now counts Tavily **credits** per UTC day, not
+searches. One company costs at most 5 credits and discovery at most 20 per run, so
+a run of 20 companies needs up to 120. With the old value of 60 a run can stop
+halfway and wait for the next UTC day.
+
+On the VM, before running `deploy.sh`, set this in `~/Lead_Gen/.env` (the deploy
+carries the file over):
+
+```dotenv
+LEADGEN_BUDGET__TAVILY_DAILY=120
+```
+
+Nothing else has to change. `LEADGEN_PIPELINE__ENRICHMENT_QUERIES_PER_DOMAIN` may
+stay; it is ignored.
+
+| Call | Credits |
+|---|---|
+| Discovery search, fallback search (basic) | 1 |
+| Map | 1 per 10 URLs, rounded up; 0 if it fails |
+| Extract (basic) | 1 per 5 pages fetched, rounded up; 0 if none |
+
+New failure types on leads (neither counts as an identity failure):
+
+- `SiteUnreachable`: the site did not answer and Tavily found no pages about it.
+- `NoEvidence`: the site answered, or was not probed, but nothing readable was found.
+
+A refused Tavily account (bad key, or the plan's credits are used up) fails the
+lead with `UpstreamError` instead of scoring it on the homepage alone. Those leads
+stay failed after a top-up until an operator resets them.
+
+After deploying, record the evaluation again before trusting scores for outreach:
+old snapshots are refused, and a full recording costs at most about 165 credits
+(`eval/README.md`).
+
 ## 3. Rollback
 
 ```bash
