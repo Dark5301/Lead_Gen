@@ -1,6 +1,6 @@
 """
-LG-014 U14-9, U14-10 and U14-12 to U14-15: model profile, qualifier dispatch,
-v3 assessment, retrieval templates and the preflight tool-call probe.
+LG-014 U14-9, U14-10, U14-12, U14-13 and U14-15: model profile, qualifier dispatch,
+v3 assessment and the preflight tool-call probe.
 """
 
 import json
@@ -21,11 +21,9 @@ from leadgen.agents.models import build_chat_model, model_settings
 from leadgen.agents.prompts import load_prompt
 from leadgen.agents.qualification import build_qualification_agent_v3
 from leadgen.cli.commands import preflight
-from leadgen.clients.tavily import SearchResult
 from leadgen.config.settings import (
     EmbeddingConfig,
     LLMConfig,
-    PipelineConfig,
     PostgresConfig,
     QdrantConfig,
     QualificationConfig,
@@ -34,11 +32,8 @@ from leadgen.config.settings import (
     TavilyConfig,
 )
 from leadgen.domain.enums import LeadStatus
-from leadgen.domain.research import SearchDepth
 from leadgen.domain.schemas import (
     CompanyQualificationV2,
-    DiscoveryQuery,
-    NormalizedDomain,
 )
 from leadgen.services.assessment import AssessmentDone, assess_domain
 from leadgen.services.deps import (
@@ -49,12 +44,10 @@ from leadgen.services.deps import (
     build_pipeline_deps,
     close_pipeline_deps,
 )
-from leadgen.services.enrichment import ENRICHMENT_QUERIES, gather_documents
 from tests.support.pipeline import (
     FakeSearch,
     QualifyModel,
     SessionFactory,
-    StubSearch,
     document,
     make_deps,
 )
@@ -277,52 +270,6 @@ async def test_a_high_v3_score_without_first_party_quotes_is_disqualified() -> N
     assert isinstance(assessment, AssessmentDone)
     assert assessment.result.qualification.ai_readiness_score == 8
     assert assessment.result.outcome is LeadStatus.DISQUALIFIED
-
-
-# --- U14-14: retrieval ----------------------------------------------------------
-
-
-def test_enrichment_templates() -> None:
-    assert ENRICHMENT_QUERIES == (
-        ("{domain} company overview services operations", True),
-        ("{domain} request a quote order customer service catalog", True),
-        ("{domain} careers jobs hiring operations", False),
-    )
-    assert PipelineConfig().enrichment_queries_per_domain == 2
-
-
-class _RecordingSearch(StubSearch):
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, tuple[str, ...]]] = []
-
-    async def search(
-        self,
-        query: DiscoveryQuery | str,
-        *,
-        depth: SearchDepth,
-        raw: bool,
-        include_domains: Sequence[NormalizedDomain] = (),
-    ) -> SearchResult:
-        assert isinstance(query, str)
-        self.calls.append((query, tuple(include_domains)))
-        return SearchResult(query=query, documents=[], response_time_s=0.0)
-
-    async def aclose(self) -> None:
-        return None
-
-
-async def test_both_default_searches_are_site_restricted() -> None:
-    search = _RecordingSearch()
-
-    await gather_documents(search, "example.com", queries=2, max_chars=8000)
-
-    assert search.calls == [
-        ("example.com company overview services operations", ("example.com",)),
-        (
-            "example.com request a quote order customer service catalog",
-            ("example.com",),
-        ),
-    ]
 
 
 # --- U14-15: preflight makes a real tool call -----------------------------------

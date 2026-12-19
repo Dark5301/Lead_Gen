@@ -61,11 +61,9 @@ class _FakeSearch(StubSearch):
         self,
         documents: list[SourceDocument],
         *,
-        batches: list[list[SourceDocument]] | None = None,
         on_call: Callable[[], Awaitable[None] | None] | None = None,
     ) -> None:
         self._documents = documents
-        self._batches = batches
         self._on_call = on_call
         self.calls: list[str] = []
 
@@ -81,16 +79,11 @@ class _FakeSearch(StubSearch):
             res = self._on_call()
             if res is not None:
                 await res
-        docs = (
-            self._batches[len(self.calls)]
-            if self._batches is not None
-            else self._documents
-        )
         q_text = query.query if isinstance(query, DiscoveryQuery) else query
         self.calls.append(q_text)
         return SearchResult(
             query=q_text,
-            documents=docs,
+            documents=self._documents,
             response_time_s=0.05,
         )
 
@@ -387,9 +380,8 @@ async def test_enrich_and_qualify_dedupes_urls_across_queries(
 
     deps = _make_deps(
         session_factory,
-        search_client=_FakeSearch([], batches=[[about_doc], [about_doc, careers_doc]]),
+        search_client=_FakeSearch([about_doc, about_doc, careers_doc]),
         model=FunctionModel(respond),
-        pipeline=PipelineConfig(enrichment_queries_per_domain=2),
     )
 
     outcome = await enrich_and_qualify(deps, lead_id)

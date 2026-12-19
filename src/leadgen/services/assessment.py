@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 from leadgen.agents.deps import QualificationDeps
 from leadgen.agents.qualification import run_cited_qualification, run_qualification
+from leadgen.clients.probe import ProbeResult
 from leadgen.clients.tavily import SourceDocument
 from leadgen.domain.policies import decide_outcome
 from leadgen.domain.schemas import (
@@ -22,10 +23,11 @@ from leadgen.services.deps import (
     QualifierV2,
     QualifierV3,
 )
-from leadgen.services.enrichment import gather_documents, select_documents
+from leadgen.services.enrichment import select_documents
 from leadgen.services.identity import judge_identity
+from leadgen.services.research import ResearchTrace, research_company
 from leadgen.utils.domains import normalize_domain
-from leadgen.utils.text import strip_legal_suffix
+from leadgen.utils.text import strip_legal_suffix, truncate
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,7 +40,6 @@ class AssessmentFailed:
 class AssessmentDone:
     result: QualificationResult
     agent_requests: int
-    searches: int
     # The fetched pages on the lead's own domain, for its website contacts
     # (LG-015 B4). Nothing in the qualification reads them.
     site_documents: tuple[SourceDocument, ...] = ()
@@ -84,31 +85,33 @@ async def assess_domain(
     domain: NormalizedDomain,
     *,
     on_evidence: Callable[[QualificationDeps], None] | None = None,
+    trace: ResearchTrace | None = None,
 ) -> Assessment:
     """
     Judge one domain end to end. Reads and calls providers; never touches the
     database, so the evaluation suite can run it without writing anything.
 
-    ``on_evidence`` is handed the evidence the model is about to see. Only the
-    evaluation suite uses it; production callers leave it unset.
+    ``on_evidence`` is handed the evidence the model is about to see, and
+    ``trace`` is filled with what research did. Only the evaluation suite uses
+    them; production callers leave them unset.
     """
     settings = deps.settings
     pipeline_cfg = settings.pipeline
 
+    trace = ResearchTrace() if trace is None else trace
+
+    probe: ProbeResult | None = None
     if deps.host_probe is not None:
         probe = await deps.host_probe.probe(domain)
         failure = judge_identity(domain, probe)
         if failure is not None:
             return AssessmentFailed(failure.error_type, failure.message)
 
-    documents, _ = await gather_documents(
-        deps.search_client,
-        domain,
-        queries=pipeline_cfg.enrichment_queries_per_domain,
-        max_chars=settings.tavily.max_chars_per_source,
+    documents = await research_company(
+        deps.search_client, domain, probe, settings.research, trace
     )
-    searches = pipeline_cfg.enrichment_queries_per_domain
 
+    # Whole pages: a phrase that rules a company out must not be cut away first.
     matched = match_disqualifiers(
         documents,
         lead_domain=domain,
@@ -121,12 +124,22 @@ async def assess_domain(
         return AssessmentFailed("ComplianceExcluded", message[:MAX_ERROR_MESSAGE_CHARS])
 
     # A URL the stored form cannot hold would fail validation after the LLM call.
-    documents = [d for d in documents if len(str(d.url)) <= MAX_SOURCE_URL_CHARS]
+    max_chars = settings.tavily.max_chars_per_source
+    documents = [
+        d.revised(text=truncate(d.text, max_chars))
+        for d in documents
+        if len(str(d.url)) <= MAX_SOURCE_URL_CHARS
+    ]
     selected = select_documents(
         documents, max_documents=pipeline_cfg.enrichment_max_documents
     )
     if not selected:
+        if probe is not None and probe.kind == "unreachable":
+            return AssessmentFailed(
+                "SiteUnreachable", "site could not be reached and no pages were found"
+            )
         return AssessmentFailed("NoEvidence", "no usable documents")
+    trace.used(str(d.url) for d in selected)
 
     qdeps = QualificationDeps.from_documents(
         domain=domain,
@@ -178,7 +191,6 @@ async def assess_domain(
             context_sha256=qdeps.context_sha256,
         ),
         agent_requests=requests,
-        searches=searches,
         site_documents=tuple(
             d for d in documents if normalize_domain(str(d.url)) == domain
         ),

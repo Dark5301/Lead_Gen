@@ -23,8 +23,10 @@ from pydantic_ai import capture_run_messages
 from pydantic_ai.messages import ModelMessage
 
 from leadgen.agents.deps import QualificationDeps
+from leadgen.config.settings import ResearchConfig
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import DomainError, UpstreamError
+from leadgen.domain.research import extract_credits, map_credits, search_credits
 from leadgen.domain.schemas import (
     CITED_PROMPT_VERSIONS,
     CompanyQualificationV2,
@@ -42,6 +44,7 @@ from leadgen.services.eval_rejections import (
     has_output_retry,
     write_rejection_dump,
 )
+from leadgen.services.research import FALLBACK_SEARCH_DEPTH, ResearchTrace
 from leadgen.utils.domains import normalize_domain
 from leadgen.utils.text import strip_legal_suffix
 
@@ -105,7 +108,6 @@ IDENTITY_ERRORS: Final[frozenset[str]] = frozenset(
 RECALL_MIN: Final[float] = 0.70
 PRECISION_MIN: Final[float] = 0.80
 FIRST_PARTY_MIN: Final[float] = 0.90
-SEARCH_BUDGET_PER_CASE: Final[int] = 3
 
 # L5 amendment (LG-014-F1/S2): one answer the output validation rejects after the
 # retries is tolerated per run. It stays a miss for P3 and P4 (it is never
@@ -218,7 +220,8 @@ class EvalReport(_Model):
     # --domain. A filtered run is never scored (selection=filtered).
     filtered: bool
     outcomes: list[CaseOutcome]
-    tavily_searches: int
+    # Estimated; a replay spends none of them.
+    tavily_credits: int
     llm_requests: int
     aborted: str | None = None
     source: EvalSource = "live"
@@ -246,9 +249,13 @@ class EvalVerdict(_Model):
     notes: list[str] = Field(default_factory=list)
 
 
-def _searches_for(failure: AssessmentFailed, queries: int) -> int:
-    # An identity failure ends before the first search; the others come after it.
-    return 0 if failure.error_type in IDENTITY_ERRORS else queries
+def max_credits_per_case(cfg: ResearchConfig) -> int:
+    """The most Tavily credits the research of one company can cost."""
+    return (
+        map_credits(cfg.map_limit)
+        + extract_credits(cfg.max_pages)
+        + search_credits(FALLBACK_SEARCH_DEPTH)
+    )
 
 
 def _quote_counts(done: AssessmentDone) -> tuple[int, int]:
@@ -268,14 +275,14 @@ def _is_grounding_error(exc: DomainError, messages: Sequence[ModelMessage]) -> b
 
 
 async def _assess_case(
-    deps: PipelineDeps, domain: NormalizedDomain
+    deps: PipelineDeps, domain: NormalizedDomain, trace: ResearchTrace
 ) -> tuple[Assessment | DomainError, list[ModelMessage], QualificationDeps | None]:
     """Run one case and keep the model conversation, which only a failure needs."""
     evidence: list[QualificationDeps] = []
     with capture_run_messages() as messages:
         try:
             result: Assessment | DomainError = await assess_domain(
-                deps, domain, on_evidence=evidence.append
+                deps, domain, on_evidence=evidence.append, trace=trace
             )
         except DomainError as exc:
             result = exc
@@ -320,17 +327,18 @@ async def run_eval(
     dump never enters the report.
     """
     settings = deps.settings
-    queries = settings.pipeline.enrichment_queries_per_domain
-    max_searches = SEARCH_BUDGET_PER_CASE * len(cases)
+    max_credits = max_credits_per_case(settings.research) * len(cases)
     max_requests = (1 + settings.llm.agent_retries) * len(cases)
 
     outcomes: list[CaseOutcome] = []
-    searches = 0
+    credits = 0
     requests = 0
     aborted: str | None = None
 
     for case in cases:
-        result, messages, evidence = await _assess_case(deps, case.domain)
+        trace = ResearchTrace()
+        result, messages, evidence = await _assess_case(deps, case.domain, trace)
+        credits += trace.credits
         if isinstance(result, DomainError):
             # A provider failure says nothing about the domain; it is reported
             # as ERROR and keeps the verdict from passing.
@@ -349,16 +357,13 @@ async def run_eval(
                     grounding_error=grounding,
                 )
             )
-            searches += queries
         else:
             assessment = result
             if isinstance(assessment, AssessmentFailed):
-                searches += _searches_for(assessment, queries)
                 outcomes.append(
                     _outcome_of(case, "FAILED", error_type=assessment.error_type)
                 )
             else:
-                searches += assessment.searches
                 requests += assessment.agent_requests
                 total, first_party = _quote_counts(assessment)
                 q = assessment.result.qualification
@@ -379,8 +384,8 @@ async def run_eval(
                     )
                 )
 
-        if searches > max_searches:
-            aborted = f"tavily searches {searches} exceed {max_searches}"
+        if credits > max_credits:
+            aborted = f"tavily credits {credits} exceed {max_credits}"
         elif requests > max_requests:
             aborted = f"llm requests {requests} exceed {max_requests}"
         if aborted is not None:
@@ -391,7 +396,7 @@ async def run_eval(
         cases_planned=len(cases),
         filtered=filtered,
         outcomes=outcomes,
-        tavily_searches=searches,
+        tavily_credits=credits,
         llm_requests=requests,
         aborted=aborted,
         source=source,
@@ -564,6 +569,7 @@ __all__ = [
     "EvalVerdict",
     "SnapshotRef",
     "load_eval_set",
+    "max_credits_per_case",
     "run_eval",
     "score",
 ]

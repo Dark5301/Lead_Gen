@@ -102,6 +102,92 @@ class FakeSearch(StubSearch):
         return SearchResult(query=text, documents=self.documents, response_time_s=0.0)
 
 
+class FakeSite(StubSearch):
+    """
+    Scripted answers for company research. ``pages`` maps a URL to its text for
+    Extract; an exception given for a call is raised instead of an answer.
+    ``calls`` keeps (call, what was asked) in order.
+    """
+
+    def __init__(
+        self,
+        *,
+        mapped: Sequence[str] | Exception = (),
+        pages: dict[str, str] | Exception | None = None,
+        found: Sequence[SourceDocument] | Exception = (),
+    ) -> None:
+        self._mapped = mapped
+        self._pages = {} if pages is None else pages
+        self._found = found
+        self.calls: list[tuple[str, Any]] = []
+
+    def asked(self) -> list[str]:
+        return [name for name, _ in self.calls]
+
+    async def search(
+        self,
+        query: DiscoveryQuery | str,
+        *,
+        depth: SearchDepth,
+        raw: bool,
+        include_domains: Sequence[NormalizedDomain] = (),
+    ) -> SearchResult:
+        self.calls.append(("search", (str(query), depth, raw, tuple(include_domains))))
+        if isinstance(self._found, Exception):
+            raise self._found
+        return SearchResult(
+            query=str(query), documents=list(self._found), response_time_s=0.0
+        )
+
+    async def map(
+        self,
+        url: str,
+        *,
+        max_depth: int,
+        limit: int,
+        select_domains: Sequence[str],
+        exclude_paths: Sequence[str],
+        timeout_s: float,
+        allow_external: bool = False,
+    ) -> list[str]:
+        asked = {
+            "url": url,
+            "max_depth": max_depth,
+            "limit": limit,
+            "select_domains": tuple(select_domains),
+            "exclude_paths": tuple(exclude_paths),
+            "timeout_s": timeout_s,
+            "allow_external": allow_external,
+        }
+        self.calls.append(("map", asked))
+        if isinstance(self._mapped, Exception):
+            raise self._mapped
+        return list(self._mapped)
+
+    async def extract(
+        self,
+        urls: Sequence[str],
+        *,
+        timeout_s: float,
+        depth: ExtractDepth = "basic",
+    ) -> ExtractResult:
+        self.calls.append(("extract", list(urls)))
+        if isinstance(self._pages, Exception):
+            raise self._pages
+        documents = [
+            SourceDocument(
+                url=HttpUrl(url), title="", text=self._pages[url], used_raw=True
+            )
+            for url in urls
+            if url in self._pages
+        ]
+        return ExtractResult(
+            documents=documents,
+            succeeded=len(documents),
+            failed=len(urls) - len(documents),
+        )
+
+
 class FakeEmbedder:
     def __init__(self, dimension: int = 64) -> None:
         self._dimension = dimension

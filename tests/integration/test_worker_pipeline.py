@@ -200,7 +200,7 @@ async def test_pipeline_retries_retryable_error_then_succeeds(
     qual_args: dict[str, Any],
 ) -> None:
     search = _FlakySearch(
-        fail_times=worker_settings.pipeline.enrichment_queries_per_domain,
+        fail_times=1,
         retryable=True,
     )
     worker_broker.state.pipeline = _deps(
@@ -232,7 +232,8 @@ async def test_pipeline_retries_retryable_error_then_succeeds(
         assert leads[0].status == LeadStatus.INDEXED
         assert len(leads[0].error_logs) == 1
         assert leads[0].error_logs[0]["retryable"] is True
-    assert search.calls == 2 * worker_settings.pipeline.enrichment_queries_per_domain
+    # Map finds nothing here, so each attempt runs the one fallback search.
+    assert search.calls == 2
 
 
 async def test_pipeline_terminal_error_marks_lead_failed_without_retry(
@@ -271,7 +272,7 @@ async def test_pipeline_terminal_error_marks_lead_failed_without_retry(
         assert leads[0].status == LeadStatus.FAILED
         assert len(leads[0].error_logs) == 1
         assert leads[0].error_logs[0]["retryable"] is False
-    assert search.calls == worker_settings.pipeline.enrichment_queries_per_domain
+    assert search.calls == 1
 
 
 async def test_indexing_failure_never_fails_lead(

@@ -3,7 +3,7 @@
 
 Writes nothing to Postgres or Qdrant. It spends Tavily and LLM requests, so it is
 a pre-outreach check, not something to run in CI. ``--record`` saves the probe and
-search answers to one JSON file; ``--replay`` runs on that file again and spends
+Tavily answers to one JSON file; ``--replay`` runs on that file again and spends
 only LLM requests.
 """
 
@@ -113,7 +113,7 @@ def _read_snapshot(spec: str) -> tuple[SnapshotRef, EvalSnapshot] | None:
     return SnapshotRef(path=path_text, sha256=digest), snapshot
 
 
-def _load_snapshots(
+async def _load_snapshots(
     specs: list[str], settings: Settings, domains: list[NormalizedDomain]
 ) -> tuple[EvalSnapshot, list[SnapshotRef]] | None:
     """The combined snapshot and its parts, or None after reporting why not."""
@@ -134,13 +134,12 @@ def _load_snapshots(
             err(f"snapshots cannot be combined: {exc}")
             return None
 
-    current = fingerprint_of(settings)
-    differing = fingerprint_mismatch(snapshot.fingerprint, current)
+    differing = fingerprint_mismatch(snapshot.fingerprint, fingerprint_of(settings))
     if differing:
         err("snapshot does not match settings: " + ", ".join(differing))
         return None
 
-    gaps = coverage_gaps(snapshot, domains, current)
+    gaps = await coverage_gaps(snapshot, domains, settings)
     if gaps:
         if len(refs) == 1:
             err(f"snapshot {refs[0].path} does not cover the selected cases:")
@@ -241,7 +240,9 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
             return EXIT_USAGE
     elif args.replay is not None:
         source = "replay"
-        loaded = _load_snapshots(args.replay, settings, [case.domain for case in cases])
+        loaded = await _load_snapshots(
+            args.replay, settings, [case.domain for case in cases]
+        )
         if loaded is None:
             return EXIT_USAGE
         snapshot, refs = loaded
@@ -294,11 +295,8 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
             err(f"cannot write snapshot {record_path}")
             write_failed = True
         else:
-            probes, searches = recorder.counts()
-            err(
-                f"wrote snapshot {record_path} probes={probes} "
-                f"searches={searches} sha256={digest}"
-            )
+            counts = " ".join(f"{k}={n}" for k, n in recorder.counts().items())
+            err(f"wrote snapshot {record_path} {counts} sha256={digest}")
 
     verdict = score(report)
     out(_Output(verdict=verdict, report=report).model_dump_json(indent=2))
@@ -328,7 +326,7 @@ def register(commands: Subparsers) -> None:
         "--record",
         metavar="PATH",
         default=None,
-        help="run live and save probe + search results to PATH",
+        help="run live and save probe + Tavily answers to PATH",
     )
     mode.add_argument(
         "--replay",

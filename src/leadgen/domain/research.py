@@ -1,10 +1,18 @@
 """What company research can look for and what it costs (LG-016). Pure: no I/O."""
 
 import math
-from typing import Final, Literal
+from typing import Final, Literal, get_args
 
 type SearchDepth = Literal["basic", "advanced"]
 type ExtractDepth = Literal["basic", "advanced"]
+type PageType = Literal[
+    "quote", "ordering", "credit", "careers", "contact", "about", "integration"
+]
+
+# In order of priority: the pages most likely to show manual work come first.
+PAGE_TYPES: Final[tuple[PageType, ...]] = get_args(PageType.__value__)
+# The types whose pages show how orders, quotes and accounts are handled.
+FRICTION_PAGE_TYPES: Final[tuple[PageType, ...]] = PAGE_TYPES[:4]
 
 # Tavily credits. Map and Extract are billed in blocks, so a started block counts
 # as a full one: the daily meter never under-counts.
@@ -29,8 +37,11 @@ def extract_credits(succeeded: int) -> int:
 
 __all__ = [
     "EXTRACTS_PER_CREDIT",
+    "FRICTION_PAGE_TYPES",
     "MAP_RESULTS_PER_CREDIT",
+    "PAGE_TYPES",
     "ExtractDepth",
+    "PageType",
     "SearchDepth",
     "extract_credits",
     "map_credits",

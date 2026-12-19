@@ -71,6 +71,8 @@ describe("errorTypeLabel", () => {
     ["ParkedDomain", "Parked or for-sale domain"],
     ["DomainUnresolvable", "Domain does not resolve"],
     ["UnsafeAddress", "Non-public address"],
+    ["SiteUnreachable", "Site could not be reached"],
+    ["NoEvidence", "No usable pages found"],
   ])("labels %s", (type, label) => {
     expect(errorTypeLabel(type)).toBe(label);
   });

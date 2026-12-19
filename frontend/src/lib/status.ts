@@ -134,7 +134,9 @@ const ERROR_TYPE_LABELS: Readonly<Record<string, string>> = {
   ParkedDomain: "Parked or for-sale domain",
   DomainUnresolvable: "Domain does not resolve",
   UnsafeAddress: "Non-public address",
+  SiteUnreachable: "Site could not be reached",
+  NoEvidence: "No usable pages found",
 };
 
-/** Plain-language label for the error types the identity probe produces; others stay raw. */
+/** Plain-language label for the error types that end a lead before scoring; others stay raw. */
 export const errorTypeLabel = (errorType: string): string => ERROR_TYPE_LABELS[errorType] ?? errorType;

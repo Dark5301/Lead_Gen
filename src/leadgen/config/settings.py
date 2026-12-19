@@ -292,7 +292,15 @@ class PipelineConfig(BaseModel):
 
     # Queries per planning call; a sector run makes up to 4 calls (LG-015).
     discovery_max_queries: Annotated[int, Field(ge=1, le=5)] = 5
-    enrichment_queries_per_domain: Annotated[int, Field(ge=1, le=3)] = 2
+    # Accepted so an existing .env still loads.
+    enrichment_queries_per_domain: Annotated[
+        int,
+        Field(
+            ge=1,
+            le=3,
+            description="deprecated since LG-016; ignored (see research.*)",
+        ),
+    ] = 2
     enrichment_max_documents: Annotated[int, Field(ge=1, le=15)] = 8
     exclude_domains: Annotated[tuple[ExcludedDomain, ...], Field(max_length=1000)] = ()
     disqualifier_tokens: Annotated[
@@ -322,6 +330,29 @@ class ResearchConfig(BaseModel):
     probe_body_max_bytes: Annotated[
         int, Field(ge=65_536, le=RESEARCH_MAX_PROBE_BODY_BYTES)
     ] = 1_048_576
+    max_pages: Annotated[
+        int, Field(ge=1, le=7, description="pages picked per company, one per type")
+    ] = 5
+    map_threshold: Annotated[
+        int,
+        Field(
+            ge=0,
+            le=7,
+            description="run Tavily Map when the homepage gives fewer pages",
+        ),
+    ] = 3
+    map_limit: Annotated[int, Field(ge=1, le=100)] = 30
+    map_depth: Annotated[int, Field(ge=1, le=3)] = 2
+    map_timeout_s: Annotated[float, Field(ge=10.0, le=150.0)] = 30.0
+    extract_timeout_s: Annotated[float, Field(ge=5.0, le=60.0)] = 30.0
+    fallback_min_documents: Annotated[
+        int,
+        Field(
+            ge=0,
+            le=5,
+            description="run one basic search when there are fewer documents",
+        ),
+    ] = 2
 
 
 class SweeperConfig(BaseModel):

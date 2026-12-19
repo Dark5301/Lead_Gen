@@ -14,7 +14,7 @@ from pydantic import ValidationError
 import leadgen.cli.commands.eval as eval_command
 import leadgen.services.evaluation as evaluation
 from leadgen import cli
-from leadgen.config.settings import get_settings
+from leadgen.config.settings import ResearchConfig, get_settings
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import UpstreamError
 from leadgen.domain.schemas import (
@@ -38,9 +38,11 @@ from leadgen.services.evaluation import (
     EvalReport,
     EvalSet,
     load_eval_set,
+    max_credits_per_case,
     run_eval,
     score,
 )
+from leadgen.services.research import ResearchTrace
 
 _REPO = Path(__file__).parents[2]
 _NOTE = "Observed an operating site with a 2026 copyright."
@@ -277,7 +279,7 @@ def _report(outcomes: list[CaseOutcome], **overrides: Any) -> EvalReport:
         "cases_planned": len(outcomes),
         "filtered": False,
         "outcomes": outcomes,
-        "tavily_searches": 0,
+        "tavily_credits": 0,
         "llm_requests": 0,
         "aborted": None,
     }
@@ -549,9 +551,9 @@ class _NoDatabase:
         raise AssertionError(f"evaluation must not use the database ({name})")
 
 
-def _deps(*, retries: int = 2, queries: int = 2, version: str = "v2") -> PipelineDeps:
+def _deps(*, retries: int = 2, version: str = "v2") -> PipelineDeps:
     settings = SimpleNamespace(
-        pipeline=SimpleNamespace(enrichment_queries_per_domain=queries),
+        research=ResearchConfig(),
         llm=SimpleNamespace(
             agent_retries=retries,
             model="openai:gpt-4o-mini",
@@ -572,7 +574,6 @@ def _done(
     third_party: int = 1,
     name: str = "Acme",
     requests: int = 1,
-    searches: int = 2,
 ) -> AssessmentDone:
     quotes = [
         SourceQuote(text=f"first {i}", url="https://a.com/x", is_first_party=True)
@@ -601,20 +602,26 @@ def _done(
             context_sha256="a" * 64,
         ),
         agent_requests=requests,
-        searches=searches,
     )
 
 
 def _patch_assess(
     monkeypatch: pytest.MonkeyPatch,
     answer: Callable[[NormalizedDomain], Assessment | Exception],
+    *,
+    credits: int = 2,
 ) -> list[NormalizedDomain]:
     seen: list[NormalizedDomain] = []
 
     async def fake(
-        deps: PipelineDeps, domain: NormalizedDomain, **_: object
+        deps: PipelineDeps,
+        domain: NormalizedDomain,
+        *,
+        trace: ResearchTrace,
+        **_: object,
     ) -> Assessment:
         seen.append(domain)
+        trace.credits += credits
         result = answer(domain)
         if isinstance(result, Exception):
             raise result
@@ -669,8 +676,8 @@ async def test_run_eval_maps_each_assessment_to_an_outcome(
     assert report.prompt_version == "v2"
     assert report.cases_planned == 4
     assert report.aborted is None
-    # a and b: 2 searches each; c is an identity failure (0); d searched (2).
-    assert report.tavily_searches == 6
+    # What each case's research spent, whatever came of it.
+    assert report.tavily_credits == 8
     assert report.llm_requests == 2
 
 
@@ -744,15 +751,16 @@ async def test_run_eval_aborts_when_llm_requests_exceed_the_guard(
     assert "ran 1 of 2 cases" in verdict.reasons
 
 
-async def test_run_eval_aborts_when_tavily_searches_exceed_the_guard(
+async def test_run_eval_aborts_when_tavily_credits_exceed_the_guard(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # One case allows 3 searches; a case that used 4 trips the guard.
-    _patch_assess(monkeypatch, lambda _d: _done(LeadStatus.QUALIFIED, searches=4))
+    # A case can cost 3 (map) + 1 (extract) + 1 (search) credits by default.
+    assert max_credits_per_case(ResearchConfig()) == 5
+    _patch_assess(monkeypatch, lambda _d: _done(LeadStatus.QUALIFIED), credits=6)
 
     report = await run_eval(_deps(), _cases(("a.com", "positive_target")))
 
-    assert report.aborted == "tavily searches 4 exceed 3"
+    assert report.aborted == "tavily credits 6 exceed 5"
 
 
 async def test_run_eval_never_touches_the_database(
@@ -781,7 +789,6 @@ async def test_a_v1_result_counts_no_first_party_quotes(
             context_sha256="a" * 64,
         ),
         agent_requests=1,
-        searches=2,
     )
     _patch_assess(monkeypatch, lambda _d: legacy)
 

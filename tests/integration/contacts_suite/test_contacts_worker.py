@@ -365,8 +365,8 @@ async def test_both_kicks_fail_task_still_returns(
 
 
 def _patch_qualification(monkeypatch: pytest.MonkeyPatch, outcome: LeadStatus) -> None:
-    async def _gather(*_a: Any, **_k: Any) -> tuple[list[SourceDocument], None]:
-        return ([document("https://example.com/about")], None)
+    async def _research(*_a: Any, **_k: Any) -> list[SourceDocument]:
+        return [document("https://example.com/about")]
 
     async def _run(*_a: Any, **_k: Any) -> SimpleNamespace:
         return SimpleNamespace(
@@ -375,9 +375,9 @@ def _patch_qualification(monkeypatch: pytest.MonkeyPatch, outcome: LeadStatus) -
             model_name="openai:gpt-test",
         )
 
-    monkeypatch.setattr(qualification_service, "gather_documents", _gather)
+    monkeypatch.setattr(qualification_service, "research_company", _research)
     monkeypatch.setattr(
-        qualification_service, "select_documents", lambda *_a, **_k: ["doc"]
+        qualification_service, "select_documents", lambda docs, **_k: docs
     )
     monkeypatch.setattr(
         qualification_service,

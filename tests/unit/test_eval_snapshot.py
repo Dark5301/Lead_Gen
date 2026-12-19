@@ -4,12 +4,13 @@ import ast
 import hashlib
 import json
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from pydantic import SecretStr, ValidationError
+from pydantic import BaseModel, SecretStr, ValidationError
 
 import leadgen.cli.commands.eval as eval_command
 import leadgen.services.eval_snapshot as snapshot_module
@@ -17,7 +18,7 @@ import leadgen.services.evaluation as evaluation
 from leadgen import cli
 from leadgen.agents.qualification import build_qualification_agent_v3
 from leadgen.clients.probe import ProbeResult
-from leadgen.clients.tavily import SearchResult
+from leadgen.clients.tavily import ExtractResult, SearchResult
 from leadgen.config.settings import (
     EmbeddingConfig,
     LLMConfig,
@@ -25,20 +26,22 @@ from leadgen.config.settings import (
     PostgresConfig,
     QdrantConfig,
     RedisConfig,
+    ResearchConfig,
     Settings,
     TavilyConfig,
     get_settings,
 )
 from leadgen.domain.errors import SnapshotMissError, UpstreamError
-from leadgen.domain.research import SearchDepth
+from leadgen.domain.research import ExtractDepth, SearchDepth
 from leadgen.domain.schemas import DiscoveryQuery, NormalizedDomain
 from leadgen.services.deps import PipelineDeps, Prober, QualifierV3, SearchClient
-from leadgen.services.enrichment import ENRICHMENT_QUERIES, gather_documents
 from leadgen.services.eval_snapshot import (
     EvalSnapshot,
     ReplayProbe,
     ReplaySearchClient,
     RetrievalFingerprint,
+    SnapshotExtract,
+    SnapshotMap,
     SnapshotMergeError,
     SnapshotRecorder,
     SnapshotSearch,
@@ -57,8 +60,10 @@ from leadgen.services.evaluation import (
     EvalReport,
     run_eval,
 )
+from leadgen.services.research import ResearchTrace, research_company
 from tests.support.pipeline import (
     FakeSearch,
+    FakeSite,
     QualifyModel,
     SessionFactory,
     StubSearch,
@@ -109,7 +114,10 @@ class _FakeProbe:
 
     async def probe(self, domain: NormalizedDomain) -> ProbeResult:
         self.calls.append(domain)
-        return self._results.get(domain, _ok_probe())
+        result = self._results.get(domain, _ok_probe())
+        if result.kind != "ok":
+            return result
+        return replace(result, final_url=f"https://{domain}/")
 
     async def aclose(self) -> None:
         return None
@@ -143,6 +151,12 @@ class _ForbiddenSearch(FakeSearch):
         include_domains: Sequence[NormalizedDomain] = (),
     ) -> SearchResult:
         raise AssertionError("replay must not search")
+
+    async def map(self, url: str, **_: Any) -> list[str]:
+        raise AssertionError("replay must not map")
+
+    async def extract(self, urls: Sequence[str], **_: Any) -> ExtractResult:
+        raise AssertionError("replay must not extract")
 
 
 class _ForbiddenProbe:
@@ -191,29 +205,35 @@ def test_the_fingerprint_mirrors_the_settings() -> None:
     fingerprint = fingerprint_of(settings)
 
     assert fingerprint.model_dump() == {
-        "enrichment_queries": ENRICHMENT_QUERIES[:2],
-        "tavily_search_depth": "advanced",
-        "tavily_include_raw_content": "markdown",
-        "tavily_max_results": settings.tavily.max_results,
-        "tavily_chunks_per_source": settings.tavily.chunks_per_source,
-        "tavily_max_chars_per_source": settings.tavily.max_chars_per_source,
         "host_probe": True,
+        "probe_body_max_bytes": 1_048_576,
+        "max_pages": 5,
+        "map_threshold": 3,
+        "map_limit": 30,
+        "map_depth": 2,
+        "extract_depth": "basic",
+        "fallback_min_documents": 2,
+        "fallback_search_depth": "basic",
+        "tavily_max_results": settings.tavily.max_results,
+        "tavily_include_raw_content": "markdown",
     }
     assert fingerprint_mismatch(fingerprint, fingerprint_of(settings)) == []
 
 
-def test_a_changed_tavily_limit_is_named() -> None:
-    assert fingerprint_mismatch(
-        _fingerprint(), _fingerprint(tavily_max_chars_per_source=1000)
-    ) == ["tavily_max_chars_per_source"]
+def test_changed_research_settings_are_named() -> None:
+    changed = fingerprint_of(
+        _settings(research=ResearchConfig(map_limit=10, max_pages=3))
+    )
+
+    assert fingerprint_mismatch(_fingerprint(), changed) == ["max_pages", "map_limit"]
 
 
-def test_replay_may_run_a_prefix_of_the_recorded_templates() -> None:
-    three = _fingerprint(enrichment_queries=ENRICHMENT_QUERIES[:3])
-    two = _fingerprint(enrichment_queries=ENRICHMENT_QUERIES[:2])
+def test_timeouts_do_not_invalidate_a_snapshot() -> None:
+    slower = _settings(
+        research=ResearchConfig(map_timeout_s=60.0, extract_timeout_s=60.0)
+    )
 
-    assert fingerprint_mismatch(three, two) == []
-    assert fingerprint_mismatch(two, three) == ["enrichment_queries"]
+    assert fingerprint_mismatch(_fingerprint(), fingerprint_of(slower)) == []
 
 
 # --- U14-21: snapshot validation --------------------------------------------------
@@ -228,16 +248,34 @@ def _snapshot_dict(**overrides: Any) -> dict[str, Any]:
         "body": "",
         "hops": 0,
     }
+    mapped = {
+        "url": "https://example.com/",
+        "max_depth": 2,
+        "limit": 30,
+        "select_domains": ["^x$"],
+        "exclude_paths": ["/cart$"],
+        "allow_external": False,
+        "result": ["https://example.com/about"],
+    }
+    extract = {
+        "urls": ["https://example.com/about"],
+        "depth": "basic",
+        "result": {"documents": [], "succeeded": 0, "failed": 1},
+    }
     search = {
         "query": "q",
         "include_domains": [],
+        "depth": "basic",
+        "raw": True,
         "result": {"query": "q", "documents": [], "response_time_s": 0.0},
     }
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "recorded_at": _NOW.isoformat(),
         "fingerprint": _fingerprint().model_dump(mode="json"),
         "probes": [probe],
+        "maps": [mapped],
+        "extracts": [extract],
         "searches": [search],
     } | overrides
 
@@ -246,25 +284,37 @@ def _validate(data: dict[str, Any]) -> EvalSnapshot:
     return EvalSnapshot.model_validate_json(json.dumps(data))
 
 
+@pytest.mark.parametrize("answers", [0, 2], ids=["neither", "both"])
 @pytest.mark.parametrize(
-    "extra",
+    ("model", "key"),
     [
-        {},
-        {
-            "result": {"query": "q", "documents": [], "response_time_s": 0.0},
-            "error": {"retryable": True, "status_code": 1, "error_type": "X"},
-        },
+        (SnapshotMap, "maps"),
+        (SnapshotExtract, "extracts"),
+        (SnapshotSearch, "searches"),
     ],
-    ids=["neither", "both"],
 )
-def test_a_search_holds_exactly_one_answer(extra: dict[str, Any]) -> None:
+def test_a_call_holds_exactly_one_answer(
+    model: type[BaseModel], key: str, answers: int
+) -> None:
+    call = _snapshot_dict()[key][0]
+    model.model_validate_json(json.dumps(call))
+    if answers == 0:
+        del call["result"]
+    else:
+        call["error"] = {"retryable": True, "status_code": 1, "error_type": "X"}
+
     with pytest.raises(ValidationError, match="exactly one of result or error"):
-        SnapshotSearch.model_validate({"query": "q", "include_domains": ()} | extra)
+        model.model_validate_json(json.dumps(call))
 
 
 @pytest.mark.parametrize(
     ("key", "message"),
-    [("probes", "duplicate probe domain"), ("searches", "duplicate search key")],
+    [
+        ("probes", "duplicate probe domain"),
+        ("maps", "duplicate map key"),
+        ("extracts", "duplicate extract key"),
+        ("searches", "duplicate search key"),
+    ],
 )
 def test_duplicate_keys_are_rejected(key: str, message: str) -> None:
     data = _snapshot_dict()
@@ -276,7 +326,7 @@ def test_duplicate_keys_are_rejected(key: str, message: str) -> None:
 
 def test_another_schema_version_is_rejected() -> None:
     with pytest.raises(ValidationError, match="schema_version"):
-        _validate(_snapshot_dict(schema_version=2))
+        _validate(_snapshot_dict(schema_version=3))
 
 
 def test_a_snapshot_survives_a_json_round_trip() -> None:
@@ -303,7 +353,12 @@ async def test_the_recorder_keeps_and_returns_each_answer() -> None:
     assert probed is _REDIRECTED
     assert found.documents == [document("https://a.com/x")]
     snapshot = _round_trip(recorder, _settings())
-    assert recorder.counts() == (1, 1)
+    assert recorder.counts() == {
+        "probes": 1,
+        "maps": 0,
+        "extracts": 0,
+        "searches": 1,
+    }
     assert snapshot.probes[0].final_domain == "other.com"
     assert snapshot.searches[0].include_domains == ("a.com",)
     assert snapshot.searches[0].result == found
@@ -345,7 +400,7 @@ async def test_other_errors_are_raised_and_not_recorded(error: Exception) -> Non
             "q", depth="advanced", raw=True
         )
 
-    assert recorder.counts() == (0, 0)
+    assert set(recorder.counts().values()) == {0}
 
 
 async def test_discovery_searches_are_refused() -> None:
@@ -361,7 +416,7 @@ async def test_discovery_searches_are_refused() -> None:
     replay = ReplaySearchClient(_validate(_snapshot_dict()))
 
     for client in (recorder.wrap_search(inner), replay):
-        with pytest.raises(TypeError, match="enrichment searches only"):
+        with pytest.raises(TypeError, match="company research only"):
             await client.search(query, depth="advanced", raw=True)
 
     assert inner.calls == 0
@@ -386,7 +441,9 @@ async def test_replay_returns_what_was_recorded() -> None:
     probe: Prober = ReplayProbe(snapshot)
 
     assert await search.search("ok query", depth="advanced", raw=True) == live
-    assert await probe.probe("a.com") == _ok_probe()
+    assert await probe.probe("a.com") == replace(
+        _ok_probe(), final_url="https://a.com/"
+    )
     with pytest.raises(UpstreamError) as info:
         await search.search("bad query", depth="advanced", raw=True)
     error = info.value
@@ -400,6 +457,9 @@ async def test_replay_returns_what_was_recorded() -> None:
         await search.search(
             "ok query", include_domains=("a.com",), depth="advanced", raw=True
         )
+    for other in ({"depth": "basic", "raw": True}, {"depth": "advanced", "raw": False}):
+        with pytest.raises(SnapshotMissError):
+            await search.search("ok query", **cast("Any", other))
     with pytest.raises(SnapshotMissError) as missed_probe:
         await probe.probe("b.com")
     assert (missed_search.value.kind, missed_search.value.key) == ("search", "ok query")
@@ -408,39 +468,96 @@ async def test_replay_returns_what_was_recorded() -> None:
     await probe.aclose()
 
 
-class _HalfSearch(FakeSearch):
-    """The site-restricted overview works; the second template fails."""
+_MAP_ARGS: dict[str, Any] = {
+    "max_depth": 2,
+    "limit": 30,
+    "select_domains": ("^a$",),
+    "exclude_paths": ("/cart$",),
+    "timeout_s": 30.0,
+}
 
-    async def search(
-        self,
-        query: DiscoveryQuery | str,
-        *,
-        depth: SearchDepth,
-        raw: bool,
-        include_domains: Sequence[NormalizedDomain] = (),
-    ) -> SearchResult:
-        if "request a quote" in str(query):
-            raise _tavily_error()
-        return await super().search(
-            query, depth=depth, raw=raw, include_domains=include_domains
+
+async def test_map_and_extract_are_recorded_and_replayed() -> None:
+    recorder = SnapshotRecorder()
+    live = recorder.wrap_search(
+        FakeSite(
+            mapped=["https://a.com/about"], pages={"https://a.com/about": "About us"}
         )
+    )
+    mapped = await live.map("https://a.com/", **_MAP_ARGS)
+    urls = ["https://a.com/about", "https://a.com/gone"]
+    extracted = await live.extract(urls, timeout_s=30.0)
+
+    replay = ReplaySearchClient(_round_trip(recorder, _settings()))
+
+    # Timeouts are not part of the key: the answer is already there.
+    assert (
+        await replay.map("https://a.com/", **(_MAP_ARGS | {"timeout_s": 60.0}))
+        == mapped
+    )
+    assert await replay.extract(urls, timeout_s=5.0) == extracted
+    assert (extracted.succeeded, extracted.failed) == (1, 1)
+    for change in ({"limit": 10}, {"max_depth": 1}, {"allow_external": True}):
+        with pytest.raises(SnapshotMissError) as missed_map:
+            await replay.map("https://a.com/", **(_MAP_ARGS | change))
+    assert (missed_map.value.kind, missed_map.value.key) == ("map", "https://a.com/")
+    with pytest.raises(SnapshotMissError) as missed_extract:
+        await replay.extract(list(reversed(urls)), timeout_s=30.0)
+    assert missed_extract.value.kind == "extract"
+    with pytest.raises(SnapshotMissError):
+        await replay.extract(urls, timeout_s=30.0, depth="advanced")
+
+
+async def test_map_and_extract_errors_are_recorded_and_replayed() -> None:
+    recorder = SnapshotRecorder()
+    live = recorder.wrap_search(FakeSite(mapped=_tavily_error(), pages=_tavily_error()))
+    with pytest.raises(UpstreamError):
+        await live.map("https://a.com/", **_MAP_ARGS)
+    with pytest.raises(UpstreamError):
+        await live.extract(["https://a.com/about"], timeout_s=30.0)
+
+    replay = ReplaySearchClient(_round_trip(recorder, _settings()))
+
+    for call in (
+        replay.map("https://a.com/", **_MAP_ARGS),
+        replay.extract(["https://a.com/about"], timeout_s=30.0),
+    ):
+        with pytest.raises(UpstreamError) as info:
+            await call
+        assert (info.value.retryable, info.value.status_code) == (True, 503)
 
 
 async def test_a_partly_failed_retrieval_replays_the_same() -> None:
+    settings = _settings()
     recorder = SnapshotRecorder()
-    search = recorder.wrap_search(_HalfSearch([document("https://a.com/x")]))
-    live = await gather_documents(search, "a.com", queries=2, max_chars=8000)
+    refused = UpstreamError(
+        service="tavily",
+        retryable=False,
+        status_code=400,
+        error_type="BadRequestError",
+    )
+    probe = replace(
+        _ok_probe('<h1>Welcome</h1><a href="/about">About us</a>'),
+        final_url="https://a.com/",
+    )
+    site = FakeSite(mapped=_tavily_error(), pages=refused, found=refused)
+    live_trace, replay_trace = ResearchTrace(), ResearchTrace()
 
-    replayed = await gather_documents(
-        ReplaySearchClient(_round_trip(recorder, _settings())),
+    live = await research_company(
+        recorder.wrap_search(site), "a.com", probe, settings.research, live_trace
+    )
+    replayed = await research_company(
+        ReplaySearchClient(_round_trip(recorder, settings)),
         "a.com",
-        queries=2,
-        max_chars=8000,
+        probe,
+        settings.research,
+        replay_trace,
     )
 
     assert replayed == live
-    assert replayed[1] == 1
-    assert len(replayed[0]) == 1
+    assert [d.text for d in live] == ["Welcome\nAbout us"]
+    assert replay_trace == live_trace
+    assert site.asked() == ["map", "extract", "search"]
 
 
 # --- U14-25 and U14-26: record then replay -----------------------------------------
@@ -451,6 +568,9 @@ _DOMAINS: dict[str, Category] = {
     "casino.com": "not_a_fit",
     "empty.com": "blog_media",
 }
+
+
+_GOOD_HOME = _ok_probe('<h1>Good Supply</h1><a href="/order">How to order</a>')
 
 
 class _PerDomainSearch(FakeSearch):
@@ -464,20 +584,33 @@ class _PerDomainSearch(FakeSearch):
     ) -> SearchResult:
         self.calls += 1
         text = str(query)
-        domain = text.split(" ", 1)[0]
         pages = {
-            "good.com": [document("https://good.com/order", _QUOTE)],
-            "casino.com": [document("https://casino.com/", "Online gambling hall.")],
+            "casino.com": [document("https://casino.com/hall", "Online gambling.")]
         }
         return SearchResult(
-            query=text, documents=pages.get(domain, []), response_time_s=0.5
+            query=text, documents=pages.get(text, []), response_time_s=0.5
+        )
+
+    async def extract(
+        self,
+        urls: Sequence[str],
+        *,
+        timeout_s: float,
+        depth: ExtractDepth = "basic",
+    ) -> ExtractResult:
+        assert list(urls) == ["https://good.com/order"]
+        return ExtractResult(
+            documents=[document("https://good.com/order", _QUOTE)],
+            succeeded=1,
+            failed=0,
         )
 
 
 _V3_ARGS: dict[str, Any] = {
     "company_name": "Good Supply",
     "estimated_tech_maturity": "Legacy",
-    "source_quotes": [{"document_index": 0, "text": "Fax your purchase order"}],
+    # Document 0 is the homepage.
+    "source_quotes": [{"document_index": 1, "text": "Fax your purchase order"}],
     "pain_points_detected": ["Faxed orders"],
     "needs_automation": True,
     "ai_readiness_score": 8,
@@ -524,7 +657,13 @@ async def _record(settings: Settings) -> tuple[EvalReport, EvalSnapshot]:
     deps = _pipeline(
         settings,
         search=_PerDomainSearch(),
-        probe=_FakeProbe({"parked.com": _PARKED}),
+        probe=_FakeProbe(
+            {
+                "good.com": _GOOD_HOME,
+                "parked.com": _PARKED,
+                "empty.com": _ok_probe(""),
+            }
+        ),
     )
     report = await run_eval(recording_deps(deps, recorder), _CASES, source="record")
     return report, _round_trip(recorder, settings)
@@ -551,8 +690,9 @@ async def test_a_replay_reproduces_the_recorded_run_offline() -> None:
     assert replayed.outcomes == live.outcomes
     assert replayed.outcomes[0].context_sha256 is not None
     assert (replayed.outcomes[0].quotes_total, replayed.llm_requests) == (1, 1)
-    assert replayed.tavily_searches == live.tavily_searches
-    assert coverage_gaps(snapshot, list(_DOMAINS), fingerprint_of(settings)) == []
+    # good: extract; casino and empty: search; an empty map costs nothing.
+    assert replayed.tavily_credits == live.tavily_credits == 3
+    assert await coverage_gaps(snapshot, list(_DOMAINS), settings) == []
 
 
 def test_replay_deps_drop_the_probe_when_none_was_recorded() -> None:
@@ -577,32 +717,56 @@ async def _recorded_snapshot(*domains: str) -> EvalSnapshot:
     search = recorder.wrap_search(FakeSearch())
     for domain in domains:
         probed = await probes.probe(domain)
-        if probed.kind == "ok" and probed is not _PARKED:
-            await gather_documents(search, domain, queries=2, max_chars=8000)
+        if probed.kind == "ok" and domain != "parked.com":
+            await research_company(
+                search, domain, probed, _settings().research, ResearchTrace()
+            )
     return _round_trip(recorder, _settings())
 
 
-async def test_failed_identity_needs_no_searches() -> None:
+async def test_failed_identity_needs_no_research() -> None:
     snapshot = await _recorded_snapshot("good.com", "parked.com", "moved.com")
 
+    assert len(snapshot.maps) == len(snapshot.searches) == 1
     assert (
-        coverage_gaps(snapshot, ["good.com", "parked.com", "moved.com"], _fingerprint())
+        await coverage_gaps(
+            snapshot, ["good.com", "parked.com", "moved.com"], _settings()
+        )
         == []
     )
 
 
-async def test_missing_probes_and_searches_are_reported() -> None:
+@pytest.mark.parametrize(
+    ("part", "gap"),
+    [("maps", "map:https://good.com/"), ("searches", "search:good.com")],
+)
+async def test_the_first_missing_answer_of_a_domain_is_reported(
+    part: str, gap: str
+) -> None:
+    thinner = (await _recorded_snapshot("good.com")).model_dump(mode="json")
+    thinner[part] = []
+
+    assert await coverage_gaps(_validate(thinner), ["good.com"], _settings()) == [gap]
+
+
+async def test_a_missing_probe_is_reported() -> None:
     snapshot = await _recorded_snapshot("good.com")
-    thinner = snapshot.model_dump(mode="json")
-    del thinner["searches"][1]
-    missing_query = ENRICHMENT_QUERIES[1][0].format(domain="good.com")
 
-    gaps = coverage_gaps(_validate(thinner), ["good.com"], _fingerprint())
-    assert gaps == [f"search:{missing_query}"]
+    assert await coverage_gaps(snapshot, ["new.com"], _settings()) == ["probe:new.com"]
 
-    unprobed = coverage_gaps(snapshot, ["new.com"], _fingerprint())
-    assert unprobed[0] == "probe:new.com"
-    assert len(unprobed) == 3
+
+async def test_a_recorded_failure_is_not_a_gap() -> None:
+    recorder = SnapshotRecorder()
+    await recorder.wrap_probe(_FakeProbe({"a.com": _ok_probe("")})).probe("a.com")
+    client = recorder.wrap_search(FakeSite(found=_tavily_error()))
+    with pytest.raises(UpstreamError):
+        await research_company(
+            client, "a.com", _ok_probe(""), _settings().research, ResearchTrace()
+        )
+
+    snapshot = _round_trip(recorder, _settings())
+
+    assert await coverage_gaps(snapshot, ["a.com"], _settings()) == []
 
 
 # --- U14-28: report fields ------------------------------------------------------------
@@ -617,7 +781,11 @@ async def test_run_eval_names_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
             reasoning_effort="low",
         )
     )
-    deps = _pipeline(settings, search=_PerDomainSearch(), probe=_FakeProbe())
+    deps = _pipeline(
+        settings,
+        search=_PerDomainSearch(),
+        probe=_FakeProbe({"good.com": _GOOD_HOME}),
+    )
 
     report = await run_eval(deps, _CASES[:1], source="replay", snapshot_sha256="b" * 64)
 
@@ -658,6 +826,8 @@ def _part(
             {
                 "query": f"{domain} overview",
                 "include_domains": [domain],
+                "depth": "basic",
+                "raw": True,
                 "result": {
                     "query": f"{domain} overview",
                     "documents": [],
@@ -665,6 +835,8 @@ def _part(
                 },
             }
         ],
+        maps=[],
+        extracts=[],
         fingerprint=_fingerprint(**fp).model_dump(mode="json"),
     )
     if selection is not None:
@@ -672,7 +844,7 @@ def _part(
     return _validate(data)
 
 
-def test_a_legacy_snapshot_without_a_selection_still_loads() -> None:
+def test_a_snapshot_without_a_selection_still_loads() -> None:
     assert _validate(_snapshot_dict()).selection is None
 
 
@@ -717,12 +889,32 @@ def test_merge_rejects_a_duplicate_search_on_its_own() -> None:
     clash = _validate(
         _snapshot_dict(
             probes=[],
+            maps=[],
+            extracts=[],
             searches=[s.model_dump(mode="json") for s in _part("a.com").searches],
         )
     )
 
     with pytest.raises(SnapshotMergeError, match=r"search 'a\.com overview'"):
         merge_snapshots([_part("a.com"), other, clash])
+
+
+@pytest.mark.parametrize(
+    ("part", "message"),
+    [
+        ("maps", r"map of https://example\.com/ "),
+        ("extracts", r"extract of https://example\.com/about "),
+    ],
+)
+def test_merge_unites_maps_and_extracts_and_rejects_duplicates(
+    part: str, message: str
+) -> None:
+    empty: dict[str, Any] = {"probes": [], "maps": [], "extracts": [], "searches": []}
+    only = _validate(_snapshot_dict(**(empty | {part: _snapshot_dict()[part]})))
+
+    assert getattr(merge_snapshots([_part("a.com"), only]), part) == getattr(only, part)
+    with pytest.raises(SnapshotMergeError, match=message):
+        merge_snapshots([only, only])
 
 
 def test_merge_rejects_other_retrieval_settings_and_names_them() -> None:
@@ -743,14 +935,29 @@ _REQUIRED_ENV = {
 }
 
 
+class _OrderPageSearch(FakeSearch):
+    """Finds an order page on the domain that is searched for."""
+
+    async def search(
+        self,
+        query: DiscoveryQuery | str,
+        *,
+        depth: SearchDepth,
+        raw: bool,
+        include_domains: Sequence[NormalizedDomain] = (),
+    ) -> SearchResult:
+        self.documents = [document(f"https://{query}/order", f"{_QUOTE} {_SENTINEL}")]
+        return await super().search(
+            query, depth=depth, raw=raw, include_domains=include_domains
+        )
+
+
 class _CliPipeline:
     """Replaces build_pipeline_deps; counts what would have cost money."""
 
     def __init__(self) -> None:
         self.builds = 0
-        self.search = FakeSearch(
-            [document("https://site0.com/order", f"{_QUOTE} {_SENTINEL}")]
-        )
+        self.search = _OrderPageSearch()
         self.probe = _FakeProbe()
 
     async def build(self, settings: Settings, **kwargs: Any) -> PipelineDeps:
@@ -842,7 +1049,10 @@ def test_record_then_replay(
     recorded = json.loads(captured.out)["report"]
     assert recorded["source"] == "record"
     assert recorded["snapshot_sha256"] is None
-    assert "wrote snapshot snap.json probes=30 searches=60 sha256=" in captured.err
+    assert (
+        "wrote snapshot snap.json probes=30 maps=30 extracts=0 searches=30 sha256="
+        in captured.err
+    )
     assert "source record" in captured.err
     assert not Path("snap.json.tmp").exists()
     paid = fake_pipeline.search.calls
@@ -855,7 +1065,7 @@ def test_record_then_replay(
     assert len(replayed["report"]["snapshot_sha256"]) == 64
     assert replayed["report"]["outcomes"] == recorded["outcomes"]
     assert replayed["verdict"]["verdict"] == "FAIL"
-    assert fake_pipeline.search.calls == paid == 60
+    assert fake_pipeline.search.calls == paid == 30
     assert len(fake_pipeline.probe.calls) == 30
     assert _SENTINEL not in captured.out + captured.err
 
@@ -926,13 +1136,13 @@ def test_replaying_with_other_retrieval_settings_exits_2(
 ) -> None:
     _recorded_file(capsys)
     monkeypatch.setenv("LEADGEN_TAVILY__MAX_RESULTS", "3")
-    monkeypatch.setenv("LEADGEN_PIPELINE__ENRICHMENT_QUERIES_PER_DOMAIN", "3")
+    monkeypatch.setenv("LEADGEN_RESEARCH__MAP_LIMIT", "10")
     get_settings.cache_clear()
 
     _assert_refused(
         fake_pipeline,
         capsys,
-        "snapshot does not match settings: enrichment_queries, tavily_max_results",
+        "snapshot does not match settings: map_limit, tavily_max_results",
     )
 
 
@@ -940,14 +1150,14 @@ def test_replaying_an_incomplete_snapshot_lists_ten_gaps(
     fake_pipeline: _CliPipeline, capsys: pytest.CaptureFixture[str]
 ) -> None:
     data = _recorded_file(capsys)
-    data["searches"] = data["searches"][-48:]
+    data["searches"] = data["searches"][12:]
     Path("snap.json").write_text(json.dumps(data), encoding="utf-8")
 
     _assert_refused(
         fake_pipeline,
         capsys,
         "does not cover the selected cases:",
-        "search:site0.com company overview services operations",
+        "search:site0.com",
         "... and 2 more",
     )
 
@@ -1044,7 +1254,7 @@ def test_domain_matches_after_normalization(
         "site0.com",
         "site1.com",
     ]
-    assert fake_pipeline.search.calls == 4
+    assert fake_pipeline.search.calls == 2
 
 
 def test_a_filtered_record_writes_only_the_selected_cases(
@@ -1055,7 +1265,10 @@ def test_a_filtered_record_writes_only_the_selected_cases(
     )
 
     captured = capsys.readouterr()
-    assert "wrote snapshot part.json probes=2 searches=4 sha256=" in captured.err
+    assert (
+        "wrote snapshot part.json probes=2 maps=2 extracts=0 searches=2 sha256="
+        in captured.err
+    )
     data = json.loads(Path("part.json").read_text(encoding="utf-8"))
     assert [p["domain"] for p in data["probes"]] == ["site1.com", "site3.com"]
     assert data["selection"] == ["site1.com", "site3.com"]
@@ -1151,7 +1364,7 @@ def test_combined_snapshots_must_cover_every_selected_case(
     )
 
     assert "the snapshots do not cover the selected cases:" in err
-    assert "search:site29.com" in err
+    assert "probe:site29.com" in err
 
 
 def test_a_filtered_replay_needs_only_the_selected_cases_covered(
@@ -1187,7 +1400,7 @@ def test_snapshots_recorded_with_other_settings_are_rejected(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     _record_part("a.json", _sites(0, 15), capsys)
-    monkeypatch.setenv("LEADGEN_PIPELINE__ENRICHMENT_QUERIES_PER_DOMAIN", "3")
+    monkeypatch.setenv("LEADGEN_RESEARCH__MAP_LIMIT", "10")
     get_settings.cache_clear()
     _record_part("b.json", _sites(15, 30), capsys)
 
@@ -1197,7 +1410,7 @@ def test_snapshots_recorded_with_other_settings_are_rejected(
 
     assert (
         "snapshots cannot be combined: snapshot 2 was recorded with other "
-        "settings: enrichment_queries" in err
+        "settings: map_limit" in err
     )
 
 
