@@ -375,7 +375,7 @@ async def test_the_model_reads_trimmed_pages_and_contacts_read_whole_ones() -> N
     context = evidence[0].context
     assert context.count("Brands") == 1
     assert GAP_MARKER in context
-    assert len(context) < 5000
+    assert len(context) < 9000
     texts = {str(d.url): d.text for d in assessment.site_documents}
     assert texts["https://acme.com/contact"] == f"{nav}Call us."
     assert 7900 <= len(texts["https://acme.com/about"]) <= 8000

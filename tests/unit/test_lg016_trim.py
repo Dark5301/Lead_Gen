@@ -141,7 +141,7 @@ def test_a_long_page_keeps_its_head_and_the_passages_that_matter() -> None:
 
     head, fax, hiring = _parts(trimmed)
     assert text.startswith(head)
-    assert 150 <= len(head) <= 200
+    assert len(head) > 200
     assert "Fax your purchase order to us." in fax
     assert "We are hiring order entry clerks." in hiring
     assert trimmed.endswith(f"\n{GAP_MARKER}")
@@ -160,6 +160,55 @@ def test_a_long_page_without_keywords_keeps_its_head() -> None:
 
     assert len(_parts(trimmed)) == 1
     assert trimmed.endswith(f"\n{GAP_MARKER}")
+
+
+def _trim_with_defaults(text: str) -> str:
+    cfg = ResearchConfig()
+    (trimmed,) = _trim(
+        text,
+        head=cfg.trim_head_chars,
+        window=cfg.trim_window_chars,
+        limit=cfg.trim_max_chars_per_page,
+    )
+    return trimmed
+
+
+def test_without_keywords_the_head_takes_the_whole_budget() -> None:
+    text = "\n".join(_filler(12, f"l{n}x") for n in range(300))[:15_000]
+    assert len(text) == 15_000
+
+    trimmed = _trim_with_defaults(text)
+
+    (head,) = _parts(trimmed)
+    assert text.startswith(f"{head}\n")
+    assert len(head) >= 7500
+    assert len(trimmed) <= 8000
+    assert trimmed.endswith(f"\n{GAP_MARKER}")
+
+
+def test_the_head_takes_what_a_late_window_leaves() -> None:
+    text = f"{_filler(2500, 'a')}\nFax your order to us.\n{_filler(100, 'b')}"
+
+    trimmed = _trim_with_defaults(text)
+
+    head, window = _parts(trimmed)
+    assert text.startswith(head)
+    assert len(head) > ResearchConfig().trim_head_chars
+    assert "Fax your order to us." in window
+    assert f"{head}\n{GAP_MARKER}\n{window}" in trimmed
+    assert 7800 <= len(trimmed) <= 8000
+
+
+def test_the_head_merges_with_the_windows_it_reaches() -> None:
+    text = f"{_filler(80, 'a')} fax {_filler(80, 'b')} rfq {_filler(1500, 'c')}"
+
+    (trimmed,) = _trim(text)
+
+    (head,) = _parts(trimmed)
+    assert text.startswith(f"{head} ")
+    assert "fax" in head
+    assert "rfq" in head
+    assert 980 <= len(trimmed) <= 1000
 
 
 def test_windows_stop_at_the_limit_in_page_order() -> None:
@@ -199,7 +248,8 @@ def test_keywords_are_whole_words(phrase: str, kept: bool) -> None:
 def test_text_without_spaces_is_still_cut() -> None:
     (trimmed,) = _trim("x" * 5000)
 
-    assert trimmed == f"{'x' * 200}\n{GAP_MARKER}"
+    assert trimmed == f"{'x' * 996}\n{GAP_MARKER}"
+    assert len(trimmed) == 1000
 
 
 def test_a_head_full_of_removed_lines_stays_within_the_limit() -> None:

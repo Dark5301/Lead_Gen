@@ -2,15 +2,16 @@
 Cut whole pages down to what the model should read (LG-016). Pure: no I/O.
 
 Menus and footers that repeat across a company's pages stay on the first of them
-only. A page that is still too long keeps its beginning and the passages around
-words that show how orders, quotes and accounts are handled. Every place where
-something was left out carries a line with GAP_MARKER, so no quote can join two
-passages that are not next to each other on the page.
+only. A page that is still too long keeps the passages around words that show how
+orders, quotes and accounts are handled, and as much of its beginning as still
+fits. Every place where something was left out carries a line with GAP_MARKER, so
+no quote can join two passages that are not next to each other on the page.
 
 The same input always gives the same output.
 """
 
 import re
+from bisect import bisect_right
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
@@ -185,6 +186,28 @@ def _size(parts: Sequence[str]) -> int:
     return len("\n".join(parts))
 
 
+def _extend_head(
+    page: _Page, spans: list[tuple[int, int]], *, reach: int, max_chars: int
+) -> list[tuple[int, int]]:
+    """``spans`` with the first one grown as far as ``max_chars`` allows."""
+    text = page.text
+
+    def grown(end: int) -> list[tuple[int, int]]:
+        return _merge(text, spans, (0, end))
+
+    def size(end: int) -> int:
+        return _size(_render(page, grown(end)))
+
+    # Close whole gaps first: reaching the next passage also saves a marker.
+    while len(spans) > 1 and size(spans[1][0]) <= max_chars:
+        spans = grown(spans[1][0])
+    low = spans[0][1]
+    high = spans[1][0] if len(spans) > 1 else len(text)
+    # Up to the next passage, a longer head never makes the result shorter.
+    end = low + bisect_right(range(low + 1, high), max_chars, key=size)
+    return grown(_snap_end(text, low, end, reach))
+
+
 def _trim_page(
     page: _Page, *, head_chars: int, window_chars: int, max_chars: int
 ) -> str:
@@ -197,17 +220,18 @@ def _trim_page(
     if _size(whole) <= max_chars:
         return "\n".join(whole)
 
-    spans = [(0, _snap_end(text, 1, head_chars, window_chars // 6))]
-    parts = _render(page, spans)
+    reach = window_chars // 6
+    spans = [(0, _snap_end(text, 1, head_chars, reach))]
     for match in _KEYWORD_RE.finditer(text):
         start, end = _window(text, match, window_chars)
         if spans[-1][0] <= start and end <= spans[-1][1]:
             continue
         wider = _merge(text, spans, (start, end))
-        longer = _render(page, wider)
-        if _size(longer) > max_chars:
+        if _size(_render(page, wider)) > max_chars:
             break
-        spans, parts = wider, longer
+        spans = wider
+    spans = _extend_head(page, spans, reach=reach, max_chars=max_chars)
+    parts = _render(page, spans)
     # Only a head full of cuts can still be too long.
     while len(parts) > 1 and _size(parts) > max_chars:
         parts = [*parts[: -2 if parts[-1] == GAP_MARKER else -1]]
