@@ -1,6 +1,7 @@
 """LG-013 U32: label validation, scoring (P1-P9), the cost guard and the CLI."""
 
 import json
+import re
 import tomllib
 from collections import Counter
 from collections.abc import Callable
@@ -360,6 +361,18 @@ def test_the_repository_labels_file_has_only_expected_keys() -> None:
         }
         for case in raw["case"]
     )
+
+
+def test_the_readme_records_24_labelled_domains() -> None:
+    readme = (_REPO / "eval" / "README.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"```sh\n(.*?)```", readme, flags=re.DOTALL)
+    (command,) = [b for b in blocks if "--record eval/snapshots/lg017" in b]
+
+    domains = re.findall(r"--domain (\S+)", command)
+
+    assert len(domains) == len(set(domains)) == 24
+    labelled = {c.domain for c in load_eval_set(_REPO / "eval" / "labels.toml").cases}
+    assert set(domains) <= labelled
 
 
 # --- scoring -----------------------------------------------------------------

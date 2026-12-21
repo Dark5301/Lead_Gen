@@ -7,6 +7,9 @@ Qdrant. It does spend Tavily and LLM requests, so run it on purpose, not in CI.
 It is a **pre-outreach gate**: do not use lead scores for outreach until a full
 run over reviewed cases returns `PASS`.
 
+The target is an independent industrial parts distributor with 20 to 250 employees
+and visible manual work.
+
 ## Run
 
 ```sh
@@ -14,7 +17,8 @@ docker compose run --rm -v ./eval:/eval:ro api leadgen eval run --labels /eval/l
 ```
 
 - Stdout holds one JSON document: `verdict` and `report` (per-case status,
-  `error_type`, score, first-party and total quote counts, `company_name`).
+  `error_type`, score, first-party and total quote counts, `company_name`,
+  `visible_employees`, `visible_locations`).
   Progress, errors and the research coverage table go to stderr.
 - Exit code 0 means `PASS`. Anything else (`FAIL`, `INCOMPLETE`, bad labels
   file) exits non-zero.
@@ -33,18 +37,40 @@ Each `[[case]]` has `domain`, `category`, `expected`, `reviewed`, `verified_on`
 and `note`. `expected_error_type` is required for `FAILED` and forbidden
 otherwise.
 
-| Category | Min cases | Expected | Error type |
-|---|---|---|---|
-| `positive_target` | 10 | `QUALIFIED` | |
-| `not_a_fit` | 4 | `NOT_QUALIFIED` | |
-| `parked` | 3 | `FAILED` | `ParkedDomain` |
-| `redirect` | 3 | `FAILED` | `DomainRedirected` |
-| `registered_agent_or_placeholder` | 3 | `NOT_QUALIFIED` | |
-| `directory` | 4 | `NOT_QUALIFIED` | |
-| `blog_media` | 3 | `NOT_QUALIFIED` | |
+| Category | Min cases | Expected | Error type | Meaning |
+|---|---|---|---|---|
+| `positive_target` | 10 | `QUALIFIED` | | independent distributor, 20-250 employees, visible manual work |
+| `mid_size` | 2 | `QUALIFIED` | | the same with 251-500 employees |
+| `too_big` | 5 | `NOT_QUALIFIED` | | over 500 employees |
+| `manufacturer` | 4 | `NOT_QUALIFIED` | | mainly sells what it makes |
+| `vendor` | 3 | `NOT_QUALIFIED` | | sells software, AI or automation |
+| `already_automated` | 2 | `NOT_QUALIFIED` | | quoting or ordering is already automated |
+| `not_a_fit` | 4 | `NOT_QUALIFIED` | | a real company of another kind |
+| `parked` | 3 | `FAILED` | `ParkedDomain` | a parked or for-sale page |
+| `redirect` | 3 | `FAILED` | `DomainRedirected` | sends visitors to another domain |
+| `registered_agent_or_placeholder` | 3 | `NOT_QUALIFIED` | | no real company behind the site |
+| `directory` | 4 | `NOT_QUALIFIED` | | lists other companies |
+| `blog_media` | 3 | `NOT_QUALIFIED` | | publishes articles |
 
 `NOT_QUALIFIED` means `DISQUALIFIED`, or `FAILED` with any error. The file needs
 at least 30 cases and every domain must be unique after normalization.
+
+### Company size
+
+Three optional fields say how big a company is:
+
+- `employees`: a whole number, at least 1;
+- `employees_year`: the year of that number, 2000 to 2100;
+- `size_source`: who says so, 5 to 300 characters.
+
+They come together or not at all. `positive_target`, `mid_size` and `too_big` require
+them, with `employees` inside the category's range. The limits are in
+`src/leadgen/domain/company_size.py`.
+
+### Who may change a label
+
+Labels change only on independent evidence about the company and with the operator's
+approval, never because of what the model answered. That includes the size fields.
 
 ### Reviewing
 
@@ -60,14 +86,39 @@ Sites change: a parked domain may be sold, a redirect removed. Re-check
 | ID | Criterion |
 |---|---|
 | P1 | Every `parked` and `redirect` case is `FAILED` with the expected `error_type`. |
-| P2 | No `positive_target` or `not_a_fit` case fails an identity check. |
-| P3 | Recall: `QUALIFIED` / `positive_target` >= 0.70. |
-| P4 | Precision: `positive_target` among `QUALIFIED` >= 0.80. |
+| P2 | No real company fails an identity check: `positive_target`, `mid_size`, `too_big`, `manufacturer`, `vendor`, `already_automated`, `not_a_fit`. |
+| P3 | Recall: `QUALIFIED` / `positive_target` >= 0.70 (11 of 15). |
+| P4 | Precision: `positive_target` among `QUALIFIED` >= 0.80. `mid_size` cases and excused `too_big` cases are left out. |
 | P5 | No `directory`, `registered_agent_or_placeholder` or `blog_media` case is `QUALIFIED`. |
 | P6 | At least 90% of the quotes on `QUALIFIED` cases are first-party. Needs a cited prompt (v2, v3 or v4). |
 | P7 | No `company_name` keeps a legal suffix. |
+| P8 | At most 1 `QUALIFIED` among `manufacturer`, `vendor` and `already_automated` together. |
+| P9 | No `too_big` case is `QUALIFIED` when its size was visible. |
 
-An empty group fails its criterion instead of passing silently.
+P1 to P4, P6, P8 and P9 fail when they have no cases to judge, instead of passing
+silently. P5 and P7 only look for bad cases, so they pass when there are none.
+
+### Visible size and excused cases
+
+Some large companies never state their size on the pages we read. The scoring cannot
+know it then, so the evaluation does not blame the scoring.
+
+For each case, a text check that does not use the model
+(`src/leadgen/utils/stated_size.py`) looks for the largest number next to an employee
+word or a location word on the company's own pages. The report keeps the two numbers
+as `visible_employees` and `visible_locations`, never the text.
+
+- A size is **visible** when `visible_employees` is over 500 or `visible_locations`
+  is 50 or more. A `QUALIFIED` `too_big` case then fails P9 and counts against P4.
+- Otherwise a `QUALIFIED` `too_big` case is **excused**: P4 and P9 ignore it and
+  `verdict.notes` lists it.
+
+The check reads digits only ("six locations" is not seen). It skips bare numbers that
+look like a year (1900 to 2099) or have five digits (a postcode), so "10000 employees"
+without a comma is not seen either.
+
+`verdict.notes` also lists each `mid_size` case that was not `QUALIFIED`. Notes never stop
+a `PASS`.
 
 ### Cost guard
 
@@ -89,7 +140,8 @@ totals. stderr prints the same as a table. It says which evidence the model got:
   `no_evidence`, `site_unreachable` and the estimated `tavily_credits`. In a replay
   the credits are what the recording cost; nothing is spent.
 
-It is informational: P1-P7 do not read it.
+It is informational: no criterion reads it. The table's `size` column shows the visible
+size, which P4 and P9 do read: `emp 9000`, `loc 200`, both, or `-`.
 
 ### Grounding errors (L5 amendment)
 
@@ -131,9 +183,14 @@ Postgres or Qdrant writes. Only LLM tokens are spent, and they still count
 against the daily `llm` budget.
 
 **Record once.** A full recording costs at most 5 Tavily credits per case that
-passes the identity checks: about 165 for the current 41 cases, usually much less.
-Raise `LEADGEN_BUDGET__TAVILY_DAILY` for that day if the cap is lower. The
-directory must exist; `--force` overwrites an existing file.
+passes the identity checks: 295 for the current 65 cases, of which 59 pass. It is
+usually much less: the 41 cases of LG-016 cost 57. The directory must exist;
+`--force` overwrites an existing file.
+
+`LEADGEN_BUDGET__TAVILY_DAILY` does not stop an evaluation. It only affects a running
+service when the evaluation shares its Redis: the credits then count against that
+service's daily cap. The procedure below uses a throwaway Redis, so nothing pauses and
+no cap needs raising.
 
 Snapshots recorded before LG-016 (schema 1) are refused: they hold two fixed
 searches per company, not the pages research reads now. Record them again.
@@ -211,3 +268,99 @@ report the per-case results and do not start outreach.
 
 `eval/snapshots/` holds page text from third-party sites. It is git-ignored and
 excluded from the Docker image.
+
+## Compare reports: how steady are the verdicts?
+
+The same model can answer differently on the same pages. `leadgen eval compare` reads
+two or more reports that `leadgen eval run` printed and counts how often that happened.
+It is free: no provider call, no database, no Redis. Like every `leadgen` command it
+does need valid settings (`.env`).
+
+```sh
+uv run leadgen eval compare eval-report-a.json eval-report-b.json > eval-report-compare.json
+```
+
+Stdout holds one JSON document, stderr a short table. Cases are matched by domain:
+
+- **Comparable**: in every report with the same `context_sha256`. The flip count and
+  rate, overall and per category, are over these cases only.
+- **Flip**: comparable, and the status is not the same in every report.
+- **ERROR in at least one report**: listed on its own, never a flip. An `ERROR` has no
+  `context_sha256`.
+- **Changed evidence**: the hashes differ or one is missing. Listed, never a flip.
+- **Decided without the model**: every run failed the case the same way before the
+  model was asked, for example a parked domain. Only counted.
+- **Only in some reports**: missing from at least one report.
+
+The category comes from the last report, and cases whose category differs between the
+reports are listed. Models and prompts may differ. Reports written before LG-016 are
+refused.
+
+Exit 0 means the comparison was made, even with flips. Exit 2 means fewer than two
+files, an unreadable file, or a file that is not an eval report.
+
+## LG-017 baseline
+
+Measures today's scoring (prompt `v4`) on the new labels. It is expected to `FAIL`.
+
+**1. Start a throwaway Redis**, so the credits are not counted by a running service.
+Every command below uses it.
+
+```sh
+docker run -d --rm --name leadgen-eval-redis -p 127.0.0.1:6390:6379 redis:7.4.2-alpine
+export LEADGEN_REDIS__URL=redis://127.0.0.1:6390/0
+export LEADGEN_QUALIFICATION__PROMPT_VERSION=v4
+```
+
+**2. Record only the 24 new cases**, with the same research settings as
+`lg016-2026-12-20.json` (the defaults: set no `LEADGEN_RESEARCH__*`). This costs at most
+120 Tavily credits. The exit code is 1, because a selection is never scored.
+
+```sh
+uv run leadgen eval run --labels eval/labels.toml \
+  --domain denali-industrial.com \
+  --domain dunlapindustrial.com \
+  --domain midlandtool.com \
+  --domain blackandco.com \
+  --domain inlandindustrial.ca \
+  --domain webersupply.com \
+  --domain gomahar.com \
+  --domain fd-supply.com \
+  --domain teamarg.com \
+  --domain bolt.com.au \
+  --domain unitedfasteners.com.au \
+  --domain divalsafety.com \
+  --domain mscdirect.com \
+  --domain mwcomponents.com \
+  --domain chicagorivet.com \
+  --domain southerngear.com \
+  --domain paxmachine.com \
+  --domain taylordevices.com \
+  --domain proton.ai \
+  --domain conexiom.com \
+  --domain prokeep.com \
+  --domain anglera.com \
+  --domain cintrasupply.com \
+  --domain boltdepot.com \
+  --record eval/snapshots/lg017-new.json > eval-report-lg017-record.json
+```
+
+**3. Replay both snapshots together, twice,** then compare the two reports. Only LLM
+requests are spent.
+
+```sh
+for run in a b; do
+  uv run leadgen eval run --labels eval/labels.toml \
+    --replay eval/snapshots/lg016-2026-12-20.json \
+    --replay eval/snapshots/lg017-new.json > eval-report-lg017-baseline-$run.json
+done
+uv run leadgen eval compare \
+  eval-report-lg017-baseline-a.json eval-report-lg017-baseline-b.json
+```
+
+**4. Clean up.**
+
+```sh
+docker stop leadgen-eval-redis
+unset LEADGEN_REDIS__URL LEADGEN_QUALIFICATION__PROMPT_VERSION
+```

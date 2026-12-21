@@ -412,6 +412,7 @@ data.
 | `leadgen contacts backfill [--run-id ID] [--min-score N] [--limit N] [--dry-run \| --yes]` | Searches for contacts on qualified leads that never had a search. |
 | `leadgen contacts purge [--dry-run]` | Deletes contacts older than `LEADGEN_CONTACTS__RETENTION_DAYS`. This also runs daily as `purge_contacts`. |
 | `leadgen eval run --labels <file> [--category C \| --limit N \| --domain D ...] [--record PATH \| --replay PATH[@SHA256] ...]` | Runs the evaluation suite (below). A selection (`--category`, `--limit`, `--domain`) is never scored. `--replay` can be repeated. `--dump-rejections DIR` writes one file per rejected answer for triage. |
+| `leadgen eval compare <report> <report> [<report> ...]` | Counts how often verdicts differ between eval reports on the same evidence. Free: it only reads the files. |
 
 ### Pre-outreach evaluation
 
@@ -434,9 +435,11 @@ docker compose run --rm -v ./eval:/eval:ro api \
   per-case cost guard makes the verdict `INCOMPLETE`. One exception: a single
   case per run whose answer fails the quote check after all retries is
   tolerated and counted as not qualified (see `eval/README.md`).
-- Pass criteria P1–P7 cover identity failures, recall ≥ 0.70, precision ≥ 0.80,
-  no qualified directories or placeholder sites, ≥ 90% first-party quotes, and
-  company names without legal suffixes.
+- Pass criteria P1–P9 cover identity failures, recall ≥ 0.70, precision ≥ 0.80,
+  no qualified directories or placeholder sites, ≥ 90% first-party quotes,
+  company names without legal suffixes, at most one qualified manufacturer,
+  vendor or already automated company, and no qualified company that visibly has
+  more than 500 employees or at least 50 locations.
 
 The labels schema, minimum case counts per category and review process are in
 [`eval/README.md`](eval/README.md).
