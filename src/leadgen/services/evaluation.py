@@ -42,8 +42,12 @@ from leadgen.domain.research import (
 )
 from leadgen.domain.schemas import (
     CITED_PROMPT_VERSIONS,
+    BusinessType,
     CompanyQualificationV2,
+    CompanyQualificationV5,
     NormalizedDomain,
+    RejectionReason,
+    StoredQualification,
 )
 from leadgen.services.assessment import (
     Assessment,
@@ -329,6 +333,12 @@ class CaseOutcome(_Model):
     # they state none (LG-017). Numbers only, never the text.
     visible_employees: int | None = None
     visible_locations: int | None = None
+    # What prompt v5 found; None for older prompts and older reports. The sizes are
+    # the checked counts only, never the quotes behind them.
+    business_type: BusinessType | None = None
+    stated_employees: int | None = None
+    stated_locations: int | None = None
+    rejection_reasons: tuple[RejectionReason, ...] | None = None
 
 
 class SnapshotRef(_Model):
@@ -458,6 +468,18 @@ def _visible_size(evidence: QualificationDeps | None) -> StatedSize:
     return stated_size(d.normalized_text for d in documents if d.is_first_party)
 
 
+def _v5_fields(q: StoredQualification) -> dict[str, object]:
+    if not isinstance(q, CompanyQualificationV5):
+        return {}
+    employees, locations = q.stated_employees, q.stated_locations
+    return {
+        "business_type": q.business_type,
+        "stated_employees": None if employees is None else employees.count,
+        "stated_locations": None if locations is None else locations.count,
+        "rejection_reasons": q.rejection_reasons,
+    }
+
+
 def _outcome_of(
     case: EvalCase,
     status: CaseStatus,
@@ -566,6 +588,7 @@ async def run_eval(
                         quotes_first_party=first_party,
                         company_name=q.company_name,
                         context_sha256=assessment.result.context_sha256,
+                        **_v5_fields(q),
                     )
                 )
 
@@ -608,7 +631,19 @@ def _size_text(outcome: CaseOutcome) -> str:
 
 def coverage_lines(report: EvalReport) -> list[str]:
     """The coverage of a run as a short table, one line per case, then totals."""
-    rows = [("domain", "home", "map", "search", "failed", "pages", "size", "result")]
+    rows = [
+        (
+            "domain",
+            "home",
+            "map",
+            "search",
+            "failed",
+            "pages",
+            "size",
+            "result",
+            "reasons",
+        )
+    ]
     for outcome in report.outcomes:
         case = outcome.coverage
         if case is None:
@@ -623,6 +658,7 @@ def coverage_lines(report: EvalReport) -> list[str]:
                 ",".join(case.page_types) or "-",
                 _size_text(outcome),
                 outcome.error_type or outcome.status,
+                ",".join(outcome.rejection_reasons or ()) or "-",
             )
         )
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]

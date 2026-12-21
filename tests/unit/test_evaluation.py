@@ -5,6 +5,7 @@ import re
 import tomllib
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import UpstreamError
 from leadgen.domain.schemas import (
     CompanyQualificationV2,
+    CompanyQualificationV5,
     NormalizedDomain,
     QualificationResult,
     SourceQuote,
@@ -1230,11 +1232,11 @@ def test_coverage_totals_and_table() -> None:
     }
     lines = coverage_lines(_report(outcomes, coverage=totals))
     assert [line.split() for line in lines[2:7]] == [
-        ["a.com", "yes", "-", "-", "2", "quote,contact", "-", "QUALIFIED"],
-        ["b.com", "-", "yes", "-", "-", "about", "-", "QUALIFIED"],
-        ["c.com", "-", "yes", "yes", "-", "-", "-", "NoEvidence"],
-        ["d.com", "-", "TimeoutError", "-", "-", "-", "-", "SiteUnreachable"],
-        ["e.com", "-", "-", "-", "-", "-", "-", "ParkedDomain"],
+        ["a.com", "yes", "-", "-", "2", "quote,contact", "-", "QUALIFIED", "-"],
+        ["b.com", "-", "yes", "-", "-", "about", "-", "QUALIFIED", "-"],
+        ["c.com", "-", "yes", "yes", "-", "-", "-", "NoEvidence", "-"],
+        ["d.com", "-", "TimeoutError", "-", "-", "-", "-", "SiteUnreachable", "-"],
+        ["e.com", "-", "-", "-", "-", "-", "-", "ParkedDomain", "-"],
     ]
     assert "friction_pages=1" in lines[7]
     assert "NoEvidence=1 SiteUnreachable=1 tavily_credits~5" in lines[9]
@@ -1260,8 +1262,57 @@ def test_the_coverage_table_shows_the_visible_size(
     header, row = coverage_lines(_report([outcome]))[1:3]
 
     start = header.index("size")
-    assert header[start:].split() == ["size", "result"]
+    assert header[start:].split() == ["size", "result", "reasons"]
     assert row[start : header.index("result")].strip() == shown
+
+
+def test_the_coverage_table_shows_the_rejection_reasons() -> None:
+    rejected = CaseOutcome.model_validate(
+        _covered("a.com").model_dump()
+        | {
+            "status": "DISQUALIFIED",
+            "rejection_reasons": ("manufacturer", "low_score"),
+        }
+    )
+
+    row = coverage_lines(_report([rejected]))[2]
+
+    assert row.split()[-2:] == ["DISQUALIFIED", "manufacturer,low_score"]
+
+
+async def test_a_v5_result_reports_its_type_sizes_and_reasons(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    quote = "PRIVATE-QUOTE 1,200 staff"
+    plain = _done(LeadStatus.DISQUALIFIED)
+    v5 = CompanyQualificationV5.model_validate(
+        plain.result.qualification.model_dump()
+        | {
+            "business_type": "manufacturer",
+            "stated_employees": {
+                "count": 1200,
+                "text": quote,
+                "url": "https://a.com/x",
+            },
+            "stated_locations": None,
+            "rejection_reasons": ["manufacturer", "too_big"],
+        }
+    )
+    done = replace(plain, result=plain.result.model_copy(update={"qualification": v5}))
+    _patch_assess(monkeypatch, lambda d: done if d == "a.com" else plain)
+
+    report = await run_eval(
+        _deps(), _cases(("a.com", "manufacturer"), ("b.com", "manufacturer"))
+    )
+
+    first, second = report.outcomes
+    assert first.business_type == "manufacturer"
+    assert (first.stated_employees, first.stated_locations) == (1200, None)
+    assert first.rejection_reasons == ("manufacturer", "too_big")
+    assert second.business_type is None
+    assert second.rejection_reasons is None
+    assert quote not in report.model_dump_json()
+    assert EvalReport.model_validate_json(report.model_dump_json()) == report
 
 
 def test_coverage_is_not_a_criterion() -> None:

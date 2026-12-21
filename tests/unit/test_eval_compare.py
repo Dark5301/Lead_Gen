@@ -306,6 +306,31 @@ def test_compare_prints_json_and_a_table_and_exits_0_with_flips(
     assert "decided without the model: 1" in captured.err
 
 
+def test_a_flip_shows_its_reasons_next_to_an_older_report(
+    reports: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The first file has none of the LG-017 S2 fields.
+    old = _write(reports / "old.json", _case("flip.com"))
+    new = _write(
+        reports / "new.json",
+        _case("flip.com", "DISQUALIFIED", 6)
+        | {
+            "business_type": "distributor",
+            "stated_employees": 900,
+            "stated_locations": None,
+            "rejection_reasons": ["too_big", "low_score"],
+        },
+    )
+
+    assert cli.main(["eval", "compare", old, new]) == 0
+
+    captured = capsys.readouterr()
+    (flip,) = EvalComparison.model_validate_json(captured.out).flips
+    assert flip.rejection_reasons == (None, ("too_big", "low_score"))
+    (row,) = [line for line in captured.err.splitlines() if "flip.com" in line]
+    assert row.split("  ")[-1].strip() == "DISQUALIFIED 6 (too_big, low_score)"
+
+
 def test_nothing_comparable_is_not_an_error(
     reports: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

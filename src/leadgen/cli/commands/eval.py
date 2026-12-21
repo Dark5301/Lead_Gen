@@ -33,7 +33,7 @@ from leadgen.cli.commands import (
     out,
 )
 from leadgen.config.settings import Settings
-from leadgen.domain.schemas import NormalizedDomain
+from leadgen.domain.schemas import NormalizedDomain, RejectionReason
 from leadgen.services.deps import build_pipeline_deps, close_pipeline_deps
 from leadgen.services.eval_compare import (
     ComparedCase,
@@ -352,14 +352,23 @@ def _rate_row(name: str, rate: FlipRate) -> tuple[str, ...]:
     return name, str(rate.comparable), str(rate.flips), share
 
 
+def _verdict_text(
+    status: str, score: int | None, reasons: tuple[RejectionReason, ...] | None
+) -> str:
+    text = status if score is None else f"{status} {score}"
+    return f"{text} ({', '.join(reasons)})" if reasons else text
+
+
 def _case_rows(cases: Iterable[ComparedCase]) -> list[tuple[str, ...]]:
     return [
         (
             case.domain,
             case.category,
             *(
-                status if score is None else f"{status} {score}"
-                for status, score in zip(case.statuses, case.scores, strict=True)
+                _verdict_text(*verdict)
+                for verdict in zip(
+                    case.statuses, case.scores, case.rejection_reasons, strict=True
+                )
             ),
         )
         for case in cases

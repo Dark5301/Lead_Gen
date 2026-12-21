@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict
 
-from leadgen.domain.schemas import NormalizedDomain
+from leadgen.domain.schemas import NormalizedDomain, RejectionReason
 from leadgen.services.evaluation import (
     CATEGORIES,
     CaseOutcome,
@@ -58,6 +58,8 @@ class ComparedCase(_Model):
     category: Category
     statuses: tuple[CaseStatus, ...]
     scores: tuple[int | None, ...]
+    # None for a report of a prompt without reasons, or written before LG-017 S2.
+    rejection_reasons: tuple[tuple[RejectionReason, ...] | None, ...]
 
 
 class PartialCase(_Model):
@@ -103,6 +105,7 @@ def _compared(outcomes: Sequence[CaseOutcome]) -> ComparedCase:
         category=last.category,
         statuses=tuple(o.status for o in outcomes),
         scores=tuple(o.score for o in outcomes),
+        rejection_reasons=tuple(o.rejection_reasons for o in outcomes),
     )
 
 
