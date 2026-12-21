@@ -146,6 +146,34 @@ After deploying, record the evaluation again before trusting scores for outreach
 old snapshots are refused, and a full recording costs at most about 165 credits
 (`eval/README.md`).
 
+### LG-017: switching to prompt v5
+
+Do this in two steps, never in one:
+
+1. **Deploy the code** with the prompt version unchanged. It adds migration `0007`, one
+   empty column on `leads`, so `deploy.sh` lists it and needs `--yes`. From now on new
+   runs skip the built-in block list, use discovery prompt v3 and mark possible
+   duplicates, whatever the qualification prompt.
+2. **Switch the prompt**, only after v5 returned `PASS` three times (`eval/README.md`,
+   "LG-017 v5"). In `~/Lead_Gen/.env` on the VM set
+
+   ```dotenv
+   LEADGEN_QUALIFICATION__PROMPT_VERSION=v5
+   ```
+
+   and recreate the services that read it:
+
+   ```bash
+   cd ~/Lead_Gen && docker compose -p lead_gen up -d api worker scheduler
+   ```
+
+**Going back.** Once v5 leads are stored, set the prompt version back to `v4` and recreate
+the services the same way. Do not roll the code back: older code cannot read v5 rows, so
+lists and lead pages would fail. Leads already judged by v5 keep their verdict.
+
+Old leads are neither re-scored nor marked as duplicates. They can be the original of a
+new duplicate.
+
 ## 3. Rollback
 
 ```bash

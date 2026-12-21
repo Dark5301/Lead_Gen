@@ -18,7 +18,8 @@ docker compose run --rm -v ./eval:/eval:ro api leadgen eval run --labels /eval/l
 
 - Stdout holds one JSON document: `verdict` and `report` (per-case status,
   `error_type`, score, first-party and total quote counts, `company_name`,
-  `visible_employees`, `visible_locations`).
+  `visible_employees`, `visible_locations`; with prompt v5 also `business_type`,
+  `stated_employees`, `stated_locations` and `rejection_reasons`).
   Progress, errors and the research coverage table go to stderr.
 - Exit code 0 means `PASS`. Anything else (`FAIL`, `INCOMPLETE`, bad labels
   file) exits non-zero.
@@ -90,7 +91,7 @@ Sites change: a parked domain may be sold, a redirect removed. Re-check
 | P3 | Recall: `QUALIFIED` / `positive_target` >= 0.70 (11 of 15). |
 | P4 | Precision: `positive_target` among `QUALIFIED` >= 0.80. `mid_size` cases and excused `too_big` cases are left out. |
 | P5 | No `directory`, `registered_agent_or_placeholder` or `blog_media` case is `QUALIFIED`. |
-| P6 | At least 90% of the quotes on `QUALIFIED` cases are first-party. Needs a cited prompt (v2, v3 or v4). |
+| P6 | At least 90% of the quotes on `QUALIFIED` cases are first-party. Needs a cited prompt (v2 to v5). |
 | P7 | No `company_name` keeps a legal suffix. |
 | P8 | At most 1 `QUALIFIED` among `manufacturer`, `vendor` and `already_automated` together. |
 | P9 | No `too_big` case is `QUALIFIED` when its size was visible. |
@@ -120,6 +121,35 @@ without a comma is not seen either.
 `verdict.notes` also lists each `mid_size` case that was not `QUALIFIED`. Notes never stop
 a `PASS`.
 
+### What prompt v5 adds
+
+v5 also asks what kind of company it is (`business_type`) and which size its own pages
+state. Python then decides, and gives every reason against a company:
+
+| `rejection_reasons` | When |
+|---|---|
+| `manufacturer` | it mainly sells what it makes |
+| `automation_vendor` | it sells automation |
+| `too_big` | over 500 stated employees; or no stated headcount and at least 50 stated locations |
+| `no_manual_work` | automation is required and none is needed |
+| `low_score` | the score is under the minimum |
+| `few_own_quotes` | too few quotes from its own pages |
+
+A lead is `QUALIFIED` exactly when there is no reason. The first three exist for v5 only.
+
+`stated_employees` and `stated_locations` count only when a quote with that number is
+verbatim on one of the company's own pages. "200 employees" does not count when the page
+only says "1,200 employees". A size that fails the check is "not stated"; it never costs
+another request and never fails the case.
+
+`visible_*` and `stated_*` are different on purpose. `visible_*` is the text check behind
+P4 and P9, which never rejects a company. `stated_*` is what the model reported and Python
+confirmed. P9 also counts a company as visibly too big when it states 300 employees **and**
+60 locations, which v5 keeps; no current case is like that.
+
+The evaluation does not use the block list (`src/leadgen/utils/blocked_domains.py`): it
+judges those companies itself.
+
 ### Cost guard
 
 The run stops with `INCOMPLETE` when the estimated Tavily credits exceed what
@@ -141,7 +171,8 @@ totals. stderr prints the same as a table. It says which evidence the model got:
   the credits are what the recording cost; nothing is spent.
 
 It is informational: no criterion reads it. The table's `size` column shows the visible
-size, which P4 and P9 do read: `emp 9000`, `loc 200`, both, or `-`.
+size, which P4 and P9 do read: `emp 9000`, `loc 200`, both, or `-`. The `reasons` column
+shows the rejection reasons of a v5 case.
 
 ### Grounding errors (L5 amendment)
 
@@ -259,8 +290,9 @@ the recorded ones (`LEADGEN_RESEARCH__*` except the timeouts, Tavily result coun
 and raw format, host probe on or off), or when the snapshot lacks data for a
 selected case. A change to the page picker's keywords can ask for pages that were
 not recorded; that shows up as missing data too. Settings applied after retrieval
-(`enrichment_max_documents`, `disqualifier_*`, `exclude_domains`,
-`min_source_quotes`, the score threshold) take effect on replay.
+(`enrichment_max_documents`, `disqualifier_*`, `min_source_quotes`, the score
+threshold) take effect on replay. `exclude_domains` never does: an evaluation, live or
+replayed, judges every case in the labels file.
 
 **Decide.** Choose the cheapest config that returns `PASS` on 2 of 2 replays;
 break ties on the larger P3 recall margin. If none passes, keep the threshold,
@@ -284,7 +316,8 @@ Stdout holds one JSON document, stderr a short table. Cases are matched by domai
 
 - **Comparable**: in every report with the same `context_sha256`. The flip count and
   rate, overall and per category, are over these cases only.
-- **Flip**: comparable, and the status is not the same in every report.
+- **Flip**: comparable, and the status is not the same in every report. The table shows
+  each report's rejection reasons next to the status, when it has any.
 - **ERROR in at least one report**: listed on its own, never a flip. An `ERROR` has no
   `context_sha256`.
 - **Changed evidence**: the hashes differ or one is missing. Listed, never a flip.
@@ -364,3 +397,42 @@ uv run leadgen eval compare \
 docker stop leadgen-eval-redis
 unset LEADGEN_REDIS__URL LEADGEN_QUALIFICATION__PROMPT_VERSION
 ```
+
+## LG-017 v5
+
+Decides whether prompt `v5` may go live. The evidence is already recorded, so no Tavily
+credit is spent. Three small distributors scored only 6 to 7 in the baseline
+(`blackandco.com`, `bolt.com.au`, `gomahar.com`): look at them first when P3 drops.
+
+**1. Use the same kind of throwaway Redis and the same model settings as the baseline.**
+
+```sh
+docker run -d --rm --name leadgen-eval-redis -p 127.0.0.1:6390:6379 redis:7.4.2-alpine
+export LEADGEN_REDIS__URL=redis://127.0.0.1:6390/0
+export LEADGEN_QUALIFICATION__PROMPT_VERSION=v5
+```
+
+**2. Replay both snapshots together three times,** then compare the three reports. The
+third replay stands in for the record run.
+
+```sh
+for run in a b c; do
+  uv run leadgen eval run --labels eval/labels.toml \
+    --replay eval/snapshots/lg016-2026-12-20.json \
+    --replay eval/snapshots/lg017-new.json > eval-report-v5-$run.json
+done
+uv run leadgen eval compare \
+  eval-report-v5-a.json eval-report-v5-b.json eval-report-v5-c.json
+```
+
+**3. Decide.**
+
+- Go live only when all three are `PASS` with the same `context_sha256` per case. `eval
+  compare` must list no changed evidence. The hashes are also those of the baseline
+  reports, so v4 and v5 can be compared directly.
+- A `FAIL` ends the attempt.
+- A run that is `INCOMPLETE` only because of grounding or provider errors may be
+  repeated, once in total.
+
+**4. Clean up** as in step 4 of the baseline. Going live is described in
+`docs/runbooks/gcp_vm.md`, "LG-017: switching to prompt v5".

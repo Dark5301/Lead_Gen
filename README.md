@@ -29,11 +29,12 @@ services that can scale to zero.
 
 | Capability | What it does |
 |---|---|
-| **Discovery** | A pydantic-ai discovery agent turns a run's brief into candidate company domains, using basic Tavily web searches. Domains on the configured exclusion list are dropped. |
+| **Discovery** | A pydantic-ai discovery agent turns a run's brief into candidate company domains, using basic Tavily web searches. Platforms, known giants, marketplaces, directories and automation vendors (`utils/blocked_domains.py`) and the configured exclusion list are dropped before any research. |
 | **Identity checks** | Before any paid search, a host probe rejects parked domains and domains that redirect elsewhere (`ParkedDomain`, `DomainRedirected`). |
 | **Company research** | The worker reads the company's homepage, picks at most five telling pages from its links (quote request, ordering, credit, careers, contact, about, integration) and fetches them with one Tavily Extract call. Tavily Map and one basic search step in only when the site gives too little. Pages are trimmed to the passages about orders, quotes and accounts, with a `[…]` line at every cut. `SiteUnreachable` and `NoEvidence` mark leads with nothing to read. |
-| **Enrichment & qualification** | A qualification agent scores each lead against the profile. Prompts are versioned (`agents/prompts/qualification_v{1,2}.md`). The default `v2` stores cited quotes and marks which ones are first-party. Leads that match configured disqualifier tokens are rejected. |
+| **Enrichment & qualification** | A qualification agent scores each lead against the profile. Prompts are versioned (`agents/prompts/qualification_v{1..5}.md`). The default is `v3`; every version since `v2` stores cited quotes and marks which ones are first-party. `v5` also records the business type and the size the company states, and Python rejects manufacturers, automation vendors and companies that are too big. Use it only after it passes the evaluation. Leads that match configured disqualifier tokens are rejected. |
 | **Semantic indexing** | `QUALIFIED` leads are embedded (OpenAI `text-embedding-3-small` by default) into Qdrant. Each collection records the model, dimension, distance and embedding host that built it, and the service will not start if those records don't match its settings. Postgres is the source of truth, so the index can always be rebuilt. |
+| **Possible duplicates** | A lead that qualifies is compared with earlier ones. Two of three signals (same phone, same name, a link to the other lead's domain) mark it as a possible duplicate. Both leads stay, but the automatic, paid contact search is skipped for the marked one; the operator can still start it. |
 | **Contact enrichment** *(optional, off by default)* | Hunter.io domain search and email verification with daily credit budgets, a cap on queued requests, and automatic purging after the retention period. Contact data never appears in logs, CLI output, error text or CSV exports. |
 | **Budgets** | Daily (UTC) meters for `tavily`, `llm`, `hunter_search` and `hunter_verify`, which can be capped, halted and resumed from the CLI. |
 | **Recovery** | A scheduled sweeper re-queues stale work. Because of this the queue keeps no result backend and no persisted retry schedule. |
@@ -63,7 +64,7 @@ Every `/v1` route needs the `X-API-Key` header. The health routes need no key.
 | `POST /v1/runs` · `GET /v1/runs` · `GET /v1/runs/{run_id}` | Launch a run (`202`), list runs, read one run. |
 | `GET /v1/leads` · `GET /v1/leads/{lead_id}` · `GET /v1/leads/{lead_id}/detail` | List leads, read a lead, read its full dossier. |
 | `GET /v1/leads/search?q=…` | Semantic search over the active Qdrant collection. |
-| `GET /v1/leads/export` | CSV export of lead columns only (capped by `LEADGEN_API__EXPORT_MAX_ROWS`). |
+| `GET /v1/leads/export` | CSV export of lead columns only, including business type, size, rejection reasons and the possible duplicate (capped by `LEADGEN_API__EXPORT_MAX_ROWS`). |
 | `GET · POST …/request · DELETE …/{contact_id}` under `/v1/leads/{lead_id}/contacts` | Read, request (`202`) or delete contacts. Only available when contacts are enabled. |
 | `GET /v1/meta` | Non-secret system facts: environment, version, models, active collection, contact settings and today's budget usage. |
 
@@ -147,7 +148,7 @@ Lead_Gen/
 ├── src/leadgen/
 │   ├── api/              # FastAPI app: health routes, v1 routers, X-API-Key security
 │   ├── agents/           # pydantic-ai discovery & qualification agents
-│   │   └── prompts/      #   versioned prompts (discovery_v1, qualification_v1/v2)
+│   │   └── prompts/      #   versioned prompts (discovery_v1..v3, qualification_v1..v5)
 │   ├── services/         # business logic: discovery, qualification, indexing, search,
 │   │                     #   contacts, budget, exports, evaluation, vector admin
 │   ├── workers/          # Taskiq broker, scheduler, stage runner, heartbeat
@@ -235,7 +236,7 @@ LEADGEN_APP__ENVIRONMENT=production              # production requires the API k
 LEADGEN_TELEMETRY__LOGFIRE_TOKEN=<logfire-token>
 LEADGEN_SWEEPER__INTERVAL_MINUTES=30             # 1, 2, 5, 10, 15, 30 or 60
 LEADGEN_QDRANT__COLLECTION_NAME=qualified_leads
-LEADGEN_QUALIFICATION__PROMPT_VERSION=v2
+LEADGEN_QUALIFICATION__PROMPT_VERSION=v3
 LEADGEN_PIPELINE__HOST_PROBE=true
 LEADGEN_LLM__MODEL=openai:gpt-4o-mini            # reasoning models (o*, gpt-5*): LEADGEN_LLM__TEMPERATURE=null
 LEADGEN_BUDGET__TAVILY_DAILY=null                # credits per UTC day; null = uncapped
@@ -409,7 +410,7 @@ data.
 | `leadgen index drop --collection <name> --confirm <name>` | Deletes a retired collection. It refuses the active collection, and the deletion cannot be undone. |
 | `leadgen budget show` | Shows today's (UTC) usage per meter. |
 | `leadgen budget halt\|resume --meter <tavily\|llm\|hunter_search\|hunter_verify>` | Stops spending on a meter for the rest of today, or lifts that halt. |
-| `leadgen contacts backfill [--run-id ID] [--min-score N] [--limit N] [--dry-run \| --yes]` | Searches for contacts on qualified leads that never had a search. |
+| `leadgen contacts backfill [--run-id ID] [--min-score N] [--limit N] [--dry-run \| --yes]` | Searches for contacts on qualified leads that never had a search. Skips possible duplicates. |
 | `leadgen contacts purge [--dry-run]` | Deletes contacts older than `LEADGEN_CONTACTS__RETENTION_DAYS`. This also runs daily as `purge_contacts`. |
 | `leadgen eval run --labels <file> [--category C \| --limit N \| --domain D ...] [--record PATH \| --replay PATH[@SHA256] ...]` | Runs the evaluation suite (below). A selection (`--category`, `--limit`, `--domain`) is never scored. `--replay` can be repeated. `--dump-rejections DIR` writes one file per rejected answer for triage. |
 | `leadgen eval compare <report> <report> [<report> ...]` | Counts how often verdicts differ between eval reports on the same evidence. Free: it only reads the files. |
