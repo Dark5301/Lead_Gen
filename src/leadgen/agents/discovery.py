@@ -15,8 +15,9 @@ from leadgen.config.settings import LLMConfig
 from leadgen.domain.schemas import DiscoveryPlan
 
 # v2 is v1 plus a section for follow-up rounds (LG-015); a first round reads the
-# same rules as v1 and gets the same run parameters.
-DISCOVERY_PROMPT_VERSION: Final = "v2"
+# same rules as v1 and gets the same run parameters. v3 aims at small independent
+# distributors (LG-017).
+DISCOVERY_PROMPT_VERSION: Final = "v3"
 
 _RUN_TAG_RE: Final = re.compile(r"(?i)<\s*(/?run_parameters)")
 

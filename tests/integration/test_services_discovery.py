@@ -248,6 +248,9 @@ async def test_discover_run_sector_filters_dedupes_caps_and_releases_db(
                     _doc("http://localhost/local"),
                     _doc("https://www.linkedin.com/company/foo"),
                     _doc("https://excluded.com/about"),
+                    # LG-017: on the block list, the second as a subdomain.
+                    _doc("https://www.grainger.com/category/hoses"),
+                    _doc("https://news.thomasnet.com/story"),
                     _doc("https://acme.com/pricing"),
                     _doc("https://blog.acme.com/post"),
                 ],

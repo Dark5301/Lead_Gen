@@ -33,6 +33,10 @@ _SHA256 = {
     "qualification_v4.md": (
         "d869cf921e2d9c1573c762fb837c342f24544e55f86c7544835dfb9d30a494c1"
     ),
+    # LG-017 S2 B4: aimed at small independent distributors.
+    "discovery_v3.md": (
+        "a62dce76b587bb16ebbccab0a06248b3c255588388d974b5ab22858a3b16385f"
+    ),
     # LG-017 S2 B1: business type and stated size.
     "qualification_v5.md": (
         "6b6637c5fd48ca5fe64e4f20da49c25804c73750710697200aa8e62080247033"
@@ -114,15 +118,15 @@ def test_qualification_v3_prompt_loads() -> None:
     assert len(data) == 6978
 
 
-def test_discovery_uses_v2_while_qualification_defaults_to_v3() -> None:
-    """LG-014 U14-3, moved to discovery v2 by LG-015 B1."""
-    assert DISCOVERY_PROMPT_VERSION == "v2"
+def test_discovery_uses_v3_and_qualification_defaults_to_v3() -> None:
+    """LG-014 U14-3, moved to discovery v2 by LG-015 B1 and to v3 by LG-017 S2 B4."""
+    assert DISCOVERY_PROMPT_VERSION == "v3"
     assert QualificationConfig().prompt_version == "v3"
     assert load_prompt("discovery", DISCOVERY_PROMPT_VERSION) == load_prompt(
-        "discovery", "v2"
+        "discovery", "v3"
     )
     with pytest.raises(FileNotFoundError):
-        load_prompt("discovery", "v3")
+        load_prompt("discovery", "v4")
 
 
 def test_discovery_v2_is_v1_plus_a_follow_up_section() -> None:
@@ -139,6 +143,14 @@ def test_discovery_v2_is_v1_plus_a_follow_up_section() -> None:
     )
     assert v2.isascii()
     assert "\r" not in v2
+
+
+def test_discovery_v3_keeps_the_follow_up_section_of_v2() -> None:
+    heading = "# Follow-up rounds"
+    v2 = load_prompt("discovery", "v2")
+    v3 = load_prompt("discovery", "v3")
+
+    assert v3.partition(heading)[1:] == v2.partition(heading)[1:]
 
 
 def test_qualification_v4_prompt_loads() -> None:

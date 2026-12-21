@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 from leadgen.clients.tavily import SourceDocument
 from leadgen.domain.schemas import NormalizedDomain
+from leadgen.utils.blocked_domains import BLOCKED_DOMAINS
 from leadgen.utils.domains import PLATFORM_DOMAINS, normalize_domain
 from leadgen.utils.text import normalize_for_compliance
 
@@ -16,8 +17,8 @@ def is_excluded(domain: str, excludes: Collection[str]) -> bool:
 
 
 def excluded_domains(configured: Collection[str]) -> frozenset[str]:
-    """Everything that can never be a lead: platforms and the configured list."""
-    return PLATFORM_DOMAINS | frozenset(configured)
+    """What can never be a lead: platforms, the block list and the configured list."""
+    return PLATFORM_DOMAINS | BLOCKED_DOMAINS | frozenset(configured)
 
 
 def _is_first_party(document: SourceDocument, lead_domain: NormalizedDomain) -> bool:

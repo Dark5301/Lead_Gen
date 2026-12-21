@@ -1,0 +1,115 @@
+"""
+Companies and sites that can never be a lead (LG-017). Pure data.
+
+These are real domains a search often returns: groups that are too big, shops,
+directories and automation vendors. They are dropped before any research credit is
+spent, and a seed of one is rejected. The evaluation does not use this list: it has to
+judge such companies itself.
+
+Kept apart from ``PLATFORM_DOMAINS``, which also decides which pages are researched.
+"""
+
+from typing import Final
+
+BLOCKED_DOMAINS: Final[frozenset[str]] = frozenset(
+    {
+        # Too big: over 500 employees or 50 locations, or owned by such a group.
+        "grainger.com",
+        "grainger.ca",
+        "zoro.com",
+        "motion.com",
+        "winsupplyinc.com",
+        "fastenal.com",
+        "airgas.com",
+        "coreandmain.com",
+        "whitecap.com",
+        "applied.com",
+        "mscdirect.com",
+        "vallen.com",
+        "dnow.com",
+        "fwwebb.com",
+        "graybar.com",
+        "ferguson.com",
+        "dxpe.com",
+        "lawsonproducts.com",
+        "distributionsolutionsgroup.com",
+        "hillmangroup.com",
+        "globalindustrial.com",
+        "bdiexpress.com",
+        "borderstates.com",
+        "kimballmidwest.com",
+        "rshughes.com",
+        "mceautomation.com",
+        "endries.com",
+        "tencarva.com",
+        "lggindustrial.com",
+        "mfcp.com",
+        "singerindustrial.com",
+        "wurthindustry.com",
+        "hosepower.com",
+        "tenaquip.com",
+        "gms.com",
+        "uline.com",
+        "mcmaster.com",
+        "wesco.com",
+        "rexelusa.com",
+        "hdsupply.com",
+        "rs-online.com",
+        "wajax.com",
+        "rubix.com",
+        "blackwoods.com.au",
+        # Marketplaces and consumer chains.
+        "amazon.com",
+        "amazon.ca",
+        "amazon.co.uk",
+        "amazon.com.au",
+        "ebay.com",
+        "walmart.com",
+        "homedepot.com",
+        "homedepot.ca",
+        "lowes.com",
+        "alibaba.com",
+        "aliexpress.com",
+        "made-in-china.com",
+        "indiamart.com",
+        "etsy.com",
+        "temu.com",
+        "harborfreight.com",
+        "screwfix.com",
+        "toolstation.com",
+        "bunnings.com.au",
+        # Directories, data sites and publishers.
+        "thomasnet.com",
+        "globalspec.com",
+        "iqsdirectory.com",
+        "industrynet.com",
+        "yellowpages.com",
+        "yellowpages.ca",
+        "superpages.com",
+        "yell.com",
+        "kompass.com",
+        "manta.com",
+        "dnb.com",
+        "mapquest.com",
+        "bbb.org",
+        "opencorporates.com",
+        "rocketreach.co",
+        "apollo.io",
+        "lusha.com",
+        "inddist.com",
+        "mdm.com",
+        "thefabricator.com",
+        "ibisworld.com",
+        "statista.com",
+        "prnewswire.com",
+        "businesswire.com",
+        "globenewswire.com",
+        # Automation vendors.
+        "proton.ai",
+        "conexiom.com",
+        "prokeep.com",
+        "anglera.com",
+    }
+)
+
+__all__ = ["BLOCKED_DOMAINS"]

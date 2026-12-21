@@ -200,7 +200,7 @@ async def test_each_prompt_version_gets_its_qualifier(
     try:
         assert type(deps.qualifier) is qualifier
         assert prompts_loaded == [
-            ("discovery", "v2"),
+            ("discovery", "v3"),
             ("qualification", version),
             ("site_people", "v1"),
         ]
