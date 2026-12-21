@@ -25,6 +25,7 @@ from leadgen.domain.research import (
 )
 from leadgen.domain.schemas import NormalizedDomain
 from leadgen.services.deps import SearchClient
+from leadgen.utils.domains import domains_of_urls
 from leadgen.utils.html_text import Link, read_html
 from leadgen.utils.page_picker import MAP_EXCLUDE_PATHS, PickedPage, pick_pages
 from leadgen.utils.text import truncate
@@ -55,7 +56,8 @@ class ResearchTrace:
     What research did for one company, filled in while it runs.
 
     The caller owns it, so it still tells the story when research raises. Holds
-    no page text and no link labels.
+    no page text and no link labels. Of the links it keeps only the domains, and
+    those are for the duplicate check alone: never report, log or trace them.
     """
 
     map_ran: bool = False
@@ -69,12 +71,17 @@ class ResearchTrace:
     # Set once the documents for the model are chosen.
     homepage_used: bool = False
     page_types: tuple[PageType, ...] = ()
+    # Registrable domains the homepage links to, the company's own included.
+    linked_domains: frozenset[NormalizedDomain] = field(
+        default_factory=frozenset, repr=False
+    )
     _homepage_key: str | None = field(default=None, repr=False)
     _types: dict[str, PageType] = field(default_factory=dict, repr=False)
 
     def found(self, homepage: Homepage | None, picked: Sequence[PickedPage]) -> None:
         if homepage is not None:
             self._homepage_key = url_key(str(homepage.document.url))
+            self.linked_domains = domains_of_urls(link.url for link in homepage.links)
         self._types = {url_key(page.url): page.type for page in picked}
 
     def used(self, urls: Iterable[str]) -> None:

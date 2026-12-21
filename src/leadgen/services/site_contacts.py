@@ -170,6 +170,17 @@ def _items(
     ]
 
 
+def _channel_items(
+    documents: Sequence[SourceDocument], domain: NormalizedDomain
+) -> list[SiteContactItem]:
+    """The company channels on the lead's own pages, not checked yet."""
+    pages = [(str(d.url), d.text) for d in documents]
+    return [
+        SiteContactItem(kind=c.kind, source_url=c.source_url, value=c.value)
+        for c in extract_channels(pages, domain)
+    ]
+
+
 def _checked(items: Sequence[SiteContactItem]) -> list[SiteContactItem]:
     """Drop each item the table would refuse, alone, so the rest still saves."""
     valid: list[SiteContactItem] = []
@@ -186,6 +197,13 @@ def _checked(items: Sequence[SiteContactItem]) -> list[SiteContactItem]:
             continue
         valid.append(item)
     return valid
+
+
+def own_phones(
+    documents: Sequence[SourceDocument], domain: NormalizedDomain
+) -> list[SiteContactItem]:
+    """The phone rows ``capture_site_contacts`` would save for these pages."""
+    return [i for i in _checked(_channel_items(documents, domain)) if i.kind == "phone"]
 
 
 def _item_email(item: SiteContactItem) -> str | None:
@@ -232,10 +250,7 @@ async def _capture(
     if not own:
         return 0, 0
 
-    channels = [
-        SiteContactItem(kind=c.kind, source_url=c.source_url, value=c.value)
-        for c in extract_channels([(str(d.url), d.text) for d in own], domain)
-    ]
+    channels = _channel_items(own, domain)
 
     people: list[GroundedPerson] = []
     try:
@@ -281,4 +296,5 @@ __all__ = [
     "GroundedPerson",
     "capture_site_contacts",
     "ground_people",
+    "own_phones",
 ]

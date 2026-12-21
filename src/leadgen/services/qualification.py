@@ -10,6 +10,12 @@ from leadgen.domain.errors import StaleStateError
 from leadgen.domain.schemas import ErrorLogEntry
 from leadgen.services.assessment import AssessmentFailed, assess_domain
 from leadgen.services.deps import PipelineDeps
+from leadgen.services.duplicates import (
+    find_signals,
+    lock_duplicates,
+    mark_if_duplicate,
+    save_phones,
+)
 from leadgen.services.site_contacts import capture_site_contacts
 
 
@@ -98,13 +104,38 @@ async def enrich_and_qualify(
     result = assessment.result
     outcome = result.outcome
 
+    # Found before the transaction: it reads every page of the lead.
+    signals = (
+        find_signals(
+            lead.domain,
+            result.qualification.company_name,
+            assessment.site_documents,
+            assessment.linked_domains,
+        )
+        if outcome == LeadStatus.QUALIFIED
+        else None
+    )
+
     contacts_required = False
     async with session_scope(deps.session_factory) as session:
+        # Taken before the verdict, so of two leads of one company that qualify
+        # together the second sees the first.
+        locked = signals is not None and await lock_duplicates(session, lead_id)
         try:
             await LeadRepository(session).record_qualification(lead_id, result)
         except StaleStateError:
             return _skipped(lead_id, agent_requests=assessment.agent_requests)
-        if outcome == LeadStatus.QUALIFIED and deps.contact_enricher is not None:
+        duplicate = False
+        if signals is not None:
+            if locked:
+                duplicate = await mark_if_duplicate(session, lead_id, signals)
+            await save_phones(session, lead_id, signals)
+        # A possible duplicate is marked or searched for, never both.
+        if (
+            outcome == LeadStatus.QUALIFIED
+            and not duplicate
+            and deps.contact_enricher is not None
+        ):
             contacts_required = await ContactRepository(session).request(lead_id)
 
     if outcome == LeadStatus.QUALIFIED:

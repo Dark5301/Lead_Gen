@@ -101,6 +101,8 @@ class ContactRepository:
     async def request(self, lead_id: uuid.UUID) -> bool:
         """
         Move NOT_REQUESTED to PENDING. Return False if nothing changed.
+
+        A possible duplicate is refused: only ``request_operator`` may search it.
         """
         _require_transition(
             ContactSearchStatus.NOT_REQUESTED, ContactSearchStatus.PENDING
@@ -111,6 +113,7 @@ class ContactRepository:
                 Lead.id == lead_id,
                 Lead.contacts_status == ContactSearchStatus.NOT_REQUESTED,
                 Lead.status.in_(_ELIGIBLE_LEAD_STATUSES),
+                Lead.duplicate_of.is_(None),
             )
             .values(
                 contacts_status=ContactSearchStatus.PENDING,
@@ -190,6 +193,8 @@ class ContactRepository:
     async def request_many(self, ids: Sequence[uuid.UUID]) -> list[uuid.UUID]:
         """
         Move many NOT_REQUESTED leads to PENDING. Return the ids that changed.
+
+        Possible duplicates are refused, as in ``request``.
         """
         if not ids:
             return []
@@ -202,6 +207,7 @@ class ContactRepository:
                 Lead.id.in_(list(ids)),
                 Lead.contacts_status == ContactSearchStatus.NOT_REQUESTED,
                 Lead.status.in_(_ELIGIBLE_LEAD_STATUSES),
+                Lead.duplicate_of.is_(None),
             )
             .values(
                 contacts_status=ContactSearchStatus.PENDING,
@@ -225,12 +231,15 @@ class ContactRepository:
     ) -> list[uuid.UUID]:
         """
         Eligible leads that never had a contact search, best score first.
+
+        Possible duplicates are left out, as in ``request``.
         """
         stmt: Select[uuid.UUID] = (
             select(Lead.id)
             .where(
                 Lead.contacts_status == ContactSearchStatus.NOT_REQUESTED,
                 Lead.status.in_(_ELIGIBLE_LEAD_STATUSES),
+                Lead.duplicate_of.is_(None),
             )
             .order_by(
                 Lead.ai_readiness_score.desc(),

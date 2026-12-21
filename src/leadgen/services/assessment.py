@@ -1,5 +1,5 @@
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from leadgen.agents.deps import QualificationDeps
 from leadgen.agents.qualification import (
@@ -55,6 +55,10 @@ class AssessmentDone:
     # The fetched pages on the lead's own domain, for its website contacts
     # (LG-015 B4). Nothing in the qualification reads them.
     site_documents: tuple[SourceDocument, ...] = ()
+    # Domains the homepage links to, for the duplicate check only (LG-017).
+    linked_domains: frozenset[NormalizedDomain] = field(
+        default_factory=frozenset, repr=False
+    )
 
 
 type Assessment = AssessmentFailed | AssessmentDone
@@ -274,4 +278,5 @@ async def assess_domain(
             for d in documents
             if normalize_domain(str(d.url)) == domain
         ),
+        linked_domains=trace.linked_domains,
     )

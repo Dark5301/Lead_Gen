@@ -229,6 +229,12 @@ class Lead(Base):
         SmallInteger, nullable=False, default=0, server_default="0"
     )
 
+    # Set when this looks like the same company as an older lead (LG-017). Its
+    # contact search is then never requested automatically.
+    duplicate_of: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("leads.id", ondelete="SET NULL"), index=True
+    )
+
     run: Mapped[Run | None] = relationship(back_populates="leads", lazy="raise")
 
     __table_args__ = (
@@ -278,6 +284,7 @@ class Lead(Base):
             "contacts_status = 'NOT_REQUESTED' OR qualification IS NOT NULL",
             name="contacts_requires_qualification",
         ),
+        CheckConstraint("duplicate_of <> id", name="duplicate_of_other"),
         Index(
             "ix_leads_contacts_status_contacts_updated_at",
             "contacts_status",

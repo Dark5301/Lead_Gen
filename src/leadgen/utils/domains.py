@@ -1,5 +1,6 @@
 import functools
 import ipaddress
+import re
 from collections.abc import Iterable
 from typing import Final
 from urllib.parse import urlsplit
@@ -10,6 +11,12 @@ from pydantic import TypeAdapter, ValidationError
 
 from leadgen.domain.schemas import MAX_RAW_DOMAIN_CHARS, NormalizedDomain
 from leadgen.utils.text import truncate
+
+# "www.example.com" in a URL, after an "@", or on its own; never the name before "@".
+_HOST_RE: Final = re.compile(
+    r"(?<![\w.-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+"
+    r"[A-Za-z][A-Za-z0-9-]{0,61}[A-Za-z0-9](?![\w@-])"
+)
 
 PLATFORM_DOMAINS: Final[frozenset[str]] = frozenset(
     {
@@ -118,6 +125,29 @@ def normalize_many(raws: Iterable[str]) -> tuple[list[NormalizedDomain], list[st
             rejected.append(truncate(raw, MAX_RAW_DOMAIN_CHARS))
 
     return accepted, rejected
+
+
+def _domains_of(hosts: Iterable[str]) -> frozenset[NormalizedDomain]:
+    found = (normalize_domain(host) for host in set(hosts))
+    return frozenset(domain for domain in found if domain is not None)
+
+
+def domains_of_urls(urls: Iterable[str]) -> frozenset[NormalizedDomain]:
+    """The registrable domains of absolute URLs; nothing else of them is kept."""
+    hosts: set[str] = set()
+    for url in urls:
+        try:
+            host = urlsplit(url).hostname
+        except ValueError:
+            continue
+        if host:
+            hosts.add(host)
+    return _domains_of(hosts)
+
+
+def domains_in_text(text: str) -> frozenset[NormalizedDomain]:
+    """The registrable domains of every web or email address written in ``text``."""
+    return _domains_of(m.group(0).lower() for m in _HOST_RE.finditer(text))
 
 
 def is_platform_domain(domain: NormalizedDomain) -> bool:
