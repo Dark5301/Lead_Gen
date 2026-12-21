@@ -58,6 +58,7 @@ from leadgen.services.eval_rejections import (
 )
 from leadgen.services.research import FALLBACK_SEARCH_DEPTH, ResearchTrace
 from leadgen.utils.domains import normalize_domain
+from leadgen.utils.stated_size import StatedSize, stated_size
 from leadgen.utils.text import strip_legal_suffix
 
 SCHEMA_VERSION: Final[int] = 1
@@ -302,6 +303,10 @@ class CaseOutcome(_Model):
     # validation after the retries (never carries a status code or a message).
     grounding_error: bool = False
     coverage: CaseCoverage | None = None
+    # The largest counts the first-party pages state in plain numbers; None when
+    # they state none (LG-017). Numbers only, never the text.
+    visible_employees: int | None = None
+    visible_locations: int | None = None
 
 
 class SnapshotRef(_Model):
@@ -425,8 +430,18 @@ async def _assess_case(
     return result, list(messages), (evidence[0] if evidence else None)
 
 
+def _visible_size(evidence: QualificationDeps | None) -> StatedSize:
+    """What the model could read about the size on the company's own pages."""
+    documents = () if evidence is None else evidence.documents
+    return stated_size(d.normalized_text for d in documents if d.is_first_party)
+
+
 def _outcome_of(
-    case: EvalCase, status: CaseStatus, trace: ResearchTrace, **fields: object
+    case: EvalCase,
+    status: CaseStatus,
+    trace: ResearchTrace,
+    size: StatedSize,
+    **fields: object,
 ) -> CaseOutcome:
     return CaseOutcome.model_validate(
         {
@@ -442,6 +457,8 @@ def _outcome_of(
             "quotes_first_party": 0,
             "company_name": None,
             "coverage": _coverage_of(trace),
+            "visible_employees": size.employees,
+            "visible_locations": size.locations,
         }
         | fields
     )
@@ -478,6 +495,7 @@ async def run_eval(
         trace = ResearchTrace()
         result, messages, evidence = await _assess_case(deps, case.domain, trace)
         credits += trace.credits
+        size = _visible_size(evidence)
         if isinstance(result, DomainError):
             # A provider failure says nothing about the domain; it is reported
             # as ERROR and keeps the verdict from passing.
@@ -493,6 +511,7 @@ async def run_eval(
                     case,
                     "ERROR",
                     trace,
+                    size,
                     error_type=type(result).__name__,
                     grounding_error=grounding,
                 )
@@ -501,7 +520,9 @@ async def run_eval(
             assessment = result
             if isinstance(assessment, AssessmentFailed):
                 outcomes.append(
-                    _outcome_of(case, "FAILED", trace, error_type=assessment.error_type)
+                    _outcome_of(
+                        case, "FAILED", trace, size, error_type=assessment.error_type
+                    )
                 )
             else:
                 requests += assessment.agent_requests
@@ -517,6 +538,7 @@ async def run_eval(
                         case,
                         status,
                         trace,
+                        size,
                         score=q.ai_readiness_score,
                         quotes_total=total,
                         quotes_first_party=first_party,

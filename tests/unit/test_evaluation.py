@@ -15,6 +15,7 @@ from pydantic import ValidationError
 import leadgen.cli.commands.eval as eval_command
 import leadgen.services.evaluation as evaluation
 from leadgen import cli
+from leadgen.agents.deps import QualificationDeps
 from leadgen.config.settings import ResearchConfig, get_settings
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import UpstreamError
@@ -48,6 +49,7 @@ from leadgen.services.evaluation import (
     score,
 )
 from leadgen.services.research import ResearchTrace
+from tests.support.pipeline import document
 
 _REPO = Path(__file__).parents[2]
 _NOTE = "Observed an operating site with a 2026 copyright."
@@ -826,6 +828,59 @@ async def test_run_eval_maps_each_assessment_to_an_outcome(
     # What each case's research spent, whatever came of it.
     assert report.tavily_credits == 8
     assert report.llm_requests == 2
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_run_eval_records_the_size_on_first_party_pages_only(
+    monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    evidence = QualificationDeps.from_documents(
+        domain="a.com",
+        documents=[
+            document("https://a.com/about", "Our 1,200 employees work hard."),
+            document("https://www.a.com/find", "Visit any of our 60 branches."),
+            document("https://news.test/a", "It has 9,000 employees, 700 stores."),
+        ],
+        min_source_quotes=1,
+    )
+
+    async def fake(
+        deps: PipelineDeps,
+        domain: NormalizedDomain,
+        *,
+        on_evidence: Callable[[QualificationDeps], None],
+        **_: object,
+    ) -> Assessment:
+        if domain == "b.com":
+            return AssessmentFailed("NoEvidence", "no usable documents")
+        on_evidence(evidence)
+        if fails:
+            raise UpstreamError(
+                service="llm", retryable=True, status_code=503, error_type="X"
+            )
+        return _done(LeadStatus.QUALIFIED)
+
+    monkeypatch.setattr(evaluation, "assess_domain", fake)
+
+    report = await run_eval(_deps(), _cases(("a.com", "too_big"), ("b.com", "vendor")))
+
+    seen, unseen = report.outcomes
+    assert seen.status == ("ERROR" if fails else "QUALIFIED")
+    assert (seen.visible_employees, seen.visible_locations) == (1200, 60)
+    assert (unseen.visible_employees, unseen.visible_locations) == (None, None)
+    # Numbers only: no page text in the report.
+    assert "work hard" not in report.model_dump_json()
+
+
+def test_a_report_written_before_lg017_still_parses() -> None:
+    old = _report(_good_outcomes()).model_dump(mode="json")
+    for outcome in old["outcomes"]:
+        del outcome["visible_employees"], outcome["visible_locations"]
+
+    parsed = EvalReport.model_validate_json(json.dumps(old))
+
+    assert parsed == _report(_good_outcomes())
+    assert parsed.outcomes[0].visible_employees is None
 
 
 async def test_run_eval_reports_a_provider_error_and_continues(
