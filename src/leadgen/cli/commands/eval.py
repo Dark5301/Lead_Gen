@@ -5,6 +5,10 @@ Writes nothing to Postgres or Qdrant. It spends Tavily and LLM requests, so it i
 a pre-outreach check, not something to run in CI. ``--record`` saves the probe and
 Tavily answers to one JSON file; ``--replay`` runs on that file again and spends
 only LLM requests.
+
+``leadgen eval compare`` reads reports that ``run`` printed and says how often
+their verdicts differ on the same evidence. It calls no provider and opens no
+database.
 """
 
 import argparse
@@ -13,6 +17,7 @@ import hashlib
 import os
 import re
 import tomllib
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
@@ -30,6 +35,13 @@ from leadgen.cli.commands import (
 from leadgen.config.settings import Settings
 from leadgen.domain.schemas import NormalizedDomain
 from leadgen.services.deps import build_pipeline_deps, close_pipeline_deps
+from leadgen.services.eval_compare import (
+    ComparedCase,
+    EvalComparison,
+    FlipRate,
+    ReportInput,
+    compare_reports,
+)
 from leadgen.services.eval_snapshot import (
     EvalSnapshot,
     SnapshotMergeError,
@@ -309,9 +321,134 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
     return EXIT_OK if verdict.verdict == "PASS" else EXIT_FAILED
 
 
+def _read_report(path_text: str) -> ReportInput | None:
+    """One printed report, or None after reporting why not."""
+    try:
+        raw = Path(path_text).read_bytes()
+    except OSError:
+        err(f"cannot read report {path_text}")
+        return None
+    try:
+        output = _Output.model_validate_json(raw)
+    except ValidationError:
+        # The path only: the file may hold anything.
+        err(f"{path_text} is not a report of this version's eval run")
+        return None
+    return ReportInput(
+        path=path_text, verdict=output.verdict.verdict, report=output.report
+    )
+
+
+def _table(rows: Sequence[Sequence[str]]) -> list[str]:
+    widths = [max(map(len, column)) for column in zip(*rows, strict=True)]
+    return [
+        "  " + "  ".join(c.ljust(w) for c, w in zip(row, widths, strict=True)).rstrip()
+        for row in rows
+    ]
+
+
+def _rate_row(name: str, rate: FlipRate) -> tuple[str, ...]:
+    share = "-" if rate.rate is None else f"{rate.rate:.0%}"
+    return name, str(rate.comparable), str(rate.flips), share
+
+
+def _case_rows(cases: Iterable[ComparedCase]) -> list[tuple[str, ...]]:
+    return [
+        (
+            case.domain,
+            case.category,
+            *(
+                status if score is None else f"{status} {score}"
+                for status, score in zip(case.statuses, case.scores, strict=True)
+            ),
+        )
+        for case in cases
+    ]
+
+
+def _comparison_lines(result: EvalComparison) -> list[str]:
+    lines = ["reports:"]
+    lines += _table(
+        [
+            ("#", "prompt", "model", "effort", "source", "verdict", "path"),
+            *(
+                (
+                    str(number),
+                    report.prompt_version,
+                    report.llm_model or "-",
+                    report.reasoning_effort or "-",
+                    report.source,
+                    report.verdict,
+                    report.path,
+                )
+                for number, report in enumerate(result.reports, start=1)
+            ),
+        ]
+    )
+    lines.append("same evidence:")
+    lines += _table(
+        [
+            ("category", "comparable", "flips", "rate"),
+            *(_rate_row(name, rate) for name, rate in result.by_category.items()),
+            _rate_row("all", result.overall),
+        ]
+    )
+    sections: list[tuple[str, list[tuple[str, ...]]]] = [
+        ("flips:", _case_rows(result.flips)),
+        ("ERROR in at least one report:", _case_rows(result.errors)),
+        ("changed evidence:", [(d,) for d in result.changed_evidence]),
+        (
+            "only in some reports:",
+            [
+                (c.domain, "missing from " + ", ".join(map(str, c.missing_from)))
+                for c in result.only_in_some
+            ],
+        ),
+        (
+            "category differs:",
+            [
+                (c.domain, *(k or "-" for k in c.categories))
+                for c in result.category_changes
+            ],
+        ),
+    ]
+    for heading, rows in sections:
+        if rows:
+            lines += [heading, *_table(rows)]
+    spread = result.largest_steady_spread
+    if spread is not None:
+        names = f" ({', '.join(spread.domains)})" if spread.domains else ""
+        lines.append(f"largest score spread without a flip: {spread.spread}{names}")
+    lines.append(f"decided without the model: {result.decided_without_model}")
+    return lines
+
+
+async def compare(args: argparse.Namespace, settings: Settings) -> int:
+    paths: list[str] = args.reports
+    if len(paths) < 2:
+        err("eval compare needs at least two reports")
+        return EXIT_USAGE
+    inputs: list[ReportInput] = []
+    for path in paths:
+        loaded = _read_report(path)
+        if loaded is None:
+            return EXIT_USAGE
+        inputs.append(loaded)
+
+    result = compare_reports(inputs)
+    for line in _comparison_lines(result):
+        err(line)
+    out(result.model_dump_json(indent=2))
+    return EXIT_OK
+
+
 def register(commands: Subparsers) -> None:
     parser = commands.add_parser(
-        "eval", help="score the real pipeline on labelled domains (spends API credits)"
+        "eval",
+        help=(
+            "score the real pipeline on labelled domains (run spends API credits; "
+            "compare is free)"
+        ),
     )
     actions = parser.add_subparsers(dest="action", required=True)
     runner = actions.add_parser("run", help="run the labelled cases and print a report")
@@ -358,3 +495,15 @@ def register(commands: Subparsers) -> None:
         ),
     )
     runner.set_defaults(handler=run)
+
+    comparer = actions.add_parser(
+        "compare",
+        help="how often verdicts differ between reports on the same evidence (free)",
+    )
+    comparer.add_argument(
+        "reports",
+        metavar="REPORT",
+        nargs="+",
+        help="a JSON report printed by eval run; give two or more",
+    )
+    comparer.set_defaults(handler=compare)
