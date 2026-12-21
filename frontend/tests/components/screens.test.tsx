@@ -14,7 +14,7 @@ import { json, mockBff, renderWithClient } from "./harness";
 const counts = { discovered: 0, enriching: 0, qualified: 0, disqualified: 0, indexed: 0, failed: 0 };
 
 describe("T9 leads table", () => {
-  it("has nine columns and opens a row without fetching contacts", async () => {
+  it("has ten columns and opens a row without fetching contacts", async () => {
     const calls = mockBff(() => json({}));
     const open = vi.fn();
     renderWithClient(
@@ -24,7 +24,7 @@ describe("T9 leads table", () => {
       />,
     );
 
-    expect(screen.getAllByRole("columnheader")).toHaveLength(9);
+    expect(screen.getAllByRole("columnheader")).toHaveLength(10);
     expect(screen.getByText("+2")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /acme\.com/ })).toHaveAttribute("href", "https://acme.com");
     await userEvent.click(screen.getByText("Acme"));

@@ -516,7 +516,10 @@ async def test_a_slow_capture_is_cut_off(
 
     assert outcome.status is LeadStatus.QUALIFIED
     await _assert_lead_untouched(session_factory, lead_id)
-    assert await _rows(session_factory, lead_id) == []
+    # LG-017: the phones were saved with the verdict, for the duplicate check. The
+    # capture itself added nothing.
+    rows = await _rows(session_factory, lead_id)
+    assert [(r.kind, r.value) for r in rows] == [("phone", "800-686-9540")]
 
 
 async def test_suppressed_emails_are_not_saved(

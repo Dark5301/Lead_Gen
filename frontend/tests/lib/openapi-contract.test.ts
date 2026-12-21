@@ -49,6 +49,7 @@ const objects: [string, z.ZodObject][] = [
   ["LeadRead", schemas.leadReadSchema],
   ["Page_LeadRead_", schemas.leadPageSchema],
   ["Page_RunListItem_", schemas.runPageSchema],
+  ["PossibleDuplicate", schemas.possibleDuplicateSchema],
   ["QualificationView", schemas.companyQualificationSchema],
   ["RunCreateResponse", schemas.runCreateResponseSchema],
   ["RunListItem", schemas.runListItemSchema],
@@ -61,6 +62,7 @@ const objects: [string, z.ZodObject][] = [
   ["SiteChannelRead", schemas.siteChannelSchema],
   ["SitePersonRead", schemas.sitePersonSchema],
   ["SourceQuoteView", schemas.sourceQuoteSchema],
+  ["StatedSizeQuote", schemas.statedSizeQuoteSchema],
   ["SystemMeta", schemas.systemMetaSchema],
   ["WebsiteContacts", schemas.websiteContactsSchema],
 ];
@@ -72,6 +74,9 @@ const enums: [string, readonly string[]][] = [
   ["ContactSeniority", schemas.senioritySchema.options],
   ["ContactVerificationStatus", schemas.verificationStatusSchema.options],
   ["ContactProvider", schemas.contactProviderSchema.options],
+  ["BusinessType", schemas.businessTypeSchema.options],
+  ["RejectionReason", schemas.rejectionReasonSchema.options],
+  ["SizeLabel", schemas.sizeLabelSchema.options],
 ];
 
 describe("T10 OpenAPI contract", () => {

@@ -711,8 +711,19 @@ def test_run_summary_mirrors_run_columns() -> None:
 
 def test_lead_models_only_use_existing_lead_columns() -> None:
     columns = {c.name for c in Lead.__table__.columns}
-    assert set(LeadRead.model_fields) <= columns
-    assert set(LeadDetail.model_fields) <= columns
+    # Worked out on read by services.leads (LG-017). Any other field that is not a
+    # column would always be missing from a stored lead.
+    derived = {
+        "business_type",
+        "size_label",
+        "stated_employees",
+        "stated_locations",
+        "rejection_reasons",
+        "possible_duplicate_of",
+    }
+    quotes = {"stated_employees_quote", "stated_locations_quote"}
+    assert set(LeadRead.model_fields) - columns == derived
+    assert set(LeadDetail.model_fields) - columns == derived | quotes
 
 
 def test_error_log_entry_matches_documented_contract() -> None:

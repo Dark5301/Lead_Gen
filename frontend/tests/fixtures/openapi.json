@@ -52,6 +52,16 @@
         "title": "BudgetUsage",
         "type": "object"
       },
+      "BusinessType": {
+        "enum": [
+          "distributor",
+          "manufacturer",
+          "automation_vendor",
+          "other",
+          "unclear"
+        ],
+        "type": "string"
+      },
       "ContactList": {
         "additionalProperties": false,
         "description": "The saved contacts of one lead: decision-makers in rank order, then what\nthe company's own website publishes.",
@@ -409,6 +419,16 @@
             "title": "Attempt Count",
             "type": "integer"
           },
+          "business_type": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BusinessType"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "contacts_status": {
             "$ref": "#/components/schemas/ContactSearchStatus"
           },
@@ -462,6 +482,16 @@
             ],
             "title": "Model Name"
           },
+          "possible_duplicate_of": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PossibleDuplicate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "prompt_version": {
             "anyOf": [
               {
@@ -486,6 +516,20 @@
               }
             ]
           },
+          "rejection_reasons": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RejectionReason"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rejection Reasons"
+          },
           "run_id": {
             "anyOf": [
               {
@@ -497,6 +541,58 @@
               }
             ],
             "title": "Run Id"
+          },
+          "size_label": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SizeLabel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stated_employees": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stated Employees"
+          },
+          "stated_employees_quote": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StatedSizeQuote"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stated_locations": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stated Locations"
+          },
+          "stated_locations_quote": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StatedSizeQuote"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "status": {
             "$ref": "#/components/schemas/LeadStatus"
@@ -543,6 +639,16 @@
             ],
             "title": "Ai Readiness Score"
           },
+          "business_type": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BusinessType"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "contacts_status": {
             "$ref": "#/components/schemas/ContactSearchStatus"
           },
@@ -575,6 +681,16 @@
             ],
             "title": "Indexed At"
           },
+          "possible_duplicate_of": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PossibleDuplicate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "qualification": {
             "anyOf": [
               {
@@ -584,6 +700,20 @@
                 "type": "null"
               }
             ]
+          },
+          "rejection_reasons": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RejectionReason"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rejection Reasons"
           },
           "run_id": {
             "anyOf": [
@@ -596,6 +726,38 @@
               }
             ],
             "title": "Run Id"
+          },
+          "size_label": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SizeLabel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stated_employees": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stated Employees"
+          },
+          "stated_locations": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stated Locations"
           },
           "status": {
             "$ref": "#/components/schemas/LeadStatus"
@@ -695,6 +857,30 @@
         "title": "Page[RunListItem]",
         "type": "object"
       },
+      "PossibleDuplicate": {
+        "additionalProperties": false,
+        "description": "The older lead that looks like the same company.",
+        "properties": {
+          "domain": {
+            "maxLength": 253,
+            "minLength": 4,
+            "pattern": "^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9-]{2,63}$",
+            "title": "Domain",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "domain"
+        ],
+        "title": "PossibleDuplicate",
+        "type": "object"
+      },
       "QualificationView": {
         "additionalProperties": false,
         "description": "A stored qualification of any prompt version, as the API shows it.",
@@ -764,6 +950,17 @@
         ],
         "title": "QualificationView",
         "type": "object"
+      },
+      "RejectionReason": {
+        "enum": [
+          "manufacturer",
+          "automation_vendor",
+          "too_big",
+          "no_manual_work",
+          "low_score",
+          "few_own_quotes"
+        ],
+        "type": "string"
       },
       "RunCreateResponse": {
         "additionalProperties": false,
@@ -1309,6 +1506,15 @@
         "title": "SitePersonRead",
         "type": "object"
       },
+      "SizeLabel": {
+        "enum": [
+          "too_big",
+          "larger_than_ideal",
+          "in_range",
+          "unknown"
+        ],
+        "type": "string"
+      },
       "SourceQuoteView": {
         "additionalProperties": false,
         "description": "A quote as the API shows it; ``url`` and ``is_first_party`` are null for v1.",
@@ -1346,6 +1552,30 @@
           "is_first_party"
         ],
         "title": "SourceQuoteView",
+        "type": "object"
+      },
+      "StatedSizeQuote": {
+        "additionalProperties": false,
+        "description": "The words on the company's own page behind a stated size.",
+        "properties": {
+          "text": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "url": {
+            "maxLength": 2048,
+            "pattern": "^https?://",
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "url"
+        ],
+        "title": "StatedSizeQuote",
         "type": "object"
       },
       "SystemMeta": {

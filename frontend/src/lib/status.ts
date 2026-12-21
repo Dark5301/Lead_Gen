@@ -19,11 +19,33 @@ export const VERIFICATION_STATUSES = ["valid", "catch_all", "invalid", "unknown"
 export const MATURITIES = ["Legacy", "Modern", "AI-Native"] as const;
 export const SENIORITIES = ["OWNER", "FOUNDER", "C_LEVEL", "VP", "HEAD", "DIRECTOR"] as const;
 
+// Prompt v5 (LG-017). The console never shows these codes, only words for them.
+export const BUSINESS_TYPES = ["distributor", "manufacturer", "automation_vendor", "other", "unclear"] as const;
+export const SIZE_LABELS = ["too_big", "larger_than_ideal", "in_range", "unknown"] as const;
+export const REJECTION_REASONS = [
+  "manufacturer",
+  "automation_vendor",
+  "too_big",
+  "no_manual_work",
+  "low_score",
+  "few_own_quotes",
+] as const;
+
+export type BusinessType = (typeof BUSINESS_TYPES)[number];
+export type RejectionReason = (typeof REJECTION_REASONS)[number];
 export type LeadStatus = (typeof LEAD_STATUSES)[number];
 export type RunStatus = (typeof RUN_STATUSES)[number];
 export type ContactStatus = (typeof CONTACT_STATUSES)[number];
 export type VerificationStatus = (typeof VERIFICATION_STATUSES)[number];
 export type Maturity = (typeof MATURITIES)[number];
+
+export const BUSINESS_TYPE_LABELS: Readonly<Record<BusinessType, string>> = {
+  distributor: "Distributor",
+  manufacturer: "Manufacturer",
+  automation_vendor: "Automation vendor",
+  other: "Another kind of company",
+  unclear: "Not clear from its pages",
+};
 
 export interface Token {
   readonly label: string;

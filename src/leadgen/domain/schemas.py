@@ -23,6 +23,7 @@ from pydantic import (
 )
 
 from leadgen.domain import site_contacts as site_limits
+from leadgen.domain.company_size import SizeLabel
 from leadgen.domain.contacts import (
     ContactProvider,
     ContactSearchStatus,
@@ -1438,6 +1439,20 @@ class RunCreateResponse(ApiResponse):
     rejected_inputs: Annotated[list[str], Field(max_length=MAX_SEED_DOMAINS)]
 
 
+class PossibleDuplicate(ApiResponse):
+    """The older lead that looks like the same company."""
+
+    id: uuid.UUID
+    domain: NormalizedDomain
+
+
+class StatedSizeQuote(ApiResponse):
+    """The words on the company's own page behind a stated size."""
+
+    text: QuoteText
+    url: SourceUrl
+
+
 class LeadRead(ApiResponse):
     """
     A standardized business card summarizing a single company lead.
@@ -1453,6 +1468,16 @@ class LeadRead(ApiResponse):
     updated_at: AwareDatetime
     indexed_at: AwareDatetime | None
     contacts_status: ContactSearchStatus
+
+    # Worked out on read by services.leads (LG-017), so they are not columns. All
+    # null for a lead judged by prompt v1 to v4, which is not the same as "unknown".
+    business_type: BusinessType | None = None
+    size_label: SizeLabel | None = None
+    stated_employees: int | None = None
+    stated_locations: int | None = None
+    # Empty when the lead passed.
+    rejection_reasons: list[RejectionReason] | None = None
+    possible_duplicate_of: PossibleDuplicate | None = None
 
     @field_validator("qualification")
     @classmethod
@@ -1488,6 +1513,9 @@ class LeadDetail(LeadRead):
         list[ErrorLogEntry],
         BeforeValidator(_keep_last_errors),
     ]
+
+    stated_employees_quote: StatedSizeQuote | None = None
+    stated_locations_quote: StatedSizeQuote | None = None
 
 
 class ContactCandidate(InternalContract):
@@ -1801,6 +1829,7 @@ __all__ = [
     "ModelName",
     "NormalizedDomain",
     "Page",
+    "PossibleDuplicate",
     "PromptVersion",
     "QualificationResult",
     "QualificationView",
@@ -1827,6 +1856,7 @@ __all__ = [
     "SourceQuoteView",
     "SourceUrl",
     "StatedSizeCitation",
+    "StatedSizeQuote",
     "StoredQualification",
     "StoredRunParams",
     "SystemMeta",

@@ -78,6 +78,12 @@ def test_column_order_is_fixed() -> None:
         "run_id",
         "created_at",
         "indexed_at",
+        "business_type",
+        "stated_employees",
+        "stated_locations",
+        "size_label",
+        "rejection_reasons",
+        "possible_duplicate_of",
     )
 
 
@@ -85,7 +91,7 @@ def test_byte_order_mark_and_crlf_line_ends() -> None:
     content = render_csv([])
 
     assert content.startswith(b"\xef\xbb\xbflead_id,domain,")
-    assert content.endswith(b"indexed_at\r\n")
+    assert content.endswith(b"possible_duplicate_of\r\n")
     assert content.count(b"\xef\xbb\xbf") == 1
 
 
@@ -108,6 +114,8 @@ def test_row_values_and_excluded_fields() -> None:
         "",
         _CREATED.isoformat(),
         "",
+        # LG-017: this lead was judged before prompt v5.
+        *[""] * 6,
     ]
     assert b"SECRET" not in content
 
@@ -142,6 +150,51 @@ def test_ordinary_text_is_not_prefixed() -> None:
     row = _parse(render_csv([_lead()]))[1]
 
     assert not any(cell.startswith("'") for cell in row)
+
+
+@pytest.mark.parametrize(
+    ("employees", "locations", "label"),
+    [
+        ("1200", None, "too_big"),
+        ("300", "60", "larger_than_ideal"),
+        ("120", None, "in_range"),
+        (None, "17", "unknown"),
+        (None, None, "unknown"),
+    ],
+)
+def test_a_v5_lead_fills_the_last_columns(
+    employees: str | None, locations: str | None, label: str
+) -> None:
+    lead = _lead(
+        business_type="manufacturer",
+        stated_employees=employees,
+        stated_locations=locations,
+        rejection_reasons='["manufacturer", "low_score"]',
+        possible_duplicate_of="epco.co",
+    )
+
+    row = _parse(render_csv([lead]))[1]
+
+    assert row[13:] == [
+        "manufacturer",
+        employees or "",
+        locations or "",
+        label,
+        "manufacturer | low_score",
+        "epco.co",
+    ]
+
+
+def test_the_new_cells_cannot_hold_a_formula_either() -> None:
+    lead = _lead(
+        business_type="=A1",
+        rejection_reasons='["=A1"]',
+        possible_duplicate_of="=A1",
+    )
+
+    row = _parse(render_csv([lead]))[1]
+
+    assert (row[13], row[17], row[18]) == ("'=A1", "'=A1", "'=A1")
 
 
 class _Rows:
@@ -183,10 +236,15 @@ async def test_the_export_query_reads_only_the_exported_values() -> None:
         "created_at",
         "indexed_at",
         *_QUALIFICATION_KEYS,
+        "business_type",
+        "rejection_reasons",
+        "stated_employees",
+        "stated_locations",
+        "possible_duplicate_of",
     ]
 
 
-def test_a_v2_qualification_exports_the_same_thirteen_columns() -> None:
+def test_a_v2_qualification_exports_the_same_columns() -> None:
     """LG-013 U34: v2 rows differ only in ``source_quotes``, which is not exported."""
     v2 = CompanyQualificationV2(
         company_name="Acme",
@@ -207,7 +265,7 @@ def test_a_v2_qualification_exports_the_same_thirteen_columns() -> None:
 
     header, row = _parse(render_csv([_lead(qualification=v2)]))
 
-    assert len(header) == len(CSV_COLUMNS) == 13
+    assert len(header) == len(CSV_COLUMNS) == 19
     assert header == list(CSV_COLUMNS)
     assert row[4] == "Acme"
     assert row[5] == "Legacy"

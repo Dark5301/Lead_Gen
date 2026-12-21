@@ -18,6 +18,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from leadgen.db.models import Lead
 from leadgen.domain.contacts import ContactSearchStatus
@@ -52,7 +53,11 @@ _EXPORTED_QUALIFICATION_KEYS: Final[tuple[str, ...]] = (
     "needs_automation",
     "pain_points_detected",
     "personalized_pitch_angle",
+    # Prompt v5 only (LG-017).
+    "business_type",
+    "rejection_reasons",
 )
+_EXPORTED_SIZES: Final[tuple[str, ...]] = ("stated_employees", "stated_locations")
 
 
 def _filtered[*Ts](
@@ -317,6 +322,13 @@ class LeadRepository:
 
         return list(result)
 
+    async def domains_by_id(self, ids: Collection[uuid.UUID]) -> dict[uuid.UUID, str]:
+        """The domains of these leads; no query when there are none."""
+        if not ids:
+            return {}
+        stmt = select(Lead.id, Lead.domain).where(Lead.id.in_(ids))
+        return {id_: domain for id_, domain in await self._session.execute(stmt)}
+
     async def existing_domains(self, domains: Sequence[str]) -> set[str]:
         """Return which of these normalized domains already have a lead."""
         if not domains:
@@ -386,6 +398,7 @@ class LeadRepository:
         Only the exported values are read: single keys are taken out of the
         qualification as text, and error logs never leave the database.
         """
+        original = aliased(Lead)
         stmt = _filtered(
             select(
                 Lead.id.label("lead_id"),
@@ -400,7 +413,14 @@ class LeadRepository:
                     Lead.qualification[key].astext.label(key)
                     for key in _EXPORTED_QUALIFICATION_KEYS
                 ),
+                # The checked count only, never the quote behind it.
+                *(
+                    Lead.qualification[key]["count"].astext.label(key)
+                    for key in _EXPORTED_SIZES
+                ),
+                original.domain.label("possible_duplicate_of"),
             )
+            .outerjoin(original, Lead.duplicate_of == original.id)
             .order_by(Lead.created_at.desc(), Lead.id.desc())
             .limit(limit),
             status=status,

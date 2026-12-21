@@ -9,6 +9,7 @@ from typing import Any, Final
 
 from leadgen.db.engine import session_scope
 from leadgen.db.repositories.leads import LeadRepository
+from leadgen.domain.company_size import size_label
 from leadgen.domain.schemas import PITCH_STATUSES, LeadExportParams
 from leadgen.services.deps import PipelineDeps
 
@@ -26,7 +27,15 @@ CSV_COLUMNS: Final[tuple[str, ...]] = (
     "run_id",
     "created_at",
     "indexed_at",
+    # LG-017; empty for a lead judged by prompt v1 to v4.
+    "business_type",
+    "stated_employees",
+    "stated_locations",
+    "size_label",
+    "rejection_reasons",
+    "possible_duplicate_of",
 )
+# Between the values of a cell that holds a list.
 PAIN_POINT_SEPARATOR: Final[str] = " | "
 # A spreadsheet may run a cell that starts with one of these as a formula.
 _FORMULA_PREFIXES: Final[tuple[str, ...]] = ("=", "+", "-", "@", "\t", "\r")
@@ -48,10 +57,21 @@ def _text(value: object) -> str:
     return "" if value is None else str(value)
 
 
-def _pain_points(raw: str | None) -> str:
+def _joined(raw: str | None) -> str:
     """``raw`` is the JSON array as Postgres returns it, in text form."""
     points = [] if raw is None else json.loads(raw) or []
     return PAIN_POINT_SEPARATOR.join(str(point) for point in points)
+
+
+def _size_label(lead: Mapping[str, Any]) -> str | None:
+    if lead.get("business_type") is None:
+        # Not judged by prompt v5, which is not the same as "unknown".
+        return None
+    employees, locations = (
+        None if (raw := lead.get(key)) is None else int(raw)
+        for key in ("stated_employees", "stated_locations")
+    )
+    return size_label(employees, locations)
 
 
 def _row(lead: Mapping[str, Any]) -> list[str]:
@@ -69,12 +89,18 @@ def _row(lead: Mapping[str, Any]) -> list[str]:
         lead["estimated_tech_maturity"],
         # Already "true" or "false": Postgres returned the value as text.
         lead["needs_automation"],
-        _pain_points(lead["pain_points_detected"]),
+        _joined(lead["pain_points_detected"]),
         pitch,
         lead["contacts_status"].value,
         lead["run_id"],
         lead["created_at"].isoformat(),
         None if indexed_at is None else indexed_at.isoformat(),
+        lead.get("business_type"),
+        lead.get("stated_employees"),
+        lead.get("stated_locations"),
+        _size_label(lead),
+        _joined(lead.get("rejection_reasons")),
+        lead.get("possible_duplicate_of"),
     )
     return [_safe_cell(_text(value)) for value in values]
 

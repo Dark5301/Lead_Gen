@@ -29,10 +29,18 @@ export const lead: LeadDetail = {
   updated_at: NOW,
   indexed_at: NOW,
   contacts_status: "FOUND",
+  business_type: null,
+  size_label: null,
+  stated_employees: null,
+  stated_locations: null,
+  rejection_reasons: null,
+  possible_duplicate_of: null,
   attempt_count: 1,
   prompt_version: "v1",
   model_name: "openai:gpt-4o-mini",
   error_logs: [],
+  stated_employees_quote: null,
+  stated_locations_quote: null,
 };
 
 export const EMPTY_WEBSITE: WebsiteContacts = { channels: [], people: [] };

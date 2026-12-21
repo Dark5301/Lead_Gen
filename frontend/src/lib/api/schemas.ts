@@ -4,11 +4,14 @@
  */
 import { z } from "zod";
 import {
+  BUSINESS_TYPES,
   CONTACT_STATUSES,
   LEAD_STATUSES,
   MATURITIES,
+  REJECTION_REASONS,
   RUN_STATUSES,
   SENIORITIES,
+  SIZE_LABELS,
   VERIFICATION_STATUSES,
 } from "@/lib/status";
 
@@ -23,6 +26,9 @@ export const runStatusSchema = z.enum(RUN_STATUSES);
 export const contactStatusSchema = z.enum(CONTACT_STATUSES);
 export const verificationStatusSchema = z.enum(VERIFICATION_STATUSES);
 export const senioritySchema = z.enum(SENIORITIES);
+export const businessTypeSchema = z.enum(BUSINESS_TYPES);
+export const sizeLabelSchema = z.enum(SIZE_LABELS);
+export const rejectionReasonSchema = z.enum(REJECTION_REASONS);
 export const contactProviderSchema = z.enum(["hunter"]);
 
 export const sourceQuoteSchema = z.object({
@@ -121,6 +127,10 @@ export const runCreateResponseSchema = z.object({
   rejected_inputs: z.array(z.string()),
 });
 
+export const possibleDuplicateSchema = z.object({ id, domain: z.string() });
+
+export const statedSizeQuoteSchema = z.object({ text: z.string(), url: z.string() });
+
 export const leadReadSchema = z.object({
   id,
   run_id: id.nullable(),
@@ -132,6 +142,13 @@ export const leadReadSchema = z.object({
   updated_at: timestamp,
   indexed_at: timestamp.nullable(),
   contacts_status: contactStatusSchema,
+  // null for a lead judged by prompt v1 to v4 (LG-017).
+  business_type: businessTypeSchema.nullable(),
+  size_label: sizeLabelSchema.nullable(),
+  stated_employees: z.number().int().nullable(),
+  stated_locations: z.number().int().nullable(),
+  rejection_reasons: z.array(rejectionReasonSchema).nullable(),
+  possible_duplicate_of: possibleDuplicateSchema.nullable(),
 });
 
 export const leadDetailSchema = leadReadSchema.extend({
@@ -139,6 +156,8 @@ export const leadDetailSchema = leadReadSchema.extend({
   prompt_version: z.string().nullable(),
   model_name: z.string().nullable(),
   error_logs: z.array(errorLogEntrySchema),
+  stated_employees_quote: statedSizeQuoteSchema.nullable(),
+  stated_locations_quote: statedSizeQuoteSchema.nullable(),
 });
 
 export const contactReadSchema = z.object({

@@ -1,11 +1,13 @@
 "use client";
 
 import { ExternalLink } from "lucide-react";
+import { DuplicateLink } from "@/components/common/duplicate-link";
 import { ContactStatusBadge, LeadStatusBadge, MaturityBadge, ScoreBadge } from "@/components/common/status-badges";
 import { ErrorState, RowSkeletons, errorMessage } from "@/components/common/states";
 import { useLeadDetail, useSystem } from "@/lib/api/queries";
 import type { LeadDetail } from "@/lib/api/schemas";
 import { domainHref, formatDateTime } from "@/lib/format";
+import { CompanySection, RejectionReasons } from "./company-section";
 import { ContactsPanel } from "./contacts-panel";
 import { ErrorLogs } from "./error-logs";
 import { PainPoints, PitchCard, Reasoning, SourceQuotes } from "./qualification-sections";
@@ -23,6 +25,7 @@ function Header({ lead }: { lead: LeadDetail }) {
       ) : (
         <p className="font-mono text-[13px]">{lead.domain}</p>
       )}
+      <DuplicateLink duplicate={lead.possible_duplicate_of} className="block text-sm" />
       <div className="flex flex-wrap items-center gap-2">
         <LeadStatusBadge status={lead.status} />
         <ScoreBadge score={lead.ai_readiness_score} />
@@ -53,6 +56,8 @@ export function LeadDossier({ leadId }: { leadId: string }) {
   return (
     <article className="space-y-4">
       <Header lead={lead} />
+      <RejectionReasons lead={lead} />
+      <CompanySection lead={lead} />
       {qualification ? (
         <>
           {qualification.personalized_pitch_angle !== null ? (
@@ -69,6 +74,7 @@ export function LeadDossier({ leadId }: { leadId: string }) {
         leadId={leadId}
         leadStatus={lead.status}
         contactsEnabled={system?.meta?.contacts_enabled ?? null}
+        duplicateOf={lead.possible_duplicate_of?.domain ?? null}
       />
       <ErrorLogs entries={lead.error_logs} />
     </article>

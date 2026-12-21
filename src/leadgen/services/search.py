@@ -3,6 +3,7 @@ from leadgen.db.repositories.leads import LeadRepository
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.schemas import LeadRead, LeadSearchParams
 from leadgen.services.deps import PipelineDeps
+from leadgen.services.leads import lead_views
 
 
 async def search_leads(
@@ -21,13 +22,6 @@ async def search_leads(
 
     async with session_scope(deps.session_factory) as session:
         leads = await LeadRepository(session).get_many([h.lead_id for h in hits])
-
-    by_id = {lead.id: lead for lead in leads}
-    results: list[LeadRead] = []
-    for hit in hits:
-        lead = by_id.get(hit.lead_id)
-        if lead is None or lead.status != LeadStatus.INDEXED:
-            continue
-        results.append(LeadRead.model_validate(lead))
-
-    return results
+        by_id = {lead.id: lead for lead in leads if lead.status == LeadStatus.INDEXED}
+        found = [by_id[hit.lead_id] for hit in hits if hit.lead_id in by_id]
+        return await lead_views(session, LeadRead, found)

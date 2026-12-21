@@ -52,9 +52,11 @@ interface ContactsPanelProps {
   leadId: string;
   leadStatus: LeadStatus;
   contactsEnabled: boolean | null;
+  /** The domain this lead is a possible duplicate of. */
+  duplicateOf?: string | null;
 }
 
-export function ContactsPanel({ leadId, leadStatus, contactsEnabled }: ContactsPanelProps) {
+export function ContactsPanel({ leadId, leadStatus, contactsEnabled, duplicateOf = null }: ContactsPanelProps) {
   const client = useQueryClient();
   const { query, capped, restart } = useContacts(leadId);
   const request = useRequestContacts(leadId);
@@ -134,7 +136,16 @@ export function ContactsPanel({ leadId, leadStatus, contactsEnabled }: ContactsP
     }
     switch (data.contacts_status) {
       case "NOT_REQUESTED":
-        return action("Find decision-makers");
+        return duplicateOf === null ? (
+          action("Find decision-makers")
+        ) : (
+          <div className="space-y-2">
+            <p>
+              The automatic search was skipped to save credits: this looks like the same company as {duplicateOf}.
+            </p>
+            {action("Find decision-makers")}
+          </div>
+        );
       case "NONE_FOUND":
       case "FAILED":
         return (
