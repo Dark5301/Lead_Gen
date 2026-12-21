@@ -28,6 +28,7 @@ from leadgen.domain.company_size import (
     MAX_EMPLOYEES,
     TARGET_MAX_EMPLOYEES,
     TARGET_MIN_EMPLOYEES,
+    TOO_BIG_LOCATIONS,
 )
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import DomainError, UpstreamError
@@ -84,7 +85,7 @@ type IdentityError = Literal[
 ]
 type CaseStatus = Literal["QUALIFIED", "DISQUALIFIED", "FAILED", "ERROR"]
 type VerdictName = Literal["PASS", "FAIL", "INCOMPLETE"]
-type CriterionId = Literal["P1", "P2", "P3", "P4", "P5", "P6", "P7"]
+type CriterionId = Literal["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9"]
 type EvalSource = Literal["live", "record", "replay"]
 
 CATEGORIES: Final[tuple[Category, ...]] = (
@@ -146,9 +147,30 @@ IDENTITY_ERRORS: Final[frozenset[str]] = frozenset(
     {"DomainRedirected", "ParkedDomain", "DomainUnresolvable", "UnsafeAddress"}
 )
 
+# Real companies: an identity check must never fail one (P2).
+_REAL_COMPANIES: Final[tuple[Category, ...]] = (
+    "positive_target",
+    "mid_size",
+    "too_big",
+    "manufacturer",
+    "vendor",
+    "already_automated",
+    "not_a_fit",
+)
+# The wrong kind of company, whatever its size (P8).
+_WRONG_KINDS: Final[tuple[Category, ...]] = (
+    "manufacturer",
+    "vendor",
+    "already_automated",
+)
+
 RECALL_MIN: Final[float] = 0.70
 PRECISION_MIN: Final[float] = 0.80
 FIRST_PARTY_MIN: Final[float] = 0.90
+# P8: QUALIFIED cases tolerated among _WRONG_KINDS together.
+WRONG_KINDS_MAX: Final[int] = 1
+# P9: QUALIFIED too_big cases tolerated when their size was visible.
+VISIBLE_GIANTS_MAX: Final[int] = 0
 
 # L5 amendment (LG-014-F1/S2): one answer the output validation rejects after the
 # retries is tolerated per run. It stays a miss for P3 and P4 (it is never
@@ -572,9 +594,21 @@ async def run_eval(
     )
 
 
+def _size_text(outcome: CaseOutcome) -> str:
+    parts = [
+        f"{label} {number}"
+        for label, number in (
+            ("emp", outcome.visible_employees),
+            ("loc", outcome.visible_locations),
+        )
+        if number is not None
+    ]
+    return ", ".join(parts) or "-"
+
+
 def coverage_lines(report: EvalReport) -> list[str]:
     """The coverage of a run as a short table, one line per case, then totals."""
-    rows = [("domain", "home", "map", "search", "failed", "pages", "result")]
+    rows = [("domain", "home", "map", "search", "failed", "pages", "size", "result")]
     for outcome in report.outcomes:
         case = outcome.coverage
         if case is None:
@@ -587,6 +621,7 @@ def coverage_lines(report: EvalReport) -> list[str]:
                 case.fallback_error or ("yes" if case.fallback_ran else "-"),
                 case.extract_error or str(case.extract_failed or "-"),
                 ",".join(case.page_types) or "-",
+                _size_text(outcome),
                 outcome.error_type or outcome.status,
             )
         )
@@ -619,8 +654,20 @@ def _of(outcomes: Iterable[CaseOutcome], *categories: Category) -> list[CaseOutc
     return [o for o in outcomes if o.category in categories]
 
 
+def _is_visibly_too_big(outcome: CaseOutcome) -> bool:
+    """Whether the pages the model read state a size over the limit."""
+    employees, locations = outcome.visible_employees, outcome.visible_locations
+    return (employees is not None and employees > MAX_EMPLOYEES) or (
+        locations is not None and locations >= TOO_BIG_LOCATIONS
+    )
+
+
+def _named(domains: Sequence[str]) -> str:
+    return f": {', '.join(domains)}" if domains else ""
+
+
 def score(report: EvalReport) -> EvalVerdict:
-    """Apply P1-P7 to the reviewed cases. Pure."""
+    """Apply P1-P9 to the reviewed cases. Pure."""
     if report.filtered:
         # A partial selection can never be an L5 verdict (LG-014-F1/S3).
         return EvalVerdict(
@@ -649,14 +696,15 @@ def score(report: EvalReport) -> EvalVerdict:
     )
 
     # P2: a real company must never be failed by an identity check.
+    real_companies = _of(reviewed, *_REAL_COMPANIES)
     false_identity = [
         o.domain
-        for o in _of(reviewed, "positive_target", "not_a_fit")
+        for o in real_companies
         if o.status == "FAILED" and o.error_type in IDENTITY_ERRORS
     ]
     add(
         "P2",
-        bool(_of(reviewed, "positive_target", "not_a_fit")) and not false_identity,
+        bool(real_companies) and not false_identity,
         f"{len(false_identity)} identity failures"
         + (f": {', '.join(false_identity)}" if false_identity else ""),
     )
@@ -673,11 +721,19 @@ def score(report: EvalReport) -> EvalVerdict:
         f"needs >= {RECALL_MIN:.2f}",
     )
 
-    precision = _ratio(len(qualified_positive), len(qualified))
+    # P4 leaves out companies that are nearly the target (mid_size) and giants
+    # whose pages state no size over the limit: the scoring could not have known.
+    giants = _of(qualified, "too_big")
+    visible_giants = [o.domain for o in giants if _is_visibly_too_big(o)]
+    excused = [o.domain for o in giants if not _is_visibly_too_big(o)]
+    judged = [
+        o for o in qualified if o.category != "mid_size" and o.domain not in excused
+    ]
+    precision = _ratio(len(qualified_positive), len(judged))
     add(
         "P4",
-        bool(qualified) and precision >= PRECISION_MIN,
-        f"precision {precision:.2f} ({len(qualified_positive)}/{len(qualified)}) "
+        bool(judged) and precision >= PRECISION_MIN,
+        f"precision {precision:.2f} ({len(qualified_positive)}/{len(judged)}) "
         f"needs >= {PRECISION_MIN:.2f}",
     )
 
@@ -720,6 +776,21 @@ def score(report: EvalReport) -> EvalVerdict:
         + (f": {', '.join(unclean)}" if unclean else ""),
     )
 
+    wrong_kinds = [o.domain for o in _of(qualified, *_WRONG_KINDS)]
+    add(
+        "P8",
+        bool(_of(reviewed, *_WRONG_KINDS)) and len(wrong_kinds) <= WRONG_KINDS_MAX,
+        f"{len(wrong_kinds)} QUALIFIED of the wrong kind (at most {WRONG_KINDS_MAX})"
+        + _named(wrong_kinds),
+    )
+
+    add(
+        "P9",
+        bool(_of(reviewed, "too_big")) and len(visible_giants) <= VISIBLE_GIANTS_MAX,
+        f"{len(visible_giants)} QUALIFIED too_big with a visible size"
+        + _named(visible_giants),
+    )
+
     reasons: list[str] = []
     unreviewed = sum(1 for o in report.outcomes if not o.reviewed)
     if unreviewed:
@@ -741,6 +812,18 @@ def score(report: EvalReport) -> EvalVerdict:
             f"(at most {GROUNDING_ERRORS_MAX}), counted as not qualified: "
             + ", ".join(o.domain for o in grounding)
         )
+    if excused:
+        notes.append(
+            f"{len(excused)} too_big QUALIFIED but excused, "
+            "no page states a size over the limit" + _named(excused)
+        )
+    missed = [
+        f"{o.domain} ({o.status})"
+        for o in _of(reviewed, "mid_size")
+        if o.status != "QUALIFIED"
+    ]
+    if missed:
+        notes.append(f"{len(missed)} mid_size not QUALIFIED" + _named(missed))
     if report.aborted is not None:
         reasons.append(f"aborted: {report.aborted}")
     if len(report.outcomes) < report.cases_planned:
@@ -764,6 +847,8 @@ __all__ = [
     "MIN_CASES",
     "QUOTAS",
     "SIZE_RANGES",
+    "VISIBLE_GIANTS_MAX",
+    "WRONG_KINDS_MAX",
     "CaseCoverage",
     "CaseOutcome",
     "CoverageTotals",

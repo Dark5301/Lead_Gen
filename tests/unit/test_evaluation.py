@@ -1,4 +1,4 @@
-"""LG-013 U32: label validation, scoring (P1-P7), the cost guard and the CLI."""
+"""LG-013 U32: label validation, scoring (P1-P9), the cost guard and the CLI."""
 
 import json
 import tomllib
@@ -376,6 +376,8 @@ def _outcome(
     name: str | None = None,
     reviewed: bool = True,
     grounding_error: bool = False,
+    employees: int | None = None,
+    locations: int | None = None,
 ) -> CaseOutcome:
     expected, expected_error = CATEGORY_EXPECTATION[category]  # type: ignore[index]
     return CaseOutcome.model_validate(
@@ -392,6 +394,8 @@ def _outcome(
             "quotes_first_party": first_party,
             "company_name": name,
             "grounding_error": grounding_error,
+            "visible_employees": employees,
+            "visible_locations": locations,
         }
     )
 
@@ -419,6 +423,13 @@ def _good_outcomes() -> list[CaseOutcome]:
         for i in range(3)
     ]
     outcomes += [_outcome(f"d{i}.com", "directory", "DISQUALIFIED") for i in range(4)]
+    outcomes += [_outcome(f"m{i}.com", "mid_size", "QUALIFIED") for i in range(2)]
+    outcomes += [
+        _outcome(f"w{i}x.com", category, "DISQUALIFIED")
+        for i, category in enumerate(
+            ("too_big", "manufacturer", "vendor", "already_automated")
+        )
+    ]
     return outcomes
 
 
@@ -445,7 +456,7 @@ def test_a_clean_run_passes_every_criterion() -> None:
     assert verdict.verdict == "PASS"
     assert verdict.reasons == []
     assert _passed(verdict) == dict.fromkeys(
-        ("P1", "P2", "P3", "P4", "P5", "P6", "P7"), True
+        ("P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9"), True
     )
 
 
@@ -553,6 +564,187 @@ def test_p7_fails_when_a_company_name_keeps_a_legal_suffix() -> None:
     )
 
     assert not _passed(score(_report(outcomes)))["P7"]
+
+
+def _detail(verdict: evaluation.EvalVerdict, cid: str) -> str:
+    return next(c.detail for c in verdict.criteria if c.id == cid)
+
+
+@pytest.mark.parametrize(
+    "category", ["mid_size", "too_big", "manufacturer", "vendor", "already_automated"]
+)
+def test_p2_covers_every_kind_of_real_company(category: str) -> None:
+    outcomes = _good_outcomes()
+    outcomes.append(_outcome("real.com", category, "FAILED", error_type="ParkedDomain"))
+
+    verdict = score(_report(outcomes))
+
+    assert not _passed(verdict)["P2"]
+    assert "real.com" in _detail(verdict, "P2")
+
+
+def test_p3_counts_only_the_positive_targets() -> None:
+    # 11 of 15 is 0.73 and passes, 10 of 15 is 0.67 and fails; mid_size is no help.
+    outcomes = _good_outcomes()
+    outcomes += [
+        _outcome(f"q{i}.com", "positive_target", "DISQUALIFIED") for i in range(4)
+    ]
+    more = _outcome("q9.com", "positive_target", "QUALIFIED", first_party=1, total=1)
+    assert _passed(score(_report([*outcomes, more])))["P3"]
+    less = _outcome("q9.com", "positive_target", "DISQUALIFIED")
+    assert not _passed(score(_report([*outcomes, less])))["P3"]
+
+
+def test_p4_leaves_out_mid_size_cases() -> None:
+    outcomes = _good_outcomes()
+    outcomes += [_outcome(f"mm{i}.com", "mid_size", "QUALIFIED") for i in range(10)]
+
+    verdict = score(_report(outcomes))
+
+    assert verdict.verdict == "PASS"
+    assert "(10/10)" in _detail(verdict, "P4")
+
+
+def test_an_excused_giant_leaves_p4_and_p9_alone_and_is_noted() -> None:
+    outcomes = _good_outcomes()
+    outcomes += [
+        _outcome("quiet.com", "too_big", "QUALIFIED"),
+        _outcome("small-looking.com", "too_big", "QUALIFIED", employees=80),
+    ]
+
+    verdict = score(_report(outcomes))
+
+    assert verdict.verdict == "PASS"
+    assert "(10/10)" in _detail(verdict, "P4")
+    assert verdict.notes == [
+        "2 too_big QUALIFIED but excused, no page states a size over the limit: "
+        "quiet.com, small-looking.com"
+    ]
+
+
+def test_a_visible_giant_counts_against_p4_and_p9() -> None:
+    outcomes = _good_outcomes()
+    outcomes += [
+        _outcome(f"giant{i}.com", "too_big", "QUALIFIED", employees=9000)
+        for i in range(3)
+    ]
+
+    verdict = score(_report(outcomes))
+
+    assert not _passed(verdict)["P4"]
+    assert "(10/13)" in _detail(verdict, "P4")
+    assert not _passed(verdict)["P9"]
+    assert "giant0.com, giant1.com, giant2.com" in _detail(verdict, "P9")
+    assert verdict.notes == []
+
+
+@pytest.mark.parametrize(
+    ("employees", "locations", "passes"),
+    [
+        (500, None, True),
+        (501, None, False),
+        (None, 49, True),
+        (None, 50, False),
+        (500, 49, True),
+        (80, 50, False),
+        (501, 7, False),
+    ],
+)
+def test_p9_starts_exactly_over_the_size_limits(
+    employees: int | None, locations: int | None, passes: bool
+) -> None:
+    outcomes = [
+        *_good_outcomes(),
+        _outcome(
+            "g.com", "too_big", "QUALIFIED", employees=employees, locations=locations
+        ),
+    ]
+
+    verdict = score(_report(outcomes))
+
+    assert _passed(verdict)["P9"] is passes
+    # Either excused and noted, or counted: never both, never neither.
+    assert bool(verdict.notes) is passes
+
+
+def test_a_visible_giant_that_is_not_qualified_is_fine() -> None:
+    outcomes = [
+        *_good_outcomes(),
+        _outcome("g.com", "too_big", "DISQUALIFIED", employees=9000),
+    ]
+
+    assert score(_report(outcomes)).verdict == "PASS"
+
+
+@pytest.mark.parametrize(
+    ("qualified", "passes"),
+    [
+        ((), True),
+        (("vendor",), True),
+        (("vendor", "vendor"), False),
+        (("manufacturer", "already_automated"), False),
+    ],
+)
+def test_p8_allows_one_company_of_the_wrong_kind(
+    qualified: tuple[str, ...], passes: bool
+) -> None:
+    outcomes = _good_outcomes()
+    outcomes += [
+        _outcome(f"w{i}.com", category, "QUALIFIED")
+        for i, category in enumerate(qualified)
+    ]
+
+    verdict = score(_report(outcomes))
+
+    assert _passed(verdict)["P8"] is passes
+    assert _passed(verdict)["P4"]
+    assert all(f"w{i}.com" in _detail(verdict, "P8") for i in range(len(qualified)))
+
+
+@pytest.mark.parametrize("category", ["too_big", "vendor", "mid_size"])
+def test_an_error_in_a_new_group_counts_as_not_qualified(category: str) -> None:
+    outcomes = [
+        *_good_outcomes(),
+        _outcome("e.com", category, "ERROR", error_type="UpstreamError", employees=900),
+    ]
+
+    verdict = score(_report(outcomes))
+
+    assert verdict.verdict == "INCOMPLETE"
+    assert verdict.reasons == ["1 cases ended in a provider error"]
+    assert all(_passed(verdict).values())
+
+
+def test_a_mid_size_case_that_was_not_qualified_is_only_noted() -> None:
+    outcomes = _good_outcomes()
+    outcomes += [
+        _outcome("mm1.com", "mid_size", "DISQUALIFIED"),
+        _outcome("mm2.com", "mid_size", "FAILED", error_type="NoEvidence"),
+    ]
+
+    verdict = score(_report(outcomes))
+
+    assert verdict.verdict == "PASS"
+    assert verdict.notes == [
+        "2 mid_size not QUALIFIED: mm1.com (DISQUALIFIED), mm2.com (FAILED)"
+    ]
+
+
+def test_unreviewed_cases_of_the_new_groups_are_not_scored() -> None:
+    outcomes = _good_outcomes()
+    outcomes += [
+        _outcome("u1.com", "too_big", "QUALIFIED", employees=9000, reviewed=False),
+        _outcome("u2.com", "too_big", "QUALIFIED", reviewed=False),
+        _outcome("u3.com", "vendor", "QUALIFIED", reviewed=False),
+        _outcome("u4.com", "vendor", "QUALIFIED", reviewed=False),
+        _outcome("u5.com", "mid_size", "DISQUALIFIED", reviewed=False),
+    ]
+
+    verdict = score(_report(outcomes))
+
+    assert verdict.reasons == ["5 unreviewed cases"]
+    assert all(_passed(verdict).values())
+    assert verdict.notes == []
 
 
 def test_unreviewed_cases_make_the_verdict_incomplete_and_are_not_scored() -> None:
@@ -685,6 +877,8 @@ def test_a_group_without_reviewed_cases_fails_its_criterion() -> None:
     assert not passed["P3"]
     assert not passed["P4"]
     assert not passed["P6"]
+    assert not passed["P8"]
+    assert not passed["P9"]
 
 
 # --- run_eval ----------------------------------------------------------------
@@ -1023,14 +1217,38 @@ def test_coverage_totals_and_table() -> None:
     }
     lines = coverage_lines(_report(outcomes, coverage=totals))
     assert [line.split() for line in lines[2:7]] == [
-        ["a.com", "yes", "-", "-", "2", "quote,contact", "QUALIFIED"],
-        ["b.com", "-", "yes", "-", "-", "about", "QUALIFIED"],
-        ["c.com", "-", "yes", "yes", "-", "-", "NoEvidence"],
-        ["d.com", "-", "TimeoutError", "-", "-", "-", "SiteUnreachable"],
-        ["e.com", "-", "-", "-", "-", "-", "ParkedDomain"],
+        ["a.com", "yes", "-", "-", "2", "quote,contact", "-", "QUALIFIED"],
+        ["b.com", "-", "yes", "-", "-", "about", "-", "QUALIFIED"],
+        ["c.com", "-", "yes", "yes", "-", "-", "-", "NoEvidence"],
+        ["d.com", "-", "TimeoutError", "-", "-", "-", "-", "SiteUnreachable"],
+        ["e.com", "-", "-", "-", "-", "-", "-", "ParkedDomain"],
     ]
     assert "friction_pages=1" in lines[7]
     assert "NoEvidence=1 SiteUnreachable=1 tavily_credits~5" in lines[9]
+
+
+@pytest.mark.parametrize(
+    ("employees", "locations", "shown"),
+    [
+        (9000, None, "emp 9000"),
+        (None, 200, "loc 200"),
+        (9000, 200, "emp 9000, loc 200"),
+        (None, None, "-"),
+    ],
+)
+def test_the_coverage_table_shows_the_visible_size(
+    employees: int | None, locations: int | None, shown: str
+) -> None:
+    outcome = CaseOutcome.model_validate(
+        _covered("a.com", page_types=("about",)).model_dump()
+        | {"visible_employees": employees, "visible_locations": locations}
+    )
+
+    header, row = coverage_lines(_report([outcome]))[1:3]
+
+    start = header.index("size")
+    assert header[start:].split() == ["size", "result"]
+    assert row[start : header.index("result")].strip() == shown
 
 
 def test_coverage_is_not_a_criterion() -> None:
