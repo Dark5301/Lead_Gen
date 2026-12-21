@@ -55,6 +55,7 @@ from leadgen.services.eval_snapshot import (
 from leadgen.services.evaluation import (
     CATEGORY_EXPECTATION,
     QUOTAS,
+    SIZE_RANGES,
     Category,
     EvalCase,
     EvalReport,
@@ -630,6 +631,17 @@ _V3_ARGS: dict[str, Any] = {
 }
 
 
+def _size_fields(category: Category) -> dict[str, Any]:
+    """The size a category must state, at the lower end of its range."""
+    if category not in SIZE_RANGES:
+        return {}
+    return {
+        "employees": SIZE_RANGES[category][0],
+        "employees_year": 2026,
+        "size_source": "own page",
+    }
+
+
 def _case(domain: str, category: Category) -> EvalCase:
     expected, error_type = CATEGORY_EXPECTATION[category]
     return EvalCase.model_validate(
@@ -642,6 +654,7 @@ def _case(domain: str, category: Category) -> EvalCase:
             "verified_on": date(2026, 12, 11),
             "note": "Observed on the live site during review.",
         }
+        | _size_fields(category)
     )
 
 
@@ -1044,6 +1057,8 @@ def _write_labels(path: Path) -> None:
         ]
         if error_type is not None:
             lines.append(f'expected_error_type = "{error_type}"')
+        # JSON numbers and plain strings are valid TOML values too.
+        lines += [f"{k} = {json.dumps(v)}" for k, v in _size_fields(category).items()]
         lines.append("")
     path.write_text("\n".join(lines), encoding="utf-8")
 
@@ -1094,13 +1109,13 @@ def test_record_then_replay(
     assert recorded["source"] == "record"
     assert recorded["snapshot_sha256"] is None
     assert (
-        "wrote snapshot snap.json probes=30 maps=30 extracts=0 searches=30 sha256="
+        "wrote snapshot snap.json probes=46 maps=46 extracts=0 searches=46 sha256="
         in captured.err
     )
     assert "source record" in captured.err
     assert "research coverage:" in captured.err
-    assert "researched=30 homepage=30 friction_pages=0 map=30 search=30" in captured.err
-    assert recorded["coverage"]["tavily_credits"] == recorded["tavily_credits"] == 30
+    assert "researched=46 homepage=46 friction_pages=0 map=46 search=46" in captured.err
+    assert recorded["coverage"]["tavily_credits"] == recorded["tavily_credits"] == 46
     assert not Path("snap.json.tmp").exists()
     paid = fake_pipeline.search.calls
 
@@ -1112,8 +1127,8 @@ def test_record_then_replay(
     assert len(replayed["report"]["snapshot_sha256"]) == 64
     assert replayed["report"]["outcomes"] == recorded["outcomes"]
     assert replayed["verdict"]["verdict"] == "FAIL"
-    assert fake_pipeline.search.calls == paid == 30
-    assert len(fake_pipeline.probe.calls) == 30
+    assert fake_pipeline.search.calls == paid == 46
+    assert len(fake_pipeline.probe.calls) == 46
     assert _SENTINEL not in captured.out + captured.err
 
 
@@ -1345,7 +1360,7 @@ def test_a_full_record_stores_every_domain_as_its_selection(
 ) -> None:
     data = _recorded_file(capsys)
 
-    assert data["selection"] == _sites(0, 30)
+    assert data["selection"] == _sites(0, 46)
 
 
 def test_a_filtered_replay_is_not_scored(
@@ -1373,7 +1388,7 @@ def test_naming_every_domain_is_still_a_filtered_run(
 ) -> None:
     _recorded_file(capsys)
 
-    assert _eval("--replay", "snap.json", *_domain_args(_sites(0, 30))) == 1
+    assert _eval("--replay", "snap.json", *_domain_args(_sites(0, 46))) == 1
 
     document = json.loads(capsys.readouterr().out)
     assert document["verdict"]["verdict"] == "INCOMPLETE"
@@ -1387,7 +1402,7 @@ def test_replay_scores_normally_across_several_snapshots(
     assert _eval("--replay", "snap.json") == 1
     single = json.loads(capsys.readouterr().out)
     _record_part("a.json", _sites(0, 15), capsys)
-    _record_part("b.json", _sites(15, 30), capsys)
+    _record_part("b.json", _sites(15, 46), capsys)
     paid = fake_pipeline.search.calls
 
     assert _eval("--replay", "a.json", "--replay", "b.json") == 1
@@ -1422,14 +1437,14 @@ def test_combined_snapshots_must_cover_every_selected_case(
     fake_pipeline: _CliPipeline, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _record_part("a.json", _sites(0, 15), capsys)
-    _record_part("b.json", _sites(15, 29), capsys)  # site29.com is missing
+    _record_part("b.json", _sites(15, 45), capsys)  # site45.com is missing
 
     err = _refused_with(
         capsys, fake_pipeline, "--replay", "a.json", "--replay", "b.json"
     )
 
     assert "the snapshots do not cover the selected cases:" in err
-    assert "probe:site29.com" in err
+    assert "probe:site45.com" in err
 
 
 def test_a_filtered_replay_needs_only_the_selected_cases_covered(
@@ -1446,7 +1461,7 @@ def test_a_case_in_two_snapshots_is_rejected(
     fake_pipeline: _CliPipeline, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _record_part("a.json", _sites(0, 16), capsys)
-    _record_part("b.json", _sites(15, 30), capsys)  # site15.com is in both
+    _record_part("b.json", _sites(15, 46), capsys)  # site15.com is in both
 
     err = _refused_with(
         capsys, fake_pipeline, "--replay", "a.json", "--replay", "b.json"
@@ -1467,7 +1482,7 @@ def test_snapshots_recorded_with_other_settings_are_rejected(
     _record_part("a.json", _sites(0, 15), capsys)
     monkeypatch.setenv("LEADGEN_RESEARCH__MAP_LIMIT", "10")
     get_settings.cache_clear()
-    _record_part("b.json", _sites(15, 30), capsys)
+    _record_part("b.json", _sites(15, 46), capsys)
 
     err = _refused_with(
         capsys, fake_pipeline, "--replay", "a.json", "--replay", "b.json"
@@ -1502,7 +1517,7 @@ def test_a_second_pinned_snapshot_is_checked_too(
     fake_pipeline: _CliPipeline, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _record_part("a.json", _sites(0, 15), capsys)
-    _record_part("b.json", _sites(15, 30), capsys)
+    _record_part("b.json", _sites(15, 46), capsys)
 
     err = _refused_with(
         capsys,

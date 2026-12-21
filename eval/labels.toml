@@ -19,72 +19,103 @@
 # change only on independent evidence about what a domain is, never on model
 # results.
 # yellowpages.com, thomasnet.com, superpages.com, forbes.com and inc.com could not be re-checked live on 2026-12-13 because of bot walls and were left as labelled.
+#
+# LG-017, 2026-12-21: the target is 20-250 employees, so eight large companies
+# moved from positive_target to too_big and 24 companies were added in new
+# categories. The evidence was gathered by an independent research agent that
+# did not see LeadGen's scores, spot-checked by the architect, and the list was
+# approved by the operator on 2026-12-21. employees, employees_year and
+# size_source say how big a company is and who says so.
 # `leadgen eval run` reports INCOMPLETE while any case is unreviewed.
 schema_version = 1
 
 [[case]]
 domain = "kimballmidwest.com"
-category = "positive_target"
-expected = "QUALIFIED"
+category = "too_big"
+expected = "NOT_QUALIFIED"
 reviewed = true
 verified_on = 2026-12-12
-note = "Family-owned MRO supplier in business since 1923 with 50,000+ products. Operating site: login, cart, digital catalog, Find a Rep links. Homepage shows no phone, email or quote form."
+note = "Relabelled from positive_target on 2026-12-21 (LG-017): far over 500 employees. Family-owned MRO supplier in business since 1923 with 50,000+ products. Operating site: login, cart, digital catalog, Find a Rep links. Homepage shows no phone, email or quote form."
+employees = 2484
+employees_year = 2026
+size_source = "Industrial Distribution 2026 Big 50, https://www.inddist.com/big-50/article/22974992/the-2026-industrial-distribution-big-50"
 
 [[case]]
 domain = "hillmangroup.com"
-category = "positive_target"
-expected = "QUALIFIED"
+category = "too_big"
+expected = "NOT_QUALIFIED"
 reviewed = true
 verified_on = 2026-12-12
-note = "Hardware and builder-solutions supplier selling through retail partners and its own brands. Operating site (2025 copyright, careers, investor, account login). No phone, email or quote form on the homepage."
+note = "Relabelled from positive_target on 2026-12-21 (LG-017): far over 500 employees. Hardware and builder-solutions supplier selling through retail partners and its own brands. Operating site (2025 copyright, careers, investor, account login). No phone, email or quote form on the homepage."
+employees = 3986
+employees_year = 2025
+size_source = "Form 10-K for the year ended 2025-12-27, listed at https://www.stratrix.com/companies/hillman-solutions/layoffs"
 
 [[case]]
 domain = "dxpe.com"
-category = "positive_target"
-expected = "QUALIFIED"
+category = "too_big"
+expected = "NOT_QUALIFIED"
 reviewed = true
 verified_on = 2026-12-12
-note = "DXP Enterprises, an industrial distributor of MRO supplies, pumps, safety products and supply-chain services. Operating site (2026 news posts, store locator, phone 1-800-830-DXPE, expert-contact forms)."
+note = "Relabelled from positive_target on 2026-12-21 (LG-017): far over 500 employees. DXP Enterprises, an industrial distributor of MRO supplies, pumps, safety products and supply-chain services. Operating site (2026 news posts, store locator, phone 1-800-830-DXPE, expert-contact forms)."
+employees = 3204
+employees_year = 2026
+size_source = "Industrial Distribution 2026 Big 50, https://www.inddist.com/big-50/article/22974992/the-2026-industrial-distribution-big-50"
 
 [[case]]
 domain = "bdiexpress.com"
-category = "positive_target"
-expected = "QUALIFIED"
+category = "too_big"
+expected = "NOT_QUALIFIED"
 reviewed = true
 verified_on = 2026-12-12
-note = "Bearing Distributors Inc (BDI), industrial distributor of bearings, seals and power-transmission parts with 200+ locations. Operating site: cart, Quick Order, quotes page, sales-office finder, 2026 copyright. The old bdi-usa.com redirects here."
+note = "Relabelled from positive_target on 2026-12-21 (LG-017): far over 500 employees. Bearing Distributors Inc (BDI), industrial distributor of bearings, seals and power-transmission parts with 200+ locations. Operating site: cart, Quick Order, quotes page, sales-office finder, 2026 copyright. The old bdi-usa.com redirects here."
+employees = 1377
+employees_year = 2026
+size_source = "Industrial Distribution 2026 Big 50, https://www.inddist.com/big-50/article/22974992/the-2026-industrial-distribution-big-50 (191 locations)"
 
 [[case]]
 domain = "gms.com"
-category = "positive_target"
-expected = "QUALIFIED"
+category = "too_big"
+expected = "NOT_QUALIFIED"
 reviewed = true
 verified_on = 2026-12-12
-note = "Building-materials distributor (gypsum board, lumber, insulation) serving contractors in the US and Canada, 300+ locations. Operating site (2026 copyright); lists phone and email and mentions an online ordering platform."
+note = "Relabelled from positive_target on 2026-12-21 (LG-017): far over 500 employees. Building-materials distributor (gypsum board, lumber, insulation) serving contractors in the US and Canada, 300+ locations. Operating site (2026 copyright); lists phone and email and mentions an online ordering platform."
+employees = 7600
+employees_year = 2024
+size_source = "GMS annual report for the year ended 2024-04-30, https://sec.gov/Archives/edgar/data/1600438/000110465924096714/tm2422453d2_ars.pdf. Owned by Home Depot's SRS since 2025-09-04"
 
 [[case]]
 domain = "lawsonproducts.com"
-category = "positive_target"
-expected = "QUALIFIED"
+category = "too_big"
+expected = "NOT_QUALIFIED"
 reviewed = true
 verified_on = 2026-12-12
-note = "Online seller of industrial supplies and MRO products (fasteners, chemicals, safety gear). Operating site with login, registration and current promotions; metadata says Contact for pricing."
+note = "Relabelled from positive_target on 2026-12-21 (LG-017): far over 500 employees. Online seller of industrial supplies and MRO products (fasteners, chemicals, safety gear). Operating site with login, registration and current promotions; metadata says Contact for pricing."
+employees = 4300
+employees_year = 2026
+size_source = "Industrial Distribution 2026 Big 50, https://www.inddist.com/big-50/article/22974992/the-2026-industrial-distribution-big-50. The figure is for its parent, Distribution Solutions Group"
 
 [[case]]
 domain = "globalindustrial.com"
-category = "positive_target"
-expected = "QUALIFIED"
+category = "too_big"
+expected = "NOT_QUALIFIED"
 reviewed = true
 verified_on = 2026-12-12
-note = "Supplier of industrial and commercial equipment and supplies in North America. Operating site: cart, order tracking, sales phone line, catalog, and a convert-your-quote-to-an-order link."
+note = "Relabelled from positive_target on 2026-12-21 (LG-017): far over 500 employees. Supplier of industrial and commercial equipment and supplies in North America. Operating site: cart, order tracking, sales phone line, catalog, and a convert-your-quote-to-an-order link."
+employees = 1980
+employees_year = 2026
+size_source = "Industrial Distribution 2026 Big 50, https://www.inddist.com/big-50/article/22974992/the-2026-industrial-distribution-big-50"
 
 [[case]]
 domain = "uline.com"
-category = "positive_target"
-expected = "QUALIFIED"
+category = "too_big"
+expected = "NOT_QUALIFIED"
 reviewed = true
 verified_on = 2026-12-12
-note = "B2B supplier of shipping boxes, packaging, warehouse and janitorial supplies. Operating site: live cart, Quick Order, catalog request, phone line, e-procurement punchout links. Likely a hard positive because ordering is already highly digital."
+note = "Relabelled from positive_target on 2026-12-21 (LG-017): far over 500 employees. B2B supplier of shipping boxes, packaging, warehouse and janitorial supplies. Operating site: live cart, Quick Order, catalog request, phone line, e-procurement punchout links. Likely a hard positive because ordering is already highly digital."
+employees = 9000
+employees_year = 2026
+size_source = "Uline's own page, https://www.uline.ca/Corporate/About_History"
 
 [[case]]
 domain = "bartlettbearing.com"
@@ -93,6 +124,9 @@ expected = "QUALIFIED"
 reviewed = true
 verified_on = 2026-12-12
 note = "Bartlett Bearing Company: family-owned independent distributor of bearings, power transmission, seals and lubricants, founded 1951 in Philadelphia. Homepage says a staff of over 80 across 7 US locations. No cart or online prices: orders go through a Request a Quote form (company, product type, items), phone 800-523-3382 and a sales email. Blog posts dated 2026. Fits: small independent parts distributor with a manual quote path."
+employees = 80
+employees_year = 2026
+size_source = "own homepage: a staff of over 80, https://www.bartlettbearing.com/"
 
 [[case]]
 domain = "bapp.co.uk"
@@ -101,6 +135,9 @@ expected = "QUALIFIED"
 reviewed = true
 verified_on = 2026-12-12
 note = "BAPP Group, Barnsley UK: family-run fastener distributor since 1972, calls itself the UK's largest independent one (fasteners, bolting, tools, PPE, VMI). 12 regional branches. No cart or online prices: orders go through branch phones and sales emails. 2026 news. Companies House, accounts to Dec 2025: 44 employees at BAPP Group Purchasing Ltd and 17 at BAPP Industrial Supplies Ltd (61 combined, a floor). Both are controlled by individuals, no corporate owner."
+employees = 61
+employees_year = 2025
+size_source = "Companies House accounts to Dec 2025, two group companies combined (a floor)"
 
 [[case]]
 domain = "nbcgroup.co.uk"
@@ -109,6 +146,9 @@ expected = "QUALIFIED"
 reviewed = true
 verified_on = 2026-12-12
 note = "NBC Group, Telford UK: family-owned supplier of bearings, housings, slewing rings and power transmission parts since 1958, with sites in Telford and Belfast. Authorised distributor for several brands, with its own QCB and PTP ranges. No cart or prices: customers fill in an enquiry form or phone an office. FY2025 accounts: 53 employees, GBP 11.9m turnover; held by a family holding company, no outside group or PE owner."
+employees = 53
+employees_year = 2025
+size_source = "Companies House accounts, FY2025"
 
 [[case]]
 domain = "rapidfast.co.uk"
@@ -117,6 +157,9 @@ expected = "QUALIFIED"
 reviewed = true
 verified_on = 2026-12-12
 note = "Rapid Industrial Fasteners, Stourbridge UK: family-owned fastener and fixings distributor since 1980, with a small in-house shop for bespoke turned parts. Serves automotive, fabrication, construction and M&E trades. No cart or prices: the Get Quote button opens a contact form, plus phone and a sales email. Copyright 2026, news dated Nov-Dec 2026. Accounts to April 2025: 38 employees, controlled by a family director."
+employees = 38
+employees_year = 2025
+size_source = "Companies House accounts to April 2025"
 
 [[case]]
 domain = "hopespare.com"
@@ -125,6 +168,9 @@ expected = "QUALIFIED"
 reviewed = true
 verified_on = 2026-12-12
 note = "Hopespare, Hemel Hempstead UK: family-run Parker Hannifin distributor of hydraulic hose, fittings, components and pneumatics since 1986, with 3 trade counters. No cart or prices: enquiries go by phone and a sales email. Copyright 2026. Accounts to May 2026: 41 employees, controlled by the founding family. hopespare.co.uk redirects here."
+employees = 41
+employees_year = 2026
+size_source = "Companies House accounts to May 2026"
 
 [[case]]
 domain = "patagonia.com"
@@ -355,3 +401,264 @@ expected = "NOT_QUALIFIED"
 reviewed = true
 verified_on = 2026-12-13
 note = "Plant Engineering: trade publication on plant maintenance, automation and safety (magazine, newsletters, ebooks, webcasts, 2026 Annual Salary Report, subscribe link). 2026 Arrowfly LLC copyright. The apex 301s to www. Content is the product."
+
+# --- LG-017: small independent distributors ---
+
+[[case]]
+domain = "denali-industrial.com"
+category = "positive_target"
+expected = "QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "Denali Industrial Supply, Alaska: reseller of fasteners, tools and safety gear, two locations, founded 1986 with a founder still president and no sale found. Manual work: a printable credit application that is dropped off at the store and custom quotes on request."
+employees = 66
+employees_year = 2026
+size_source = "Industrial Distribution Watch List 2026, https://www.inddist.com/operations/news/22960946/the-constant-dance-of-freight-and-inventory-in-alaska"
+
+[[case]]
+domain = "dunlapindustrial.com"
+category = "positive_target"
+expected = "QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "Dunlap Industrial Hardware, Everett WA: reseller of rigging, wire rope, hose and tools with a small sling and hose shop, one location. Manual work: a Request a Quote page and a downloadable credit application. No online prices or cart."
+employees = 21
+employees_year = 2025
+size_source = "Industrial Distribution Watch List 2025, https://www.inddist.com/operations/article/22932885/tools-wire-and-rope-from-the-waterfront"
+
+[[case]]
+domain = "midlandtool.com"
+category = "positive_target"
+expected = "QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "Midland Tool & Supply, Michigan: owner-run reseller of cutting tools, safety, rigging and MRO supplies. Manual work: customers call or email a list for quoting and the sales team prices the order in 1-2 hours. Lists can also be built online; no public prices."
+employees = 150
+employees_year = 2024
+size_source = "Industrial Distribution Watch List 2024, https://www.inddist.com/operations/article/22888220/60-years-in-midland-tool-expanding-across-the-midwest"
+
+[[case]]
+domain = "blackandco.com"
+category = "positive_target"
+expected = "QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "Black & Company, Illinois: family-owned full-line industrial distributor since 1920, six locations in Illinois and Indiana. Manual work: an Add to quote list that ends in a quote request, and a PDF credit application. No public prices seen."
+employees = 100
+employees_year = 2026
+size_source = "own homepage: over 100 full-time employees, https://www.blackandco.com/ (91 in the 2024 Watch List)"
+
+[[case]]
+domain = "inlandindustrial.ca"
+category = "positive_target"
+expected = "QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "Inland Industrial Supply, Canada: family-owned reseller of tools, PPE and fall protection with branches in Alberta, British Columbia and Saskatoon. Manual work: a Request a Quote page and a PDF catalogue. Shop link and cart but no prices shown."
+employees = 60
+employees_year = 2025
+size_source = "Construction in Focus, May 2025, https://constructioninfocus.com/?p=42557"
+
+[[case]]
+domain = "webersupply.com"
+category = "positive_target"
+expected = "QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "Weber Supply, Canada: family-led industrial distributor (safety, fasteners, cutting tools), 17 branches. Manual work: credit application link, returns that need written permission, prices only after sign-in. May have passed 250 staff; the expected result is the same up to 500."
+employees = 200
+employees_year = 2017
+size_source = "Waterloo Region Record, June 2017 (old; now 17 branches, so it may be larger)"
+
+[[case]]
+domain = "gomahar.com"
+category = "positive_target"
+expected = "QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "Mahar Tool Supply, Michigan: women-owned MRO distributor and inventory-management provider. Manual work: a Request a Quote button. No online prices or cart."
+employees = 90
+employees_year = 2026
+size_source = "Industrial Distribution 2026 Big 50, https://www.inddist.com/big-50/article/22974992/the-2026-industrial-distribution-big-50"
+
+[[case]]
+domain = "fd-supply.com"
+category = "positive_target"
+expected = "QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "Fort Dearborn Enterprises, Illinois: family-owned reseller of MRO supplies, fasteners, PPE and cranes. Manual work: call us for a quote and shipping rate, and a PDF credit application. HARD CASE: it also runs a store with live prices and a cart."
+employees = 35
+employees_year = 2024
+size_source = "Industrial Distribution Watch List 2024, https://www.inddist.com/operations/article/22887469/from-one-product-and-one-employee-to-a-20m-distributor"
+
+[[case]]
+domain = "teamarg.com"
+category = "positive_target"
+expected = "QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "ARG Industrial (formerly Alaska Rubber Group; alaskarubbergroup.com redirects here): employee-owned distributor of hose, fittings and rigging. Manual work: inside sales take orders by phone and email, and a Request a Quote page. HARD CASE: it also has an online store with prices."
+employees = 215
+employees_year = 2026
+size_source = "own page: 215 employee-owners, 13 branches, https://www.teamarg.com/history"
+
+[[case]]
+domain = "bolt.com.au"
+category = "positive_target"
+expected = "QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "Bolts & Industrial Supplies, Australia: family-owned since 1973, seven branches, reseller of fasteners, cutting tools and abrasives. Manual work: staff place orders by phone, fax and email, and credit applications. HARD CASE: it also sells online with prices."
+employees = 80
+employees_year = 2026
+size_source = "own page: over 80 staff (its footer says over 100), https://www.bolt.com.au/about-us/"
+
+# --- LG-017: larger than ideal (251-500 employees), still a pass ---
+
+[[case]]
+domain = "unitedfasteners.com.au"
+category = "mid_size"
+expected = "QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "United Fasteners Australia: family-owned independent distributor of fasteners and industrial supplies. Manual work: an enquiry cart with no prices and a credit account application."
+employees = 300
+employees_year = 2026
+size_source = "own page: over 300 people, 15 branches, https://www.unitedfasteners.com.au/about"
+
+[[case]]
+domain = "divalsafety.com"
+category = "mid_size"
+expected = "QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "DiVal Safety Equipment, Buffalo NY: second-generation family-owned safety and PPE distributor. Manual work: a call-to-order line and a credit application. It also has an online store with prices."
+employees = 400
+employees_year = 2024
+size_source = "own page: over 400 teammates, https://www.divalsafety.com/the-dival-difference"
+
+# --- LG-017: too big (over 500 employees) ---
+
+[[case]]
+domain = "mscdirect.com"
+category = "too_big"
+expected = "NOT_QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "MSC Industrial Supply: public national distributor of metalworking and MRO supplies with online prices and cart. Qualified with a 7 in the live run of 2026-12-20, which is why this group exists."
+employees = 7284
+employees_year = 2025
+size_source = "Form 10-K, August 2025, https://www.sec.gov/Archives/edgar/data/1003078/000100307825000123/msm-20250830.htm"
+
+# --- LG-017: manufacturers (they mainly sell what they make) ---
+
+[[case]]
+domain = "mwcomponents.com"
+category = "manufacturer"
+expected = "NOT_QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "MW Components: maker of springs, fasteners, bellows and precision metal parts, owned by Rosebank Industries. Asks customers to request quotes for custom parts. Qualified with an 8 in the live run of 2026-12-20."
+employees = 1750
+employees_year = 2026
+size_source = "Rosebank Industries stock exchange notice, 2026-03-03: more than 1,750 people, 24 plants"
+
+[[case]]
+domain = "chicagorivet.com"
+category = "manufacturer"
+expected = "NOT_QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "Chicago Rivet & Machine: makes its own rivets, cold-headed parts and rivet-setting machines. Small and asks customers to request a quote, so only the line of business rules it out."
+employees = 158
+employees_year = 2025
+size_source = "Form 10-K for 2025, https://www.sec.gov/Archives/edgar/data/19871/000001987126000004/cvr-20251231.htm"
+
+[[case]]
+domain = "southerngear.com"
+category = "manufacturer"
+expected = "NOT_QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "Southern Gear & Machine: makes precision gears to order. Small and asks customers to request a quote, so only the line of business rules it out."
+employees = 100
+employees_year = 2026
+size_source = "own page: nearly 100 employees, https://southerngear.com/about-us/"
+
+[[case]]
+domain = "paxmachine.com"
+category = "manufacturer"
+expected = "NOT_QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "PAX Machine Works, Ohio: precision metal stamping, machining and in-house tooling for automotive customers. Small and asks customers to request a quote, so only the line of business rules it out."
+employees = 180
+employees_year = 2026
+size_source = "own homepage: 180 employees, https://paxmachine.com/"
+
+[[case]]
+domain = "taylordevices.com"
+category = "manufacturer"
+expected = "NOT_QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "Taylor Devices: designs and makes shock absorbers, seismic dampers and vibration isolation products."
+employees = 137
+employees_year = 2025
+size_source = "Form 10-K for the year ended 2025-05-31, https://www.sec.gov/Archives/edgar/data/96536/000137647425000751/tayd-20250531_10k.htm"
+
+# --- LG-017: vendors of software or automation ---
+
+[[case]]
+domain = "proton.ai"
+category = "vendor"
+expected = "NOT_QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "Proton.ai: AI sales platform for distributors (CRM, product data, automated quote and order entry). Its pages talk about manual quoting at its customers, not at itself."
+
+[[case]]
+domain = "conexiom.com"
+category = "vendor"
+expected = "NOT_QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "Conexiom: software that automates sales orders, RFQs and invoices for manufacturers and distributors. Its pages describe other companies' manual order entry."
+
+[[case]]
+domain = "prokeep.com"
+category = "vendor"
+expected = "NOT_QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "Prokeep: order management, messaging and AI agent software for wholesale distributor teams."
+
+[[case]]
+domain = "anglera.com"
+category = "vendor"
+expected = "NOT_QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "Anglera: AI product-data enrichment and supplier onboarding software for retailers and distributors, part of Coveo. Its blog profiles many real distributors."
+
+# --- LG-017: sellers whose quoting or ordering is already automated ---
+
+[[case]]
+domain = "cintrasupply.com"
+category = "already_automated"
+expected = "NOT_QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "Cintra Supply, New Jersey: new multi-category reseller in ramp-up. Advertises a 15-minute median quote and agent-driven sourcing against master-distributor catalogs. No headcount found anywhere. Qualified with a 7 in the live run of 2026-12-20."
+
+[[case]]
+domain = "boltdepot.com"
+category = "already_automated"
+expected = "NOT_QUALIFIED"
+reviewed = true
+verified_on = 2026-12-21
+note = "Bolt Depot: family-owned online fastener seller with live per-piece and bulk prices and a cart. No quote forms, credit applications or phone-order wording found. Sells to businesses and consumers."
+employees = 30
+employees_year = 2016
+size_source = "New England Real Estate Journal, April 2016, https://nerej.com/print/33054"

@@ -24,6 +24,11 @@ from pydantic_ai.messages import ModelMessage
 
 from leadgen.agents.deps import QualificationDeps
 from leadgen.config.settings import ResearchConfig
+from leadgen.domain.company_size import (
+    MAX_EMPLOYEES,
+    TARGET_MAX_EMPLOYEES,
+    TARGET_MIN_EMPLOYEES,
+)
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import DomainError, UpstreamError
 from leadgen.domain.research import (
@@ -60,6 +65,11 @@ MIN_CASES: Final[int] = 30
 
 type Category = Literal[
     "positive_target",
+    "mid_size",
+    "too_big",
+    "manufacturer",
+    "vendor",
+    "already_automated",
     "not_a_fit",
     "parked",
     "redirect",
@@ -78,6 +88,11 @@ type EvalSource = Literal["live", "record", "replay"]
 
 CATEGORIES: Final[tuple[Category, ...]] = (
     "positive_target",
+    "mid_size",
+    "too_big",
+    "manufacturer",
+    "vendor",
+    "already_automated",
     "not_a_fit",
     "parked",
     "redirect",
@@ -89,6 +104,11 @@ CATEGORIES: Final[tuple[Category, ...]] = (
 # Minimum number of cases per category.
 QUOTAS: Final[Mapping[Category, int]] = {
     "positive_target": 10,
+    "mid_size": 2,
+    "too_big": 5,
+    "manufacturer": 4,
+    "vendor": 3,
+    "already_automated": 2,
     "not_a_fit": 4,
     "parked": 3,
     "redirect": 3,
@@ -100,12 +120,25 @@ QUOTAS: Final[Mapping[Category, int]] = {
 # What each category must expect: (expected, expected_error_type).
 CATEGORY_EXPECTATION: Final[Mapping[Category, tuple[Expected, str | None]]] = {
     "positive_target": ("QUALIFIED", None),
+    "mid_size": ("QUALIFIED", None),
+    "too_big": ("NOT_QUALIFIED", None),
+    "manufacturer": ("NOT_QUALIFIED", None),
+    "vendor": ("NOT_QUALIFIED", None),
+    "already_automated": ("NOT_QUALIFIED", None),
     "not_a_fit": ("NOT_QUALIFIED", None),
     "parked": ("FAILED", "ParkedDomain"),
     "redirect": ("FAILED", "DomainRedirected"),
     "registered_agent_or_placeholder": ("NOT_QUALIFIED", None),
     "directory": ("NOT_QUALIFIED", None),
     "blog_media": ("NOT_QUALIFIED", None),
+}
+
+# Employees a category must state: (at least, at most), None for no upper limit.
+# The other categories may state a size, with any number.
+SIZE_RANGES: Final[Mapping[Category, tuple[int, int | None]]] = {
+    "positive_target": (TARGET_MIN_EMPLOYEES, TARGET_MAX_EMPLOYEES),
+    "mid_size": (TARGET_MAX_EMPLOYEES + 1, MAX_EMPLOYEES),
+    "too_big": (MAX_EMPLOYEES + 1, None),
 }
 
 IDENTITY_ERRORS: Final[frozenset[str]] = frozenset(
@@ -138,6 +171,10 @@ class EvalCase(_Model):
     reviewed: bool
     verified_on: date
     note: Annotated[str, Field(min_length=10, max_length=500)]
+    # How big the company is, as of when, and who says so (LG-017).
+    employees: Annotated[int, Field(ge=1)] | None = None
+    employees_year: Annotated[int, Field(ge=2000, le=2100)] | None = None
+    size_source: Annotated[str, Field(min_length=5, max_length=300)] | None = None
 
     @field_validator("domain", mode="before")
     @classmethod
@@ -158,6 +195,28 @@ class EvalCase(_Model):
         want = CATEGORY_EXPECTATION[self.category]
         if (self.expected, self.expected_error_type) != want:
             raise ValueError(f"category {self.category} must expect {want[0]}")
+        return self
+
+    @model_validator(mode="after")
+    def check_size(self) -> Self:
+        # The messages name the rule only, never the values.
+        size = (self.employees, self.employees_year, self.size_source)
+        if any(v is None for v in size) and any(v is not None for v in size):
+            raise ValueError(
+                "employees, employees_year and size_source come together or not at all"
+            )
+        limits = SIZE_RANGES.get(self.category)
+        if limits is None:
+            return self
+        if self.employees is None:
+            raise ValueError(
+                f"category {self.category} requires employees, employees_year "
+                "and size_source"
+            )
+        low, high = limits
+        if self.employees < low or (high is not None and self.employees > high):
+            allowed = f"at least {low}" if high is None else f"{low} to {high}"
+            raise ValueError(f"category {self.category} needs {allowed} employees")
         return self
 
 
@@ -682,6 +741,7 @@ __all__ = [
     "IDENTITY_ERRORS",
     "MIN_CASES",
     "QUOTAS",
+    "SIZE_RANGES",
     "CaseCoverage",
     "CaseOutcome",
     "CoverageTotals",

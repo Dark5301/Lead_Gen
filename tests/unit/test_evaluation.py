@@ -2,6 +2,7 @@
 
 import json
 import tomllib
+from collections import Counter
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -30,9 +31,11 @@ from leadgen.services.assessment import (
 )
 from leadgen.services.deps import PipelineDeps
 from leadgen.services.evaluation import (
+    CATEGORIES,
     CATEGORY_EXPECTATION,
     GROUNDING_ERRORS_MAX,
     QUOTAS,
+    SIZE_RANGES,
     CaseOutcome,
     EvalCase,
     EvalReport,
@@ -50,6 +53,18 @@ _REPO = Path(__file__).parents[2]
 _NOTE = "Observed an operating site with a 2026 copyright."
 
 
+def _size_fields(category: str) -> dict[str, Any]:
+    """The size fields a category must have, inside its range."""
+    employees = {"positive_target": 100, "mid_size": 300, "too_big": 5000}.get(category)
+    if employees is None:
+        return {}
+    return {
+        "employees": employees,
+        "employees_year": 2026,
+        "size_source": "own page: number of employees",
+    }
+
+
 def _case_dict(domain: str, category: str, *, reviewed: bool = True) -> dict[str, Any]:
     expected, error_type = CATEGORY_EXPECTATION[category]  # type: ignore[index]
     case: dict[str, Any] = {
@@ -62,7 +77,7 @@ def _case_dict(domain: str, category: str, *, reviewed: bool = True) -> dict[str
     }
     if error_type is not None:
         case["expected_error_type"] = error_type
-    return case
+    return case | _size_fields(category)
 
 
 def _full_cases(*, reviewed: bool = True) -> list[dict[str, Any]]:
@@ -155,6 +170,11 @@ def test_failed_requires_an_error_type_and_others_forbid_one() -> None:
         ("parked", "FAILED", "DomainRedirected"),
         ("redirect", "FAILED", "ParkedDomain"),
         ("blog_media", "FAILED", "ParkedDomain"),
+        ("mid_size", "NOT_QUALIFIED", None),
+        ("too_big", "QUALIFIED", None),
+        ("manufacturer", "QUALIFIED", None),
+        ("vendor", "QUALIFIED", None),
+        ("already_automated", "QUALIFIED", None),
     ],
 )
 def test_a_case_must_match_what_its_category_expects(
@@ -176,6 +196,115 @@ def test_unknown_fields_and_short_notes_are_rejected() -> None:
         EvalCase.model_validate(_case_dict("a.com", "directory") | {"note": "short"})
 
 
+@pytest.mark.parametrize(
+    ("category", "employees", "allowed"),
+    [
+        ("positive_target", 19, False),
+        ("positive_target", 20, True),
+        ("positive_target", 250, True),
+        ("positive_target", 251, False),
+        ("mid_size", 250, False),
+        ("mid_size", 251, True),
+        ("mid_size", 500, True),
+        ("mid_size", 501, False),
+        ("too_big", 500, False),
+        ("too_big", 501, True),
+        ("manufacturer", 1, True),
+        ("vendor", 90_000, True),
+    ],
+)
+def test_the_size_must_be_in_the_range_of_the_category(
+    category: str, employees: int, allowed: bool
+) -> None:
+    case = _case_dict("a.com", category) | {
+        "employees": employees,
+        "employees_year": 2026,
+        "size_source": "own page",
+    }
+    if allowed:
+        assert EvalCase.model_validate(case).employees == employees
+        return
+    with pytest.raises(ValidationError, match=f"category {category} needs") as caught:
+        EvalCase.model_validate(case)
+    # The rule names its limits, never the rejected value.
+    assert f" {employees} " not in str(caught.value)
+
+
+@pytest.mark.parametrize("category", ["positive_target", "manufacturer"])
+@pytest.mark.parametrize("missing", ["employees", "employees_year", "size_source"])
+def test_the_size_fields_come_together_or_not_at_all(
+    category: str, missing: str
+) -> None:
+    case = _case_dict("a.com", category) | {
+        "employees": 100,
+        "employees_year": 2026,
+        "size_source": "a source that stays private",
+    }
+    del case[missing]
+
+    with pytest.raises(ValidationError, match="together or not at all") as caught:
+        EvalCase.model_validate(case)
+    assert "stays private" not in str(caught.value)
+
+
+@pytest.mark.parametrize("category", sorted(SIZE_RANGES))
+def test_three_categories_require_a_size(category: str) -> None:
+    case = _case_dict("a.com", category)
+    for key in ("employees", "employees_year", "size_source"):
+        del case[key]
+
+    with pytest.raises(ValidationError, match=f"{category} requires employees"):
+        EvalCase.model_validate(case)
+    # Every other category may leave it out.
+    assert EvalCase.model_validate(_case_dict("a.com", "vendor")).employees is None
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        {"employees": 0},
+        {"employees_year": 1999},
+        {"employees_year": 2101},
+        {"size_source": "page"},
+        {"size_source": "x" * 301},
+    ],
+)
+def test_the_size_fields_have_limits(wrong: dict[str, Any]) -> None:
+    size = {"employees": 5, "employees_year": 2026, "size_source": "own page"}
+    good = _case_dict("a.com", "vendor") | size
+    assert EvalCase.model_validate(good).size_source == "own page"
+
+    with pytest.raises(ValidationError):
+        EvalCase.model_validate(good | wrong)
+
+
+def test_the_category_minimums() -> None:
+    assert QUOTAS == {
+        "positive_target": 10,
+        "mid_size": 2,
+        "too_big": 5,
+        "manufacturer": 4,
+        "vendor": 3,
+        "already_automated": 2,
+        "not_a_fit": 4,
+        "parked": 3,
+        "redirect": 3,
+        "registered_agent_or_placeholder": 3,
+        "directory": 4,
+        "blog_media": 3,
+    }
+    assert set(CATEGORIES) == set(QUOTAS) == set(CATEGORY_EXPECTATION)
+
+
+@pytest.mark.parametrize("category", sorted(QUOTAS))
+def test_one_case_below_a_minimum_is_rejected(category: str) -> None:
+    cases = _full_cases()
+    cases.remove(next(c for c in cases if c["category"] == category))
+
+    with pytest.raises(ValidationError, match=f"quota not met: {category}"):
+        _set(cases)
+
+
 def test_select_filters_by_category_and_limit() -> None:
     eval_set = _set(_full_cases())
 
@@ -189,7 +318,20 @@ def test_the_repository_labels_file_validates() -> None:
     """The proposed labels must always satisfy the rules, reviewed or not."""
     eval_set = load_eval_set(_REPO / "eval" / "labels.toml")
 
-    assert len(eval_set.cases) >= 30
+    assert Counter(c.category for c in eval_set.cases) == {
+        "positive_target": 15,
+        "mid_size": 2,
+        "too_big": 9,
+        "manufacturer": 5,
+        "vendor": 4,
+        "already_automated": 2,
+        "not_a_fit": 7,
+        "blog_media": 7,
+        "directory": 5,
+        "parked": 3,
+        "redirect": 3,
+        "registered_agent_or_placeholder": 3,
+    }
     assert all(c.note and c.verified_on <= date.today() for c in eval_set.cases)
     companyname = next(c for c in eval_set.cases if c.domain == "companyname.com")
     assert companyname.category == "redirect"
@@ -210,6 +352,9 @@ def test_the_repository_labels_file_has_only_expected_keys() -> None:
             "reviewed",
             "verified_on",
             "note",
+            "employees",
+            "employees_year",
+            "size_source",
         }
         for case in raw["case"]
     )
@@ -912,6 +1057,8 @@ def _write_labels(path: Path, cases: list[dict[str, Any]]) -> Path:
         for key, value in case.items():
             if isinstance(value, bool):
                 lines.append(f"{key} = {str(value).lower()}")
+            elif isinstance(value, int):
+                lines.append(f"{key} = {value}")
             elif isinstance(value, date):
                 lines.append(f"{key} = {value.isoformat()}")
             else:
@@ -1005,7 +1152,7 @@ def test_an_unreviewed_run_exits_1_with_an_incomplete_report(
     captured = capsys.readouterr()
     document = json.loads(captured.out)
     assert document["verdict"]["verdict"] == "INCOMPLETE"
-    assert len(document["report"]["outcomes"]) == calls["cases"] == 30
+    assert len(document["report"]["outcomes"]) == calls["cases"] == 46
     assert calls["build"] == {"prepare_store": False}
     assert calls["closed"] is True
     assert calls["filtered"] is False

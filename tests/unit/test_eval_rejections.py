@@ -117,6 +117,9 @@ def _case(domain: str = "example.com") -> EvalCase:
             "reviewed": True,
             "verified_on": "2026-12-13",
             "note": "Operating distributor, used as a rejection test case.",
+            "employees": 100,
+            "employees_year": 2026,
+            "size_source": "own page: number of employees",
         }
     )
 
