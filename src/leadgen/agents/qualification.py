@@ -15,12 +15,16 @@ from leadgen.domain.schemas import (
     CompanyQualification,
     CompanyQualificationV2Output,
     CompanyQualificationV3Output,
+    CompanyQualificationV5Output,
 )
 from leadgen.utils.text import GAP_MARKER, has_gap_marker, quote_in_context
 
 # The one output tool of every qualification agent; the evaluation suite reads it
 # back from the message history to tell a rejected answer from other failures.
 QUALIFICATION_OUTPUT_TOOL: Final[str] = "submit_qualification"
+
+# Every output whose quotes cite document_index.
+type CitedOutput = CompanyQualificationV2Output | CompanyQualificationV5Output
 
 
 def build_qualification_agent(
@@ -84,7 +88,7 @@ async def run_qualification(
     )
 
 
-def _build_cited_agent[O: CompanyQualificationV2Output](
+def _build_cited_agent[O: CitedOutput](
     cfg: LLMConfig, prompt: str, output_type: type[O]
 ) -> Agent[QualificationDeps, O]:
     """The agent behind every prompt version that cites document_index."""
@@ -157,7 +161,14 @@ def build_qualification_agent_v3(
     return _build_cited_agent(cfg, prompt, CompanyQualificationV3Output)
 
 
-async def run_cited_qualification[O: CompanyQualificationV2Output](
+def build_qualification_agent_v5(
+    cfg: LLMConfig, prompt: str
+) -> Agent[QualificationDeps, CompanyQualificationV5Output]:
+    # The stated sizes are not checked here: they must never cost a retry.
+    return _build_cited_agent(cfg, prompt, CompanyQualificationV5Output)
+
+
+async def run_cited_qualification[O: CitedOutput](
     agent: Agent[QualificationDeps, O],
     *,
     model: Model,

@@ -249,10 +249,10 @@ class QualificationConfig(BaseModel):
             ge=1,
             le=10,
             description="v1: minimum verbatim quotes; "
-            "v2/v3: minimum first-party quotes for QUALIFIED",
+            "v2 and later: minimum first-party quotes for QUALIFIED",
         ),
     ] = 1
-    prompt_version: Literal["v1", "v2", "v3", "v4"] = "v3"
+    prompt_version: Literal["v1", "v2", "v3", "v4", "v5"] = "v3"
 
 
 class WorkerConfig(BaseModel):

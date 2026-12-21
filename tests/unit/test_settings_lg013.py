@@ -270,14 +270,14 @@ def test_prompt_version_defaults_to_v3() -> None:
     assert _settings().qualification.prompt_version == "v3"
 
 
-@pytest.mark.parametrize("version", ["v1", "v2", "v3", "v4"])
+@pytest.mark.parametrize("version", ["v1", "v2", "v3", "v4", "v5"])
 def test_prompt_version_accepts_the_shipped_versions(version: str) -> None:
     cfg = QualificationConfig.model_validate({"prompt_version": version})
 
     assert cfg.prompt_version == version
 
 
-@pytest.mark.parametrize("version", ["v5", "v0", "1", "V2", "v1.2", "", "latest"])
+@pytest.mark.parametrize("version", ["v6", "v0", "1", "V2", "v1.2", "", "latest"])
 def test_prompt_version_rejects_everything_else(version: str) -> None:
     with pytest.raises(ValidationError):
         QualificationConfig.model_validate({"prompt_version": version})
@@ -285,7 +285,8 @@ def test_prompt_version_rejects_everything_else(version: str) -> None:
 
 def test_min_source_quotes_description_covers_both_versions() -> None:
     assert QualificationConfig.model_fields["min_source_quotes"].description == (
-        "v1: minimum verbatim quotes; v2/v3: minimum first-party quotes for QUALIFIED"
+        "v1: minimum verbatim quotes; "
+        "v2 and later: minimum first-party quotes for QUALIFIED"
     )
 
 

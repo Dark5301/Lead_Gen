@@ -697,7 +697,7 @@
       },
       "QualificationView": {
         "additionalProperties": false,
-        "description": "A stored qualification of either prompt version, as the API shows it.",
+        "description": "A stored qualification of any prompt version, as the API shows it.",
         "properties": {
           "ai_readiness_score": {
             "maximum": 10.0,

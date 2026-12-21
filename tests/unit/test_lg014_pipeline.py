@@ -41,6 +41,7 @@ from leadgen.services.deps import (
     QualifierV1,
     QualifierV2,
     QualifierV3,
+    QualifierV5,
     build_pipeline_deps,
     close_pipeline_deps,
 )
@@ -185,6 +186,7 @@ def prompts_loaded(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
         ("v2", QualifierV2),
         ("v3", QualifierV3),
         ("v4", QualifierV3),
+        ("v5", QualifierV5),
     ],
 )
 async def test_each_prompt_version_gets_its_qualifier(

@@ -1,3 +1,4 @@
+import re
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
@@ -13,7 +14,10 @@ from pydantic import (
     HttpUrl,
     StringConstraints,
     TypeAdapter,
+    ValidationError,
     ValidationInfo,
+    ValidatorFunctionWrapHandler,
+    WrapValidator,
     field_validator,
     model_validator,
 )
@@ -96,8 +100,9 @@ DOMAIN_PATTERN: Final[str] = (
 )
 SHA256_PATTERN: Final[str] = r"^[0-9a-f]{64}$"
 # Prompt versions whose output cites document_index and is stored as
-# CompanyQualificationV2 (URL and first-party flag resolved by Python).
-CITED_PROMPT_VERSIONS: Final[frozenset[str]] = frozenset({"v2", "v3", "v4"})
+# CompanyQualificationV2 (URL and first-party flag resolved by Python). v5 adds
+# fields to that form: see CompanyQualificationV5.
+CITED_PROMPT_VERSIONS: Final[frozenset[str]] = frozenset({"v2", "v3", "v4", "v5"})
 PROMPT_VERSION_PATTERN: Final[str] = r"^v\d+(\.\d+){0,2}$"
 # One optional vendor segment, for gateway ids such as "openai:openai/gpt-6-luna".
 MODEL_NAME_PATTERN: Final[str] = r"^[a-z0-9-]+:(?:[a-z0-9-]+/)?[A-Za-z0-9._-]+$"
@@ -379,12 +384,16 @@ SourceUrl = Annotated[
 ]
 
 
-def _v1_description(name: str) -> str:
-    """A v1 field's description, so v2 cannot drift from it."""
-    description = CompanyQualification.model_fields[name].description
+def _description(model: type[BaseModel], name: str) -> str:
+    """A field's description, so a later version cannot drift from it."""
+    description = model.model_fields[name].description
     if description is None:
-        raise RuntimeError(f"CompanyQualification.{name} has no description")
+        raise RuntimeError(f"{model.__name__}.{name} has no description")
     return description
+
+
+def _v1_description(name: str) -> str:
+    return _description(CompanyQualification, name)
 
 
 class QuoteCitation(LLMContract):
@@ -404,6 +413,19 @@ class QuoteCitation(LLMContract):
         QuoteText,
         Field(description="Exact characters copied from that document's text."),
     ]
+
+
+def _reject_duplicate_citations(v: list[QuoteCitation]) -> list[QuoteCitation]:
+    seen: set[tuple[int, str]] = set()
+    for citation in v:
+        key = (citation.document_index, citation.text.casefold())
+        if key in seen:
+            raise ValueError(
+                "Validation failed for 'source_quotes': Duplicate item found. "
+                "Each (document_index, text) pair must be unique."
+            )
+        seen.add(key)
+    return v
 
 
 def _reject_duplicate_pain_points(v: list[str]) -> list[str]:
@@ -479,16 +501,7 @@ class CompanyQualificationV2Output(LLMContract):
     @field_validator("source_quotes")
     @classmethod
     def reject_duplicate_citations(cls, v: list[QuoteCitation]) -> list[QuoteCitation]:
-        seen: set[tuple[int, str]] = set()
-        for citation in v:
-            key = (citation.document_index, citation.text.casefold())
-            if key in seen:
-                raise ValueError(
-                    "Validation failed for 'source_quotes': Duplicate item found. "
-                    "Each (document_index, text) pair must be unique."
-                )
-            seen.add(key)
-        return v
+        return _reject_duplicate_citations(v)
 
     @model_validator(mode="after")
     def require_pain_points_if_automation_needed(self) -> Self:
@@ -520,6 +533,179 @@ class CompanyQualificationV3Output(CompanyQualificationV2Output):
             ),
         ),
     ]
+
+
+# --- Prompt v5: what the company is and the size it states (LG-017) ---
+
+type BusinessType = Literal[
+    "distributor", "manufacturer", "automation_vendor", "other", "unclear"
+]
+# Why a lead was not qualified, in the order policies.rejection_reasons gives them.
+type RejectionReason = Literal[
+    "manufacturer",
+    "automation_vendor",
+    "too_big",
+    "no_manual_work",
+    "low_score",
+    "few_own_quotes",
+]
+
+WRITTEN_COUNT_PATTERN: Final[str] = r"(\d{1,3}(?:,\d{3})+|\d+)\s*\+?"
+
+
+def _written_count(value: object) -> object:
+    """Read "1,200" or "1,200+" as 1200; anything else is left to pydantic."""
+    if isinstance(value, bool):
+        raise ValueError("count must be a number")
+    if isinstance(value, str) and (
+        match := re.fullmatch(WRITTEN_COUNT_PATTERN, value.strip())
+    ):
+        return int(match[1].replace(",", ""))
+    return value
+
+
+# Without limits on purpose: utils.size_check judges the values after the agent has
+# finished, so an odd one means "not stated" and never costs another request.
+class StatedSizeCitation(BaseModel):
+    """A number the company's own pages state, and the words that state it."""
+
+    model_config = ConfigDict(extra="ignore", frozen=True, hide_input_in_errors=True)
+
+    count: Annotated[
+        int,
+        BeforeValidator(_written_count),
+        Field(description="The number as written, for example 1200 for '1,200+'."),
+    ]
+    document_index: Annotated[
+        int,
+        Field(description="The index attribute of the <document> that states it."),
+    ]
+    text: Annotated[
+        str,
+        Field(
+            description=(
+                "The shortest exact span of that document with the number and what "
+                "it counts."
+            )
+        ),
+    ]
+
+
+def _null_when_odd(
+    value: object, handler: ValidatorFunctionWrapHandler
+) -> StatedSizeCitation | None:
+    try:
+        parsed: StatedSizeCitation | None = handler(value)
+    except ValidationError:
+        return None
+    return parsed
+
+
+# Every field is written out, as in v2: the model answers in schema order, and a
+# subclass would put the new fields last, after the score they should inform.
+class CompanyQualificationV5Output(LLMContract):
+    """The tool argument schema for prompt v5. Field order is part of the contract."""
+
+    company_name: Annotated[
+        ShortText, Field(description=_v1_description("company_name"))
+    ]
+
+    estimated_tech_maturity: Annotated[
+        Literal["Legacy", "Modern", "AI-Native"],
+        Field(description=_v1_description("estimated_tech_maturity")),
+    ]
+
+    source_quotes: Annotated[
+        list[QuoteCitation],
+        Field(
+            min_length=MIN_LIST_ITEMS,
+            max_length=MAX_QUOTES,
+            description=_description(CompanyQualificationV2Output, "source_quotes"),
+        ),
+    ]
+
+    business_type: Annotated[
+        Literal["distributor", "manufacturer", "automation_vendor", "other", "unclear"],
+        Field(description="How the company mainly earns its money."),
+    ]
+
+    stated_employees: Annotated[
+        StatedSizeCitation | None,
+        WrapValidator(_null_when_odd),
+        Field(
+            description=(
+                "The number of employees of the whole company that a first-party "
+                "document states in digits, or null."
+            )
+        ),
+    ]
+
+    stated_locations: Annotated[
+        StatedSizeCitation | None,
+        WrapValidator(_null_when_odd),
+        Field(
+            description=(
+                "The number of the company's own locations that a first-party "
+                "document states in digits, or null."
+            )
+        ),
+    ]
+
+    pain_points_detected: Annotated[
+        list[QuoteText],
+        Field(
+            max_length=MAX_PAIN_POINTS,
+            description=_v1_description("pain_points_detected"),
+        ),
+    ]
+
+    needs_automation: Annotated[
+        bool, Field(description=_v1_description("needs_automation"))
+    ]
+
+    ai_readiness_score: Annotated[
+        int,
+        Field(
+            ge=SCORE_MIN,
+            le=SCORE_MAX,
+            description=_description(
+                CompanyQualificationV3Output, "ai_readiness_score"
+            ),
+        ),
+    ]
+
+    personalized_pitch_angle: Annotated[
+        MediumText, Field(description=_v1_description("personalized_pitch_angle"))
+    ]
+
+    reasoning: Annotated[LongText, Field(description=_v1_description("reasoning"))]
+
+    @model_validator(mode="before")
+    @classmethod
+    def missing_size_is_not_stated(cls, data: object) -> object:
+        """A left out size reads as null; the schema still asks for both."""
+        if isinstance(data, Mapping):
+            return {"stated_employees": None, "stated_locations": None, **data}
+        return data
+
+    @field_validator("pain_points_detected")
+    @classmethod
+    def reject_duplicate_pain_points(cls, v: list[str]) -> list[str]:
+        return _reject_duplicate_pain_points(v)
+
+    @field_validator("source_quotes")
+    @classmethod
+    def reject_duplicate_citations(cls, v: list[QuoteCitation]) -> list[QuoteCitation]:
+        return _reject_duplicate_citations(v)
+
+    @model_validator(mode="after")
+    def require_pain_points_if_automation_needed(self) -> Self:
+        if self.needs_automation and not self.pain_points_detected:
+            raise ValueError(
+                "Validation failed: 'pain_points_detected' must contain at least "
+                "one item when 'needs_automation' is True."
+            )
+        return self
 
 
 class SourceQuote(InternalContract):
@@ -561,7 +747,28 @@ class CompanyQualificationV2(InternalContract):
         return self
 
 
-type StoredQualification = CompanyQualification | CompanyQualificationV2
+class CheckedSize(InternalContract):
+    """A size Python found stated on one of the company's own pages (LG-017)."""
+
+    count: Annotated[int, Field(ge=1)]
+    text: QuoteText
+    url: SourceUrl
+
+
+class CompanyQualificationV5(CompanyQualificationV2):
+    """The stored form of a prompt v5 qualification."""
+
+    business_type: BusinessType
+    # None when no first-party page states it, or when the check refused it.
+    stated_employees: CheckedSize | None
+    stated_locations: CheckedSize | None
+    # Empty exactly when the lead was QUALIFIED.
+    rejection_reasons: list[RejectionReason]
+
+
+type StoredQualification = (
+    CompanyQualification | CompanyQualificationV2 | CompanyQualificationV5
+)
 
 
 def parse_stored_qualification(
@@ -570,6 +777,8 @@ def parse_stored_qualification(
     """Read a stored qualification with the contract of the prompt that wrote it."""
     if prompt_version == "v1":
         return CompanyQualification.model_validate(raw)
+    if prompt_version == "v5":
+        return CompanyQualificationV5.model_validate(raw)
     if prompt_version in CITED_PROMPT_VERSIONS:
         return CompanyQualificationV2.model_validate(raw)
     raise ValueError(f"unknown prompt_version {prompt_version!r}")
@@ -605,8 +814,14 @@ def _display_quotes(quotes: list[SourceQuoteView]) -> list[SourceQuoteView]:
     ]
 
 
+# The API shows these on the lead itself (LG-017), not inside the qualification.
+V5_ONLY_KEYS: Final[frozenset[str]] = frozenset(
+    CompanyQualificationV5.model_fields
+) - frozenset(CompanyQualificationV2.model_fields)
+
+
 class QualificationView(ApiResponse):
-    """A stored qualification of either prompt version, as the API shows it."""
+    """A stored qualification of any prompt version, as the API shows it."""
 
     company_name: str
     estimated_tech_maturity: Literal["Legacy", "Modern", "AI-Native"]
@@ -621,6 +836,13 @@ class QualificationView(ApiResponse):
     # None unless the lead passed: see LeadRead and PITCH_STATUSES.
     personalized_pitch_angle: str | None
     reasoning: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def drop_v5_keys(cls, data: object) -> object:
+        if isinstance(data, Mapping) and V5_ONLY_KEYS & data.keys():
+            return {k: v for k, v in data.items() if k not in V5_ONLY_KEYS}
+        return data
 
 
 class DiscoveryQuery(LLMContract):
@@ -1543,13 +1765,19 @@ __all__ = [
     "SHA256_PATTERN",
     "SHORT_TEXT_MAX",
     "STORED_RUN_ADAPTER",
+    "V5_ONLY_KEYS",
+    "WRITTEN_COUNT_PATTERN",
     "ApiRequest",
     "ApiResponse",
     "BudgetUsage",
+    "BusinessType",
+    "CheckedSize",
     "CompanyQualification",
     "CompanyQualificationV2",
     "CompanyQualificationV2Output",
     "CompanyQualificationV3Output",
+    "CompanyQualificationV5",
+    "CompanyQualificationV5Output",
     "ContactCandidate",
     "ContactList",
     "ContactRead",
@@ -1578,6 +1806,7 @@ __all__ = [
     "QualificationView",
     "QuoteCitation",
     "QuoteText",
+    "RejectionReason",
     "RunCreateRequest",
     "RunCreateResponse",
     "RunListItem",
@@ -1597,6 +1826,7 @@ __all__ = [
     "SourceQuote",
     "SourceQuoteView",
     "SourceUrl",
+    "StatedSizeCitation",
     "StoredQualification",
     "StoredRunParams",
     "SystemMeta",

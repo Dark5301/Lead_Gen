@@ -19,6 +19,7 @@ from leadgen.agents.qualification import (
     build_qualification_agent,
     build_qualification_agent_v2,
     build_qualification_agent_v3,
+    build_qualification_agent_v5,
 )
 from leadgen.agents.site_people import (
     SITE_PEOPLE_PROMPT_VERSION,
@@ -50,6 +51,7 @@ from leadgen.domain.schemas import (
     CompanyQualification,
     CompanyQualificationV2Output,
     CompanyQualificationV3Output,
+    CompanyQualificationV5Output,
     DiscoveryPlan,
     DiscoveryQuery,
     NormalizedDomain,
@@ -223,7 +225,12 @@ class QualifierV3:
     agent: Agent[QualificationDeps, CompanyQualificationV3Output]
 
 
-type Qualifier = QualifierV1 | QualifierV2 | QualifierV3
+@dataclass(frozen=True, slots=True)
+class QualifierV5:
+    agent: Agent[QualificationDeps, CompanyQualificationV5Output]
+
+
+type Qualifier = QualifierV1 | QualifierV2 | QualifierV3 | QualifierV5
 
 
 @dataclass(frozen=True, slots=True)
@@ -334,6 +341,10 @@ async def build_pipeline_deps(
             case "v3" | "v4":
                 qualifier = QualifierV3(
                     build_qualification_agent_v3(settings.llm, qualification_prompt)
+                )
+            case "v5":
+                qualifier = QualifierV5(
+                    build_qualification_agent_v5(settings.llm, qualification_prompt)
                 )
             case unreachable:
                 assert_never(unreachable)

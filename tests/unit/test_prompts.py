@@ -33,6 +33,10 @@ _SHA256 = {
     "qualification_v4.md": (
         "d869cf921e2d9c1573c762fb837c342f24544e55f86c7544835dfb9d30a494c1"
     ),
+    # LG-017 S2 B1: business type and stated size.
+    "qualification_v5.md": (
+        "6b6637c5fd48ca5fe64e4f20da49c25804c73750710697200aa8e62080247033"
+    ),
     # LG-015 B1: v1 unchanged plus a section for follow-up rounds.
     "discovery_v2.md": (
         "e9ca26b62ed17014767b950d1565068553c5d8a7bac78dc402804a87ee631b67"
@@ -194,7 +198,7 @@ def _words(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9]+", text.lower()))
 
 
-@pytest.mark.parametrize("version", ["v3", "v4"])
+@pytest.mark.parametrize("version", ["v3", "v4", "v5"])
 def test_a_qualification_prompt_has_no_evaluation_domain(version: str) -> None:
     """Class-level rules only: a domain in the prompt would be teaching the test."""
     text = load_prompt("qualification", version).lower()
@@ -205,14 +209,15 @@ def test_a_qualification_prompt_has_no_evaluation_domain(version: str) -> None:
         assert normalized not in text, normalized
 
 
-def test_v4_adds_no_evaluation_company_name() -> None:
+@pytest.mark.parametrize("version", ["v4", "v5"])
+def test_a_later_prompt_adds_no_evaluation_company_name(version: str) -> None:
     """A bare company name counts too, unless v3 already used it as a plain word."""
     v3_words = _words(load_prompt("qualification", "v3"))
-    v4_words = _words(load_prompt("qualification", "v4"))
+    words = _words(load_prompt("qualification", version))
 
     for domain in _label_domains():
         normalized = normalize_domain(domain)
         assert normalized is not None
         name = normalized.split(".")[0]
         if name not in v3_words:
-            assert name not in v4_words, name
+            assert name not in words, name

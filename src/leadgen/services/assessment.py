@@ -2,19 +2,27 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from leadgen.agents.deps import QualificationDeps
-from leadgen.agents.qualification import run_cited_qualification, run_qualification
+from leadgen.agents.qualification import (
+    CitedOutput,
+    run_cited_qualification,
+    run_qualification,
+)
 from leadgen.clients.probe import ProbeResult
 from leadgen.clients.tavily import SourceDocument
-from leadgen.config.settings import ResearchConfig
-from leadgen.domain.policies import decide_outcome
+from leadgen.config.settings import QualificationConfig, ResearchConfig
+from leadgen.domain.policies import decide_outcome, rejection_reasons
 from leadgen.domain.schemas import (
     MAX_ERROR_MESSAGE_CHARS,
+    MAX_QUOTE_CHARS,
     MAX_SOURCE_URL_CHARS,
+    CheckedSize,
     CompanyQualificationV2,
-    CompanyQualificationV2Output,
+    CompanyQualificationV5,
+    CompanyQualificationV5Output,
     NormalizedDomain,
     QualificationResult,
     SourceQuote,
+    StatedSizeCitation,
     StoredQualification,
 )
 from leadgen.services.compliance import match_disqualifiers
@@ -23,11 +31,13 @@ from leadgen.services.deps import (
     QualifierV1,
     QualifierV2,
     QualifierV3,
+    QualifierV5,
 )
 from leadgen.services.enrichment import select_documents
 from leadgen.services.identity import judge_identity
 from leadgen.services.research import ResearchTrace, research_company
 from leadgen.utils.domains import normalize_domain
+from leadgen.utils.size_check import is_stated
 from leadgen.utils.text import strip_legal_suffix, truncate
 from leadgen.utils.trim import strip_gap_markers, trim_pages
 
@@ -50,8 +60,26 @@ class AssessmentDone:
 type Assessment = AssessmentFailed | AssessmentDone
 
 
+def _checked_size(
+    citation: StatedSizeCitation | None, qdeps: QualificationDeps
+) -> CheckedSize | None:
+    """The size when one of the company's own pages really states it, else None."""
+    if citation is None or not 0 <= citation.document_index < len(qdeps.documents):
+        return None
+    document = qdeps.documents[citation.document_index]
+    text = citation.text.strip()
+    if (
+        not document.is_first_party
+        # The stored form refuses a longer quote.
+        or len(text) > MAX_QUOTE_CHARS
+        or not is_stated(citation.count, text, document.normalized_text)
+    ):
+        return None
+    return CheckedSize(count=citation.count, text=text, url=document.url)
+
+
 def _resolve_citations(
-    out: CompanyQualificationV2Output, qdeps: QualificationDeps
+    out: CitedOutput, qdeps: QualificationDeps
 ) -> CompanyQualificationV2:
     """Python, not the model, decides where each quote came from."""
     quotes = [
@@ -62,7 +90,7 @@ def _resolve_citations(
         )
         for citation in out.source_quotes
     ]
-    return CompanyQualificationV2(
+    stored = CompanyQualificationV2(
         company_name=out.company_name,
         estimated_tech_maturity=out.estimated_tech_maturity,
         source_quotes=quotes,
@@ -72,6 +100,16 @@ def _resolve_citations(
         personalized_pitch_angle=out.personalized_pitch_angle,
         reasoning=out.reasoning,
     )
+    if not isinstance(out, CompanyQualificationV5Output):
+        return stored
+    return CompanyQualificationV5(
+        **dict(stored),
+        business_type=out.business_type,
+        stated_employees=_checked_size(out.stated_employees, qdeps),
+        stated_locations=_checked_size(out.stated_locations, qdeps),
+        # Filled in by _with_reasons once the name is final.
+        rejection_reasons=[],
+    )
 
 
 def _clean_company_name(q: StoredQualification) -> StoredQualification:
@@ -80,6 +118,21 @@ def _clean_company_name(q: StoredQualification) -> StoredQualification:
         return q
     # A model copy with updates skips validation, so rebuild and revalidate.
     return type(q).model_validate(q.model_dump() | {"company_name": cleaned})
+
+
+def _with_reasons(
+    q: StoredQualification, cfg: QualificationConfig
+) -> StoredQualification:
+    """A v5 qualification remembers why it was refused; older forms cannot."""
+    if not isinstance(q, CompanyQualificationV5):
+        return q
+    reasons = rejection_reasons(
+        q,
+        min_score=cfg.min_ai_readiness_score,
+        require_needs_automation=cfg.require_needs_automation,
+        min_source_quotes=cfg.min_source_quotes,
+    )
+    return type(q).model_validate(q.model_dump() | {"rejection_reasons": list(reasons)})
 
 
 def _trimmed(
@@ -186,10 +239,18 @@ async def assess_domain(
                 )
                 stored = _resolve_citations(run_v3.output, qdeps)
                 requests, model_name = run_v3.requests, run_v3.model_name
+            case QualifierV5(agent=agent_v5):
+                run_v5 = await run_cited_qualification(
+                    agent_v5, model=deps.model, cfg=settings.llm, deps=qdeps
+                )
+                stored = _resolve_citations(run_v5.output, qdeps)
+                requests, model_name = run_v5.requests, run_v5.model_name
 
     await deps.budget.record("llm", requests)
 
     stored = _clean_company_name(stored)
+
+    stored = _with_reasons(stored, settings.qualification)
 
     outcome = decide_outcome(
         stored,

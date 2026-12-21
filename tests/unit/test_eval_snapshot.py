@@ -859,7 +859,7 @@ async def test_run_eval_names_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
 
     p6 = next(c for c in evaluation.score(report).criteria if c.id == "P6")
     assert p6.passed
-    assert "cited prompt (v2/v3/v4) (ran v3)" in p6.detail
+    assert "cited prompt (v2/v3/v4/v5) (ran v3)" in p6.detail
 
 
 # --- LG-014-F1/S3: merging snapshots ---------------------------------------------
