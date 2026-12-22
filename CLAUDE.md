@@ -30,9 +30,11 @@ Stack (Docker Compose): `docker compose up -d --build` runs `migrate`, `api`, `w
 
 ## Architecture
 
-Backend layering in `src/leadgen/`: `api/` (FastAPI routers under `v1/`, `X-API-Key` auth in `api/security.py`) → `services/` (business logic; the `PipelineDeps` bundle of clients/sessions/agents is built in `services/deps.py`) → `db/repositories/` (async SQLAlchemy + asyncpg) and `clients/` (Tavily, embeddings, Qdrant, Redis, Hunter, host probe). `agents/` holds pydantic-ai discovery/qualification agents; prompts are versioned markdown in `agents/prompts/` (selected via `LEADGEN_QUALIFICATION__PROMPT_VERSION`). `domain/` holds enums, schemas, errors and policies.
+Backend layering in `src/leadgen/`: `api/` (FastAPI routers under `v1/`, `X-API-Key` auth in `api/security.py`) → `services/` (business logic; the `PipelineDeps` bundle of clients/sessions/agents is built in `services/deps.py`) → `db/repositories/` (async SQLAlchemy + asyncpg) and `clients/` (Tavily, embeddings, Qdrant, Redis, Hunter, host probe). `agents/` holds pydantic-ai discovery, discovery filter and qualification agents; prompts are versioned markdown in `agents/prompts/` (the qualification one is selected via `LEADGEN_QUALIFICATION__PROMPT_VERSION`). `domain/` holds enums, schemas, errors and policies.
 
 Pipeline (Taskiq on a Redis stream; names/timeouts/cron in `workers/names.py`): run → `discover_run` → per lead `enrich_and_qualify` → `index_lead` (QUALIFIED only) and `enrich_contacts` (if enabled). The scheduler fires `sweep_stale` (re-kicks stale rows; this is the recovery mechanism, so no result backend or retry schedule is persisted) and a daily `purge_contacts`. Task bodies in `workers/tasks/` wrap service calls in `workers/stage.py::run_stage`, which records failures and decides retry vs. terminal.
+
+Sector discovery filters each round's new domains with one LLM call (`agents/discovery_filter.py`) before they count toward the run. It must fail open: any error, timeout or spent budget keeps every domain and logs a WARNING. Titles, snippets and evidence never reach the logs.
 
 Lead/run status machines are `LEAD_TRANSITIONS` / `RUN_TRANSITIONS` in `domain/enums.py`; status changes must go through them.
 

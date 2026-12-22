@@ -174,6 +174,32 @@ lists and lead pages would fail. Leads already judged by v5 keep their verdict.
 Old leads are neither re-scored nor marked as duplicates. They can be the original of a
 new duplicate.
 
+### LG-017-F1: discovery filter, no company size
+
+There is no migration and no new setting. Deploy the API and the console together, as
+`deploy.sh` does: the old console cannot read the new run list. A request that still
+sends `company_size` gets a `422`; stored runs keep loading.
+
+Each search round of a sector run now makes one more LLM request, so at most 4 more per
+run (12 if every answer has to be retried). They count toward
+`LEADGEN_BUDGET__LLM_REQUESTS_DAILY`. Tavily credits per run do not go up.
+
+After the first sector run, read the worker log:
+
+```bash
+cd ~/Lead_Gen && docker compose -p lead_gen logs worker | grep -E "discovery (filter|candidate)|sector discovery"
+```
+
+- `discovery candidate dropped ... domain=... reason=...`: one line per dropped domain.
+  Look through them. A good company in this list is worth reporting.
+- `sector discovery ... dropped_kind= dropped_region= filter_failed=`: the summary.
+- `discovery filter skipped ... reason=...` (warning): the filter did not work in that
+  round and every domain was kept. The reason is `budget`, `redis`, `no_agent` or an error
+  type. If `filter_failed` equals the number of rounds, the filter never worked.
+
+Every contact search now looks for the decision makers of a small business, also for leads
+of older runs.
+
 ## 3. Rollback
 
 ```bash

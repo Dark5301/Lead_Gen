@@ -29,13 +29,13 @@ services that can scale to zero.
 
 | Capability | What it does |
 |---|---|
-| **Discovery** | A pydantic-ai discovery agent turns a run's brief into candidate company domains, using basic Tavily web searches. Platforms, known giants, marketplaces, directories and automation vendors (`utils/blocked_domains.py`) and the configured exclusion list are dropped before any research. |
+| **Discovery** | A pydantic-ai discovery agent turns a run's brief into candidate company domains, using basic Tavily web searches. Platforms, known giants, marketplaces, directories and automation vendors (`utils/blocked_domains.py`) and the configured exclusion list are dropped before any research. In each search round one model call then reads the titles and snippets of the new domains and names those that clearly are not distributors or lie outside the region. Python drops one only when its evidence is really in that domain's results; if the call fails, every domain is kept. Sector runs look for independent companies of roughly 20 to 250 employees. |
 | **Identity checks** | Before any paid search, a host probe rejects parked domains and domains that redirect elsewhere (`ParkedDomain`, `DomainRedirected`). |
 | **Company research** | The worker reads the company's homepage, picks at most five telling pages from its links (quote request, ordering, credit, careers, contact, about, integration) and fetches them with one Tavily Extract call. Tavily Map and one basic search step in only when the site gives too little. Pages are trimmed to the passages about orders, quotes and accounts, with a `[…]` line at every cut. `SiteUnreachable` and `NoEvidence` mark leads with nothing to read. |
 | **Enrichment & qualification** | A qualification agent scores each lead against the profile. Prompts are versioned (`agents/prompts/qualification_v{1..5}.md`). The default is `v3`; every version since `v2` stores cited quotes and marks which ones are first-party. `v5` also records the business type and the size the company states, and Python rejects manufacturers, automation vendors and companies that are too big. Use it only after it passes the evaluation. Leads that match configured disqualifier tokens are rejected. |
 | **Semantic indexing** | `QUALIFIED` leads are embedded (OpenAI `text-embedding-3-small` by default) into Qdrant. Each collection records the model, dimension, distance and embedding host that built it, and the service will not start if those records don't match its settings. Postgres is the source of truth, so the index can always be rebuilt. |
 | **Possible duplicates** | A lead that qualifies is compared with earlier ones. Two of three signals (same phone, same name, a link to the other lead's domain) mark it as a possible duplicate. Both leads stay, but the automatic, paid contact search is skipped for the marked one; the operator can still start it. |
-| **Contact enrichment** *(optional, off by default)* | Hunter.io domain search and email verification with daily credit budgets, a cap on queued requests, and automatic purging after the retention period. Contact data never appears in logs, CLI output, error text or CSV exports. |
+| **Contact enrichment** *(optional, off by default)* | Hunter.io domain search for the decision makers of a small business (owner, president, general manager and similar), and email verification with daily credit budgets, a cap on queued requests, and automatic purging after the retention period. Contact data never appears in logs, CLI output, error text or CSV exports. |
 | **Budgets** | Daily (UTC) meters for `tavily`, `llm`, `hunter_search` and `hunter_verify`, which can be capped, halted and resumed from the CLI. |
 | **Recovery** | A scheduled sweeper re-queues stale work. Because of this the queue keeps no result backend and no persisted retry schedule. |
 | **Operator console** | A single-operator Next.js app for launching runs, watching progress, opening a lead's dossier (quotes and first-party badges), semantic search, CSV export and contact requests. It sits behind Basic Auth with origin and CSRF checks, and the API key never reaches the browser. |
@@ -147,8 +147,8 @@ The OpenAPI document is checked in at `frontend/tests/fixtures/openapi.json`.
 Lead_Gen/
 ├── src/leadgen/
 │   ├── api/              # FastAPI app: health routes, v1 routers, X-API-Key security
-│   ├── agents/           # pydantic-ai discovery & qualification agents
-│   │   └── prompts/      #   versioned prompts (discovery_v1..v3, qualification_v1..v5)
+│   ├── agents/           # pydantic-ai discovery, discovery filter & qualification agents
+│   │   └── prompts/      #   versioned prompts (discovery_v1..v3, discovery_filter_v1, qualification_v1..v5)
 │   ├── services/         # business logic: discovery, qualification, indexing, search,
 │   │                     #   contacts, budget, exports, evaluation, vector admin
 │   ├── workers/          # Taskiq broker, scheduler, stage runner, heartbeat
