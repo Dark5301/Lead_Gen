@@ -75,7 +75,6 @@ def _sector() -> SectorRunRequest:
         mode="sector",
         sector="Dental clinics",
         region="Pune",
-        company_size="smb",
         keywords=[],
     )
 
@@ -174,7 +173,7 @@ async def test_run_listing_pages_newest_first_with_counts(
     sector = items[str(tied[0])]
     assert sector["label"] == "Dental clinics · Pune"
     assert sector["seed_count"] is None
-    assert sector["company_size"] == "smb"
+    assert "company_size" not in sector
     assert sum(sector["lead_counts"].values()) == 0
     assert items[str(newest)]["error_type"] == "UpstreamError"
     assert items[str(newest)]["lead_counts"]["indexed"] == 1

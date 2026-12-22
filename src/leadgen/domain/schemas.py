@@ -1158,8 +1158,6 @@ class SectorRunRequest(ApiRequest):
         ),
     ]
 
-    company_size: Literal["smb", "mid_market", "enterprise"] | None = None
-
 
 RunCreateRequest = Annotated[
     SeedRunRequest | SectorRunRequest,
@@ -1170,8 +1168,9 @@ RUN_CREATE_ADAPTER: Final[TypeAdapter[SeedRunRequest | SectorRunRequest]] = Type
     RunCreateRequest
 )
 
-# Keys that runs stored before LG-015 hold and that no longer mean anything.
-LEGACY_RUN_KEYS: Final[frozenset[str]] = frozenset({"max_domains"})
+# Keys that older stored runs hold and that no longer mean anything:
+# max_domains until LG-015, company_size until LG-017-F1.
+LEGACY_RUN_KEYS: Final[frozenset[str]] = frozenset({"max_domains", "company_size"})
 
 
 def _drop_legacy_run_keys(data: object) -> object:
@@ -1194,8 +1193,8 @@ class SeedRunParams(SeedRunRequest):
 
 class SectorRunParams(SectorRunRequest):
     """
-    A sector run as stored. Runs created before LG-015 also hold ``max_domains``,
-    which is ignored.
+    A sector run as stored. Older runs also hold ``max_domains`` or
+    ``company_size``, which are ignored.
     """
 
     @model_validator(mode="before")
@@ -1398,7 +1397,6 @@ class RunListItem(ApiResponse):
     mode: Literal["seed", "sector"]
     label: ShortText
     seed_count: Annotated[int, Field(ge=0, le=MAX_SEED_DOMAINS)] | None
-    company_size: Literal["smb", "mid_market", "enterprise"] | None
     error_type: str | None
     created_at: AwareDatetime
     updated_at: AwareDatetime
@@ -1410,18 +1408,14 @@ class RunListItem(ApiResponse):
     def from_summary(cls, run: RunSummary, lead_counts: LeadCounts) -> Self:
         request = run.input_params
         seed_count: int | None = None
-        company_size: Literal["smb", "mid_market", "enterprise"] | None = None
         if isinstance(request, SeedRunRequest):
             seed_count = len(request.seed_domains)
-        else:
-            company_size = request.company_size
         return cls(
             id=run.id,
             status=run.status,
             mode=request.mode,
             label=_run_label(request),
             seed_count=seed_count,
-            company_size=company_size,
             error_type=None if run.error is None else run.error.error_type,
             created_at=run.created_at,
             updated_at=run.updated_at,

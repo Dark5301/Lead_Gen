@@ -1002,22 +1002,6 @@
         "additionalProperties": false,
         "description": "One row of the run list: a derived label, state, timing and lead counts.",
         "properties": {
-          "company_size": {
-            "anyOf": [
-              {
-                "enum": [
-                  "smb",
-                  "mid_market",
-                  "enterprise"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Company Size"
-          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -1108,7 +1092,6 @@
           "mode",
           "label",
           "seed_count",
-          "company_size",
           "error_type",
           "created_at",
           "updated_at",
@@ -1237,24 +1220,8 @@
       },
       "SectorRunParams": {
         "additionalProperties": false,
-        "description": "A sector run as stored. Runs created before LG-015 also hold ``max_domains``,\nwhich is ignored.",
+        "description": "A sector run as stored. Older runs also hold ``max_domains`` or\n``company_size``, which are ignored.",
         "properties": {
-          "company_size": {
-            "anyOf": [
-              {
-                "enum": [
-                  "smb",
-                  "mid_market",
-                  "enterprise"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Company Size"
-          },
           "keywords": {
             "items": {
               "maxLength": 50,
@@ -1295,22 +1262,6 @@
         "additionalProperties": false,
         "description": "A user request to discover companies based on sector, region, and keywords.",
         "properties": {
-          "company_size": {
-            "anyOf": [
-              {
-                "enum": [
-                  "smb",
-                  "mid_market",
-                  "enterprise"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Company Size"
-          },
           "keywords": {
             "items": {
               "maxLength": 50,

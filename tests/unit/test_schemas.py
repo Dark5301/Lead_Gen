@@ -477,7 +477,7 @@ def test_run_create_adapter_discriminates_on_mode() -> None:
     )
     assert isinstance(sector, SectorRunRequest)
     assert sector.keywords == []
-    assert sector.company_size is None
+    assert not hasattr(sector, "company_size")
     with pytest.raises(ValidationError):
         RUN_CREATE_ADAPTER.validate_python({"mode": "other"})
     with pytest.raises(ValidationError):
@@ -498,6 +498,19 @@ def test_run_create_adapter_discriminates_on_mode() -> None:
             "region": "India",
             "max_domains": 10,
         },
+        # LG-017-F1: nor a company size, not even an empty one.
+        {
+            "mode": "sector",
+            "sector": "logistics",
+            "region": "India",
+            "company_size": "smb",
+        },
+        {
+            "mode": "sector",
+            "sector": "logistics",
+            "region": "India",
+            "company_size": None,
+        },
     ],
 )
 def test_run_create_request_rejects_bad_payloads(payload: dict[str, Any]) -> None:
@@ -517,7 +530,6 @@ def test_run_create_request_coerces_and_round_trips() -> None:
             "sector": "logistics",
             "region": "India",
             "keywords": ["freight"],
-            "company_size": "smb",
         }
     )
     for original in (req, sector):

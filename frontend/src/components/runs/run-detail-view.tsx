@@ -27,7 +27,6 @@ function inputRows(input: RunInput): [string, string][] {
     ["Sector", input.sector],
     ["Region", input.region],
     ["Keywords", input.keywords.join(", ") || "—"],
-    ["Company size", input.company_size ?? "Any"],
   ];
 }
 

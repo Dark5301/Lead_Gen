@@ -13,7 +13,7 @@ from leadgen.clients.contacts.hunter import (
 from leadgen.config.settings import ContactsConfig
 from leadgen.domain.contacts import ContactVerificationStatus
 from leadgen.domain.errors import UpstreamError
-from leadgen.domain.personas import persona_for
+from leadgen.domain.personas import CONTACT_PERSONA
 
 _KEY = "hunter-secret-key-123"
 _EMAIL = "jane.doe@example.com"
@@ -93,7 +93,7 @@ async def test_find_candidates_sends_locked_params_and_header_only_key() -> None
         return httpx.Response(200, json=_search_payload())
 
     client = _client(handler)
-    persona = persona_for("smb")
+    persona = CONTACT_PERSONA
     result = await client.find_candidates("example.com", persona=persona)
     await client.aclose()
 
@@ -121,6 +121,27 @@ async def test_find_candidates_sends_locked_params_and_header_only_key() -> None
     assert odd.phone is None
     assert odd.linkedin_url is None
     assert odd.provider_confidence is None
+
+
+async def test_the_contact_search_sends_the_small_business_request() -> None:
+    """LG-017-F1: the request every run size now sends, written out."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=_search_payload())
+
+    client = _client(handler)
+    await client.find_candidates("example.com", persona=CONTACT_PERSONA)
+    await client.aclose()
+
+    assert dict(seen[0].url.params) == {
+        "domain": "example.com",
+        "type": "personal",
+        "seniority": "executive",
+        "department": "executive,management,operations",
+        "limit": "10",
+    }
 
 
 @pytest.mark.parametrize(
@@ -181,7 +202,7 @@ async def test_status_matrix(status: int, retryable: bool, error_type: str) -> N
     body = {"errors": [{"details": f"leak {_EMAIL} Jane Doe"}]}
     client = _client(lambda _r: httpx.Response(status, json=body))
     with pytest.raises(UpstreamError) as info:
-        await client.find_candidates("example.com", persona=persona_for("smb"))
+        await client.find_candidates("example.com", persona=CONTACT_PERSONA)
     await client.aclose()
 
     exc = info.value
@@ -242,7 +263,7 @@ async def test_timeout_is_retryable() -> None:
 
     client = _client(handler)
     with pytest.raises(UpstreamError) as info:
-        await client.find_candidates("example.com", persona=persona_for("smb"))
+        await client.find_candidates("example.com", persona=CONTACT_PERSONA)
     await client.aclose()
     assert info.value.retryable is True
     assert info.value.error_type == "Timeout"
@@ -261,7 +282,7 @@ async def test_timeout_is_retryable() -> None:
 async def test_malformed_search_payload_is_terminal(content: bytes) -> None:
     client = _client(lambda _r: httpx.Response(200, content=content))
     with pytest.raises(UpstreamError) as info:
-        await client.find_candidates("example.com", persona=persona_for("smb"))
+        await client.find_candidates("example.com", persona=CONTACT_PERSONA)
     await client.aclose()
     exc = info.value
     assert exc.retryable is False
@@ -340,7 +361,7 @@ async def test_build_contact_clients_verifier_modes() -> None:
 async def test_billed_counts_every_email_including_dropped_ones() -> None:
     client = _client(lambda _r: httpx.Response(200, json=_search_payload()))
 
-    result = await client.find_candidates("example.com", persona=persona_for("smb"))
+    result = await client.find_candidates("example.com", persona=CONTACT_PERSONA)
     await client.aclose()
 
     # Five emails came back; only two survive the client's own filtering.
@@ -352,7 +373,7 @@ async def test_billed_counts_every_email_including_dropped_ones() -> None:
 async def test_billed_is_zero_when_no_emails_come_back() -> None:
     client = _client(lambda _r: httpx.Response(200, json={"data": {"emails": []}}))
 
-    result = await client.find_candidates("example.com", persona=persona_for("smb"))
+    result = await client.find_candidates("example.com", persona=CONTACT_PERSONA)
     await client.aclose()
 
     assert result.candidates == []
@@ -373,7 +394,7 @@ async def test_billed_follows_the_credits_header(header: str, billed: int) -> No
         )
     )
 
-    result = await client.find_candidates("example.com", persona=persona_for("smb"))
+    result = await client.find_candidates("example.com", persona=CONTACT_PERSONA)
     await client.aclose()
 
     assert result.billed == billed
@@ -389,7 +410,7 @@ async def test_an_unusable_credits_header_falls_back_to_the_email_count(
         )
     )
 
-    result = await client.find_candidates("example.com", persona=persona_for("smb"))
+    result = await client.find_candidates("example.com", persona=CONTACT_PERSONA)
     await client.aclose()
 
     assert result.billed == 1

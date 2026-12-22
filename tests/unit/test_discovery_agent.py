@@ -1,4 +1,4 @@
-from typing import Any, Literal
+from typing import Any
 
 import pytest
 from pydantic_ai.models.test import TestModel
@@ -13,8 +13,6 @@ from leadgen.config.settings import LLMConfig
 from leadgen.domain.errors import UpstreamError
 from leadgen.domain.schemas import SectorRunRequest
 
-Size = Literal["smb", "mid_market", "enterprise"] | None
-
 
 def _query(text: str) -> dict[str, Any]:
     return {
@@ -26,15 +24,12 @@ def _query(text: str) -> dict[str, Any]:
     }
 
 
-def _deps(
-    max_queries: int, sector: str = "dental clinics", size: Size = None
-) -> DiscoveryDeps:
+def _deps(max_queries: int, sector: str = "dental clinics") -> DiscoveryDeps:
     request = SectorRunRequest(
         mode="sector",
         sector=sector,
         region="Texas",
         keywords=["growth", "hiring"],
-        company_size=size,
     )
     return DiscoveryDeps(request=request, max_queries=max_queries)
 
@@ -76,7 +71,6 @@ def test_render_run_parameters_shape() -> None:
     assert "keywords: growth, hiring" in out
     assert "company_size: any" in out
     assert "max_queries: 3" in out
-    assert "company_size: smb" in _render_run_parameters(_deps(3, size="smb"))
 
 
 def test_render_run_parameters_neutralizes_delimiter() -> None:

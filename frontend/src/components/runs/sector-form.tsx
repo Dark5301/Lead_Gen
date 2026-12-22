@@ -3,7 +3,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Controller, useForm } from "react-hook-form";
 import { Button } from "@/components/ui/button";
-import { Input, Label, Select } from "@/components/ui/input";
+import { Input, Label } from "@/components/ui/input";
 import type { RunInput } from "@/lib/api/schemas";
 import { FieldError } from "./field-error";
 import { RUN_DOMAIN_LIMIT } from "@/lib/run-limits";
@@ -13,7 +13,7 @@ import { TagInput } from "./tag-input";
 export function SectorForm({ onSubmit, pending }: { onSubmit: (input: RunInput) => void; pending: boolean }) {
   const form = useForm<SectorFormValues>({
     resolver: zodResolver(sectorFormSchema),
-    defaultValues: { sector: "", region: "", keywords: [], company_size: "" },
+    defaultValues: { sector: "", region: "", keywords: [] },
   });
   const { errors } = form.formState;
 
@@ -27,7 +27,6 @@ export function SectorForm({ onSubmit, pending }: { onSubmit: (input: RunInput) 
           sector: values.sector,
           region: values.region,
           keywords: values.keywords,
-          company_size: values.company_size === "" ? null : values.company_size,
         }),
       )}
     >
@@ -48,17 +47,6 @@ export function SectorForm({ onSubmit, pending }: { onSubmit: (input: RunInput) 
           name="keywords"
           render={({ field }) => <TagInput id="keywords" value={field.value} onChange={field.onChange} />}
         />
-      </div>
-      <div className="flex flex-wrap gap-4">
-        <div className="space-y-1.5">
-          <Label htmlFor="company-size">Company size</Label>
-          <Select id="company-size" {...form.register("company_size")}>
-            <option value="">Any</option>
-            <option value="smb">Small business</option>
-            <option value="mid_market">Mid-market</option>
-            <option value="enterprise">Enterprise</option>
-          </Select>
-        </div>
       </div>
       <p className="text-xs text-muted-foreground">
         Finds up to {RUN_DOMAIN_LIMIT} new companies per run. Companies already in your leads are skipped.

@@ -6,7 +6,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 
 from leadgen.domain.contacts import ContactVerificationStatus
 from leadgen.domain.errors import UpstreamError
-from leadgen.domain.personas import persona_for
+from leadgen.domain.personas import CONTACT_PERSONA
 from leadgen.domain.schemas import ContactCandidate
 from leadgen.services.budget import BudgetGuard
 from leadgen.services.contacts import (
@@ -16,7 +16,7 @@ from leadgen.services.contacts import (
 )
 
 _DOMAIN = "example.com"
-_PERSONA = persona_for("smb")
+_PERSONA = CONTACT_PERSONA
 
 
 def _cand(

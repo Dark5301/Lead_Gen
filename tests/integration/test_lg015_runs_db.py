@@ -100,6 +100,9 @@ async def test_post_with_too_many_seeds_is_a_clear_422(
             "/v1/runs",
             json={"mode": "seed", "seed_domains": ["acme.com"], "max_domains": 5},
         )
+        size_field = await client.post(
+            "/v1/runs", json={**SECTOR.model_dump(mode="json"), "company_size": "smb"}
+        )
 
     assert too_many.status_code == 422
     assert too_many.json() == {
@@ -109,6 +112,9 @@ async def test_post_with_too_many_seeds_is_a_clear_422(
     }
     assert legacy_field.status_code == 422
     assert "max_domains" in legacy_field.text
+    # LG-017-F1: refused like max_domains.
+    assert size_field.status_code == 422
+    assert "company_size" in size_field.text
     async with session_scope(session_factory) as session:
         assert await session.scalar(select(func.count()).select_from(Run)) == 0
     assert broker.sent == []
@@ -129,7 +135,8 @@ async def test_legacy_runs_still_list_and_read(
     assert listing.status_code == 200
     items = {item["id"]: item for item in listing.json()["items"]}
     assert items[str(seed_id)]["seed_count"] == 60
-    assert items[str(sector_id)]["company_size"] == "smb"
+    assert items[str(sector_id)]["label"] == "Industrial distributors \u00b7 Ohio"
+    assert "company_size" not in listing.text + sector.text
     assert "max_domains" not in listing.text
     assert seed.status_code == 200
     assert len(seed.json()["run"]["input_params"]["seed_domains"]) == 60

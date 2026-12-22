@@ -92,20 +92,18 @@ async def test_request_is_idempotent(
         assert await ContactRepository(session).request(lead_id) is False
 
 
-async def test_claim_counts_attempts_and_reads_company_size(
+async def test_claim_counts_attempts(
     session_factory: Factory, run_id: uuid.UUID
 ) -> None:
     lead_id = await seed_lead(
         session_factory,
         run_id,
         contacts_status=ContactSearchStatus.PENDING,
-        company_size="enterprise",
     )
     async with session_scope(session_factory) as session:
         first = await ContactRepository(session).claim(lead_id)
     assert first is not None
     assert first.domain == "example.com"
-    assert first.company_size == "enterprise"
     assert first.attempt == 1
     async with session_scope(session_factory) as session:
         second = await ContactRepository(session).claim(lead_id)
@@ -132,21 +130,6 @@ async def test_claim_refuses_other_states(
     async with session_scope(session_factory) as session:
         assert await ContactRepository(session).claim(lead_id) is None
     assert (await _state(session_factory, lead_id)).contacts_attempts == 0
-
-
-async def test_claim_unknown_company_size_is_none(
-    session_factory: Factory, run_id: uuid.UUID
-) -> None:
-    lead_id = await seed_lead(
-        session_factory,
-        run_id,
-        contacts_status=ContactSearchStatus.PENDING,
-        company_size="gigantic",
-    )
-    async with session_scope(session_factory) as session:
-        claim = await ContactRepository(session).claim(lead_id)
-    assert claim is not None
-    assert claim.company_size is None
 
 
 async def test_complete_saves_ranked_rows_and_replay_replaces_them(

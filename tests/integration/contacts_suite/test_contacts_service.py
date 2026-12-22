@@ -1,13 +1,14 @@
 import uuid
+from typing import Any
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from leadgen.clients.contacts import CandidateSearch
 from leadgen.config.settings import Settings
 from leadgen.db.engine import session_scope
-from leadgen.db.models import Lead
+from leadgen.db.models import Lead, Run
 from leadgen.db.repositories.contacts import ContactRepository
 from leadgen.domain.contacts import (
     ContactSearchStatus,
@@ -15,7 +16,7 @@ from leadgen.domain.contacts import (
 )
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import UpstreamError
-from leadgen.domain.personas import PersonaSpec
+from leadgen.domain.personas import CONTACT_PERSONA, PersonaSpec
 from leadgen.domain.schemas import ContactCandidate, NormalizedDomain
 from leadgen.services.contacts import (
     delete_contact,
@@ -96,10 +97,44 @@ async def test_qualified_lead_gets_ranked_verified_contacts(
     assert all(r.verified_at is not None for r in rows)
 
 
-async def test_persona_follows_the_run_company_size(
-    worker_settings: Settings, session_factory: Factory, run_id: uuid.UUID
+@pytest.mark.parametrize(
+    "stored",
+    [
+        None,
+        {
+            "mode": "sector",
+            "sector": "Bearings",
+            "region": "Ohio",
+            "keywords": [],
+            "company_size": "enterprise",
+            "max_domains": 50,
+        },
+    ],
+    ids=["seed-run", "old-enterprise-run"],
+)
+@pytest.mark.parametrize("operator", [False, True], ids=["automatic", "console"])
+async def test_every_search_uses_the_small_business_persona(
+    worker_settings: Settings,
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    stored: dict[str, Any] | None,
+    operator: bool,
 ) -> None:
-    lead_id = await _pending(session_factory, run_id, company_size="enterprise")
+    """LG-017-F1: whatever size the run was stored with, and whoever asks."""
+    if stored is not None:
+        async with session_scope(session_factory) as session:
+            await session.execute(
+                update(Run).where(Run.id == run_id).values(input_params=stored)
+            )
+    if operator:
+        lead_id = await seed_lead(session_factory, run_id)
+        async with session_scope(session_factory) as session:
+            assert (
+                await ContactRepository(session).request_operator(lead_id)
+                == "requested"
+            )
+    else:
+        lead_id = await _pending(session_factory, run_id)
     enricher = FakeEnricher(_candidates())
     deps = build_deps(
         contacts_settings(worker_settings),
@@ -108,8 +143,7 @@ async def test_persona_follows_the_run_company_size(
         verifier=FakeVerifier(),
     )
     await enrich_contacts(deps, lead_id)
-    persona: PersonaSpec = enricher.personas[0]
-    assert persona.provider_departments == "operations,it,management"
+    assert enricher.personas == [CONTACT_PERSONA]
 
 
 async def test_none_found_when_every_candidate_is_filtered(

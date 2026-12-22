@@ -29,7 +29,7 @@ from leadgen.domain.contacts import (
     hunter_search_credits,
 )
 from leadgen.domain.errors import UpstreamError
-from leadgen.domain.personas import PersonaSpec, match_title, persona_for
+from leadgen.domain.personas import CONTACT_PERSONA, PersonaSpec, match_title
 from leadgen.domain.schemas import (
     ContactCandidate,
     ContactList,
@@ -351,7 +351,7 @@ async def _search_contacts(
         await deps.budget.release("hunter_search", units)
         return _skipped(lead_id)
 
-    persona = persona_for(claim.company_size)
+    persona = CONTACT_PERSONA
     try:
         found = await enricher.find_candidates(claim.domain, persona=persona)
     except UpstreamError as exc:

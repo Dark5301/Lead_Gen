@@ -26,7 +26,6 @@ from leadgen.db.models import (
     ContactAccessEvent,
     ContactSuppression,
     Lead,
-    Run,
 )
 from leadgen.domain.contacts import (
     OPERATOR_RESET_FROM,
@@ -48,7 +47,6 @@ _IN_FLIGHT: Final[tuple[ContactSearchStatus, ...]] = (
     ContactSearchStatus.PENDING,
     ContactSearchStatus.SEARCHING,
 )
-_COMPANY_SIZES: Final[frozenset[str]] = frozenset({"smb", "mid_market", "enterprise"})
 
 type OperatorRequestResult = Literal[
     "requested", "reset", "in_flight", "not_eligible", "missing"
@@ -81,7 +79,6 @@ class ContactClaim:
     """What a worker needs to search for one lead's contacts."""
 
     domain: str
-    company_size: Literal["smb", "mid_market", "enterprise"] | None
     attempt: int
 
 
@@ -281,15 +278,7 @@ class ContactRepository:
         if row is None:
             return None
         domain, attempt = row
-
-        params = await self._session.scalar(
-            select(Run.input_params)
-            .join(Lead, Lead.run_id == Run.id)
-            .where(Lead.id == lead_id)
-        )
-        raw_size = params.get("company_size") if params is not None else None
-        company_size = raw_size if raw_size in _COMPANY_SIZES else None
-        return ContactClaim(domain=domain, company_size=company_size, attempt=attempt)
+        return ContactClaim(domain=domain, attempt=attempt)
 
     async def refund_attempt(self, lead_id: uuid.UUID) -> None:
         """

@@ -37,7 +37,8 @@ def _render_run_parameters(deps: DiscoveryDeps) -> str:
         f"sector: {_defang(deps.request.sector)}",
         f"region: {_defang(deps.request.region)}",
         f"keywords: {keywords}",
-        f"company_size: {deps.request.company_size or 'any'}",
+        # Fixed (LG-017-F1): the prompt defines "any" as our one target size.
+        "company_size: any",
         f"max_queries: {deps.max_queries}",
     ]
     if deps.round_number > 1:

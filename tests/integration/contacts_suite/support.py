@@ -9,14 +9,13 @@ from typing import Any, cast
 
 from pydantic import SecretStr
 from redis.asyncio import Redis
-from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from taskiq import Context, TaskiqMessage
 
 from leadgen.clients.contacts import CandidateSearch
 from leadgen.config.settings import ContactsConfig, Settings
 from leadgen.db.engine import session_scope
-from leadgen.db.models import Lead, Run
+from leadgen.db.models import Lead
 from leadgen.domain.contacts import (
     ContactSearchStatus,
     ContactVerificationStatus,
@@ -190,7 +189,6 @@ async def seed_lead(
     status: LeadStatus = LeadStatus.QUALIFIED,
     contacts_status: ContactSearchStatus = ContactSearchStatus.NOT_REQUESTED,
     contacts_attempts: int = 0,
-    company_size: str | None = None,
 ) -> uuid.UUID:
     needs_qualification = status in (
         LeadStatus.QUALIFIED,
@@ -216,14 +214,6 @@ async def seed_lead(
         session.add(lead)
         await session.flush()
         lead_id = lead.id
-        if company_size is not None:
-            run = await session.get(Run, run_id)
-            assert run is not None
-            await session.execute(
-                update(Run)
-                .where(Run.id == run_id)
-                .values(input_params={**run.input_params, "company_size": company_size})
-            )
     return lead_id
 
 

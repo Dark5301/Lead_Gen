@@ -1,8 +1,6 @@
 import re
-from collections.abc import Mapping
 from dataclasses import dataclass
-from types import MappingProxyType
-from typing import Final, Literal
+from typing import Final
 
 from leadgen.domain.contacts import ContactSeniority
 
@@ -54,7 +52,8 @@ def _has_phrase(text: str, phrase: str) -> bool:
     return f" {phrase} " in f" {text} "
 
 
-_SMB_PERSONA: Final[PersonaSpec] = PersonaSpec(
+# Who to contact, for every search (LG-017-F1): we target small businesses only.
+CONTACT_PERSONA: Final[PersonaSpec] = PersonaSpec(
     provider_seniority="executive",
     provider_departments="executive,management,operations",
     tiers=(
@@ -82,97 +81,6 @@ _SMB_PERSONA: Final[PersonaSpec] = PersonaSpec(
     ),
 )
 
-_MID_MARKET_PERSONA: Final[PersonaSpec] = PersonaSpec(
-    provider_seniority="executive,senior",
-    provider_departments="executive,operations,it,management",
-    tiers=(
-        (
-            TitleRule("coo", ContactSeniority.C_LEVEL),
-            TitleRule("vp operations", ContactSeniority.VP),
-            TitleRule("head of operations", ContactSeniority.HEAD),
-            TitleRule("cto", ContactSeniority.C_LEVEL),
-            TitleRule("vp engineering", ContactSeniority.VP),
-        ),
-        (
-            TitleRule("ceo", ContactSeniority.C_LEVEL),
-            TitleRule("founder", ContactSeniority.FOUNDER),
-            TitleRule("president", ContactSeniority.C_LEVEL),
-        ),
-        (
-            TitleRule("director of operations", ContactSeniority.DIRECTOR),
-            TitleRule("director of engineering", ContactSeniority.DIRECTOR),
-            TitleRule("head of it", ContactSeniority.HEAD),
-            TitleRule("cio", ContactSeniority.C_LEVEL),
-        ),
-    ),
-)
-
-_ENTERPRISE_PERSONA: Final[PersonaSpec] = PersonaSpec(
-    provider_seniority="senior,executive",
-    provider_departments="operations,it,management",
-    tiers=(
-        (
-            TitleRule("vp operations", ContactSeniority.VP),
-            TitleRule("vp engineering", ContactSeniority.VP),
-            TitleRule("director of operations", ContactSeniority.DIRECTOR),
-            TitleRule("director of engineering", ContactSeniority.DIRECTOR),
-            TitleRule("head of automation", ContactSeniority.HEAD),
-            TitleRule("head of digital transformation", ContactSeniority.HEAD),
-        ),
-        (
-            TitleRule("coo", ContactSeniority.C_LEVEL),
-            TitleRule("cio", ContactSeniority.C_LEVEL),
-            TitleRule("cto", ContactSeniority.C_LEVEL),
-            TitleRule("chief digital", ContactSeniority.C_LEVEL),
-        ),
-        (
-            TitleRule("senior director operations", ContactSeniority.DIRECTOR),
-            TitleRule("senior director engineering", ContactSeniority.DIRECTOR),
-            TitleRule("head of shared services", ContactSeniority.HEAD),
-        ),
-    ),
-)
-
-_ANY_PERSONA: Final[PersonaSpec] = PersonaSpec(
-    provider_seniority="executive,senior",
-    provider_departments="executive,operations,it,management",
-    tiers=(
-        (
-            TitleRule("founder", ContactSeniority.FOUNDER),
-            TitleRule("owner", ContactSeniority.OWNER),
-            TitleRule("ceo", ContactSeniority.C_LEVEL),
-            TitleRule("coo", ContactSeniority.C_LEVEL),
-            TitleRule("cto", ContactSeniority.C_LEVEL),
-        ),
-        (
-            TitleRule("vp operations", ContactSeniority.VP),
-            TitleRule("vp engineering", ContactSeniority.VP),
-            TitleRule("head of operations", ContactSeniority.HEAD),
-        ),
-        (
-            TitleRule("director of operations", ContactSeniority.DIRECTOR),
-            TitleRule("director of engineering", ContactSeniority.DIRECTOR),
-        ),
-    ),
-)
-
-_PERSONAS: Final[Mapping[str, PersonaSpec]] = MappingProxyType(
-    {
-        "smb": _SMB_PERSONA,
-        "mid_market": _MID_MARKET_PERSONA,
-        "enterprise": _ENTERPRISE_PERSONA,
-        "any": _ANY_PERSONA,
-    }
-)
-
-
-def persona_for(
-    company_size: Literal["smb", "mid_market", "enterprise", "any"] | None,
-) -> PersonaSpec:
-    if company_size is None:
-        return _ANY_PERSONA
-    return _PERSONAS[company_size]
-
 
 def match_title(raw_title: str, persona: PersonaSpec) -> tuple[int, TitleRule] | None:
     text = normalize_for_match(raw_title)
@@ -189,10 +97,10 @@ def match_title(raw_title: str, persona: PersonaSpec) -> tuple[int, TitleRule] |
 
 
 __all__ = [
+    "CONTACT_PERSONA",
     "GLOBAL_EXCLUSIONS",
     "PersonaSpec",
     "TitleRule",
     "match_title",
     "normalize_for_match",
-    "persona_for",
 ]

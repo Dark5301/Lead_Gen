@@ -16,7 +16,7 @@ from leadgen.clients.contacts._otel import (
     suppress_http_spans,
 )
 from leadgen.clients.contacts.hunter import HunterContactClient
-from leadgen.domain.personas import persona_for
+from leadgen.domain.personas import CONTACT_PERSONA
 
 _EMAIL = "seeded.person@example.com"
 _NAME = "Seeded Person"
@@ -89,7 +89,7 @@ async def test_http_spans_are_suppressed_for_contact_calls(
 ) -> None:
     client = _instrumented_client(exporter)
     await client.verify(_EMAIL)
-    found = await client.find_candidates("example.com", persona=persona_for("smb"))
+    found = await client.find_candidates("example.com", persona=CONTACT_PERSONA)
     await client.aclose()
 
     assert [c.email for c in found.candidates] == [_EMAIL]

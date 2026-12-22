@@ -93,6 +93,39 @@ def test_a_legacy_run_shows_in_the_summary_and_the_list(legacy: dict[str, Any]) 
         assert item.label == "60 seed domains"
 
 
+@pytest.mark.parametrize("size", ["smb", "mid_market", "enterprise", None])
+@pytest.mark.parametrize("max_domains", [{"max_domains": 50}, {}], ids=["max", "plain"])
+def test_a_stored_company_size_is_dropped(
+    size: str | None, max_domains: dict[str, int]
+) -> None:
+    """LG-017-F1: runs stored with a size load, show and list without it."""
+    stored = {
+        "mode": "sector",
+        "sector": "Industrial distributors",
+        "region": "Ohio",
+        "keywords": ["bearings"],
+        "company_size": size,
+        **max_domains,
+    }
+
+    summary = RunSummary.model_validate(_stored_run(stored))
+    item = RunListItem.from_summary(summary, LeadCounts.from_mapping({}))
+
+    assert summary.input_params.model_dump() == {
+        "mode": "sector",
+        "sector": "Industrial distributors",
+        "region": "Ohio",
+        "keywords": ["bearings"],
+    }
+    assert "company_size" not in item.model_dump()
+    # An old run is planned with exactly the text of a run without a size.
+    assert isinstance(summary.input_params, SectorRunParams)
+    rendered = _render_run_parameters(
+        DiscoveryDeps(request=summary.input_params, max_queries=5)
+    )
+    assert "\ncompany_size: any\n" in rendered
+
+
 def test_stored_runs_still_refuse_unknown_keys() -> None:
     with pytest.raises(ValidationError):
         STORED_RUN_ADAPTER.validate_python({**LEGACY_SECTOR, "surprise": 1})

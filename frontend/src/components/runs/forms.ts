@@ -18,7 +18,6 @@ export const sectorFormSchema = z.object({
   sector: z.string().trim().min(2, "At least 2 characters").max(100, "At most 100 characters"),
   region: z.string().trim().min(2, "At least 2 characters").max(100, "At most 100 characters"),
   keywords: z.array(z.string().min(2).max(50)).max(10),
-  company_size: z.enum(["", "smb", "mid_market", "enterprise"]),
 });
 
 export type SeedFormValues = z.infer<typeof seedFormSchema>;

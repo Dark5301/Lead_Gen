@@ -1,6 +1,5 @@
 import random
 import string
-from typing import Literal
 
 import pytest
 
@@ -11,7 +10,7 @@ from leadgen.domain.contacts import (
     ContactSeniority,
     can_transition_contact,
 )
-from leadgen.domain.personas import match_title, persona_for
+from leadgen.domain.personas import CONTACT_PERSONA, match_title
 from leadgen.utils.emails import (
     ROLE_LOCAL_PARTS,
     WEBMAIL_DOMAINS,
@@ -19,8 +18,6 @@ from leadgen.utils.emails import (
     is_role_inbox,
     normalize_email,
 )
-
-Size = Literal["smb", "mid_market", "enterprise"]
 
 
 def test_transitions_cover_every_status_and_terminals_are_final() -> None:
@@ -42,30 +39,21 @@ def test_transitions_cover_every_status_and_terminals_are_final() -> None:
 
 
 @pytest.mark.parametrize(
-    ("size", "title", "tier"),
+    ("title", "tier"),
     [
-        ("smb", "Owner", 1),
-        ("smb", "Co-Founder & CEO", 1),
-        ("smb", "Chief Executive Officer", 1),
-        ("smb", "Chief Operating Officer", 2),
-        ("smb", "CTO", 3),
-        ("mid_market", "COO", 1),
-        ("mid_market", "Vice President, Operations", 1),
-        ("mid_market", "CEO", 2),
-        ("mid_market", "Director of Engineering", 3),
-        ("enterprise", "VP Operations", 1),
-        ("enterprise", "Head of Automation", 1),
-        ("enterprise", "CIO", 2),
-        ("enterprise", "Senior Director Engineering", 3),
+        ("Owner", 1),
+        ("Co-Founder & CEO", 1),
+        ("Chief Executive Officer", 1),
+        ("Chief Operating Officer", 2),
+        ("CTO", 3),
     ],
 )
-def test_persona_matrix_matches_each_tier(size: Size, title: str, tier: int) -> None:
-    matched = match_title(title, persona_for(size))
+def test_persona_matrix_matches_each_tier(title: str, tier: int) -> None:
+    matched = match_title(title, CONTACT_PERSONA)
     assert matched is not None
     assert matched[0] == tier
 
 
-@pytest.mark.parametrize("size", ["smb", "mid_market", "enterprise"])
 @pytest.mark.parametrize(
     "title",
     [
@@ -78,26 +66,36 @@ def test_persona_matrix_matches_each_tier(size: Size, title: str, tier: int) -> 
         "Marketing Intern",
     ],
 )
-def test_persona_matrix_rejects_excluded_titles(size: Size, title: str) -> None:
-    assert match_title(title, persona_for(size)) is None
+def test_persona_matrix_rejects_excluded_titles(title: str) -> None:
+    assert match_title(title, CONTACT_PERSONA) is None
 
 
-@pytest.mark.parametrize("size", ["smb", "mid_market", "enterprise"])
-def test_persona_matrix_rejects_no_match(size: Size) -> None:
-    assert match_title("Receptionist Lead", persona_for(size)) is None
+def test_persona_matrix_rejects_no_match() -> None:
+    assert match_title("Receptionist Lead", CONTACT_PERSONA) is None
 
 
-def test_enterprise_ceo_is_rejected() -> None:
-    assert match_title("CEO", persona_for("enterprise")) is None
-
-
-def test_none_company_size_uses_the_any_persona() -> None:
-    assert persona_for(None) is persona_for("any")
-    assert match_title("Founder", persona_for(None)) is not None
+def test_the_persona_is_the_small_business_one() -> None:
+    """LG-017-F1: written out, so an edit to the persona is a deliberate one."""
+    assert CONTACT_PERSONA.provider_seniority == "executive"
+    assert CONTACT_PERSONA.provider_departments == "executive,management,operations"
+    assert [[r.phrase for r in tier] for tier in CONTACT_PERSONA.tiers] == [
+        [
+            "owner",
+            "founder",
+            "co founder",
+            "ceo",
+            "chief executive",
+            "president",
+            "managing director",
+            "managing partner",
+        ],
+        ["coo", "chief operating", "general manager", "head of operations"],
+        ["cto", "chief technology", "head of technology"],
+    ]
 
 
 def test_seniority_of_matched_rule() -> None:
-    matched = match_title("Co-Founder", persona_for("smb"))
+    matched = match_title("Co-Founder", CONTACT_PERSONA)
     assert matched is not None
     assert matched[1].seniority is ContactSeniority.FOUNDER
 

@@ -19,7 +19,6 @@ const id = z.guid();
 const timestamp = z.iso.datetime({ offset: true });
 const count = z.number().int().min(0);
 const score = z.number().int().min(1).max(10);
-const companySize = z.enum(["smb", "mid_market", "enterprise"]);
 
 export const leadStatusSchema = z.enum(LEAD_STATUSES);
 export const runStatusSchema = z.enum(RUN_STATUSES);
@@ -70,7 +69,6 @@ export const sectorRunRequestSchema = z.object({
   sector: z.string().min(2).max(100),
   region: z.string().min(2).max(100),
   keywords: z.array(z.string().min(2).max(50)).max(10),
-  company_size: companySize.nullable(),
 });
 
 export const runInputSchema = z.discriminatedUnion("mode", [
@@ -79,7 +77,7 @@ export const runInputSchema = z.discriminatedUnion("mode", [
 ]);
 
 // Stored runs as the API returns them: the same fields (a run created before
-// LG-015 can hold up to 500 seeds; the API drops its old max_domains).
+// LG-015 can hold up to 500 seeds; the API drops old keys such as max_domains).
 export const seedRunParamsSchema = seedRunRequestSchema;
 export const sectorRunParamsSchema = sectorRunRequestSchema;
 
@@ -111,7 +109,6 @@ export const runListItemSchema = z.object({
   mode: z.enum(["seed", "sector"]),
   label: z.string(),
   seed_count: count.nullable(),
-  company_size: companySize.nullable(),
   error_type: z.string().nullable(),
   created_at: timestamp,
   updated_at: timestamp,

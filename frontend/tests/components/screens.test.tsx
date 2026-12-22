@@ -47,7 +47,6 @@ describe("T9 runs", () => {
     mode: "sector",
     label: "Dental · Pune",
     seed_count: null,
-    company_size: null,
     error_type: null,
     created_at: lead.created_at,
     updated_at: lead.created_at,
@@ -124,6 +123,28 @@ describe("T9 runs", () => {
 
     expect(screen.getByText(/Finds up to 20 new companies per run/)).toBeInTheDocument();
     expect(screen.queryByLabelText("Max domains")).not.toBeInTheDocument();
+  });
+
+  it("launches a sector run without a company size", async () => {
+    let body: unknown;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        body = JSON.parse(String(init.body));
+        return json({ run_id: LEAD_ID, status: "PENDING", accepted_count: 0, rejected_inputs: [] }, 202);
+      }),
+    );
+    renderWithClient(<LaunchDrawer open onOpenChange={() => {}} />);
+
+    await userEvent.click(screen.getByRole("button", { name: "Sector discovery" }));
+    expect(screen.queryByLabelText(/size/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Sector"), "Bearings");
+    await userEvent.type(screen.getByLabelText("Region"), "Ohio");
+    await userEvent.click(screen.getByRole("button", { name: "Launch run" }));
+
+    await screen.findByRole("status");
+    expect(body).toEqual({ mode: "sector", sector: "Bearings", region: "Ohio", keywords: [] });
   });
 
   it("shows the rejected list when no seed is valid", async () => {
