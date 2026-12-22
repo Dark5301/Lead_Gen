@@ -34,6 +34,9 @@ from leadgen.domain.enums import LeadStatus, RunStatus
 from leadgen.domain.quotes import select_display_quotes
 
 MAX_DISCOVERY_QUERIES: Final[int] = 5
+# One drop per candidate at most: a round has 5 queries of 5 results (LG-017-F1).
+MAX_DISCOVERY_DROPS: Final[int] = 25
+MAX_DROP_EVIDENCE_CHARS: Final[int] = 300
 # Only a lead that passed shows its pitch (LG-015 B2); the stored pitch is kept.
 PITCH_STATUSES: Final[frozenset[LeadStatus]] = frozenset(
     {LeadStatus.QUALIFIED, LeadStatus.INDEXED}
@@ -1626,6 +1629,49 @@ class SitePeopleOutput(LLMContract):
     ]
 
 
+type DropReason = Literal["not_a_distributor", "outside_region"]
+
+
+class DiscoveryDrop(LLMContract):
+    """
+    One candidate the discovery filter wants to drop (LG-017-F1).
+
+    The index range and a minimum evidence length are checked in Python, so one
+    bad drop is ignored instead of failing the whole answer.
+    """
+
+    candidate_index: Annotated[
+        int,
+        Field(description="The index attribute of the <candidate> to drop."),
+    ]
+    reason: DropReason
+    evidence: Annotated[
+        str,
+        Field(
+            max_length=MAX_DROP_EVIDENCE_CHARS,
+            description=(
+                "A few words copied exactly from that candidate's own domain, "
+                "URL, title or snippet that show the reason."
+            ),
+        ),
+    ]
+
+
+class DiscoveryFilterOutput(LLMContract):
+    """The tool argument schema of the discovery filter agent (LG-017-F1)."""
+
+    drops: Annotated[
+        list[DiscoveryDrop],
+        Field(
+            max_length=MAX_DISCOVERY_DROPS,
+            description=(
+                "The candidates to drop. An empty list when every candidate "
+                "should be kept."
+            ),
+        ),
+    ]
+
+
 class SiteChannelRead(ApiResponse):
     """
     A company channel published on the lead's own website: a general email,
@@ -1752,7 +1798,9 @@ __all__ = [
     "MAX_CONTACTS_PER_LEAD",
     "MAX_CURSOR_CHARS",
     "MAX_DETAIL_ERRORS",
+    "MAX_DISCOVERY_DROPS",
     "MAX_DISCOVERY_QUERIES",
+    "MAX_DROP_EVIDENCE_CHARS",
     "MAX_ERROR_MESSAGE_CHARS",
     "MAX_ERROR_TYPE_CHARS",
     "MAX_EVIDENCE_DOCUMENTS",
@@ -1810,9 +1858,12 @@ __all__ = [
     "ContactList",
     "ContactRead",
     "ContactRequestResponse",
+    "DiscoveryDrop",
+    "DiscoveryFilterOutput",
     "DiscoveryPlan",
     "DiscoveryQuery",
     "DomainCandidate",
+    "DropReason",
     "E164Phone",
     "ErrorLogEntry",
     "InternalContract",

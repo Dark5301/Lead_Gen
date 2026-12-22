@@ -6,6 +6,7 @@ from pydantic_ai import Agent
 
 import leadgen.agents as agents_pkg
 from leadgen.agents.discovery import build_discovery_agent
+from leadgen.agents.discovery_filter import build_discovery_filter_agent
 from leadgen.agents.qualification import build_qualification_agent
 from leadgen.agents.site_people import build_site_people_agent
 from leadgen.config.settings import LLMConfig
@@ -58,6 +59,7 @@ def test_agents_are_built_without_a_model(cfg: LLMConfig) -> None:
     assert build_qualification_agent(cfg, "p").model is None
     assert build_discovery_agent(cfg, "p").model is None
     assert build_site_people_agent(cfg, "p").model is None
+    assert build_discovery_filter_agent(cfg, "p").model is None
 
 
 def test_agents_import_no_db_or_workers() -> None:
@@ -70,3 +72,4 @@ def test_built_agents_have_zero_function_tools(cfg: LLMConfig) -> None:
     assert _function_tools(build_qualification_agent(cfg, "p")) == []
     assert _function_tools(build_discovery_agent(cfg, "p")) == []
     assert _function_tools(build_site_people_agent(cfg, "p")) == []
+    assert _function_tools(build_discovery_filter_agent(cfg, "p")) == []

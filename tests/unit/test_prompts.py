@@ -45,6 +45,10 @@ _SHA256 = {
     "discovery_v2.md": (
         "e9ca26b62ed17014767b950d1565068553c5d8a7bac78dc402804a87ee631b67"
     ),
+    # LG-017-F1 B1: drops search results before any research.
+    "discovery_filter_v1.md": (
+        "3737d3b5f6c990ea7aec1172799b2bd873a1f327b95f333cac05eebdc1cf0c53"
+    ),
     # LG-015 B4: the website people agent.
     "site_people_v1.md": (
         "451e333294d6b3b00a5130a8419f6aed57bce53b1dfe3053e968bbe0f1b47d3f"
