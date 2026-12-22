@@ -22,6 +22,25 @@ _logger = logging.getLogger(__name__)
 # Inside the container's stop_grace_period (60 s), so SIGTERM still exits cleanly.
 REDIS_STARTUP_BACKOFF_S: Final[float] = 30.0
 
+_LOG_FORMAT: Final[str] = "[%(asctime)s][%(name)s][%(levelname)s] %(message)s"
+
+
+def configure_worker_logging() -> None:
+    """
+    Show our own INFO lines in the worker process.
+
+    Taskiq configures logging in the worker child for the "spawn" start method
+    only, and Python 3.14 uses "forkserver" on Linux, so the child printed
+    warnings only. Only the ``leadgen`` logger is opened up: httpx logs full URLs
+    at INFO, and those can hold email addresses. Safe to call more than once.
+    """
+    logger = logging.getLogger("leadgen")
+    logger.setLevel(logging.INFO)
+    if not logger.handlers and not logging.getLogger().handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter(_LOG_FORMAT))
+        logger.addHandler(handler)
+
 
 async def require_redis(
     settings: Settings,
@@ -66,6 +85,7 @@ async def _stop_heartbeat(state: TaskiqState) -> None:
 
 def register_lifecycle(broker: AsyncBroker) -> None:
     async def _on_startup(state: TaskiqState) -> None:
+        configure_worker_logging()
         settings = get_settings()
         configure_telemetry(settings, process="worker")
         await require_redis(settings)
