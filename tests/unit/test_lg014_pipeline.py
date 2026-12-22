@@ -203,9 +203,12 @@ async def test_each_prompt_version_gets_its_qualifier(
             ("discovery", "v3"),
             ("qualification", version),
             ("site_people", "v1"),
+            ("discovery_filter", "v1"),
         ]
         # LG-015 B4: production always wires the website people agent.
         assert deps.site_people_agent is not None
+        # LG-017-F1: and the discovery filter.
+        assert deps.discovery_filter_agent is not None
     finally:
         await close_pipeline_deps(deps)
 

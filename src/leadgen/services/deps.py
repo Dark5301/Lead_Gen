@@ -13,6 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from leadgen.agents.deps import DiscoveryDeps, QualificationDeps
 from leadgen.agents.discovery import DISCOVERY_PROMPT_VERSION, build_discovery_agent
+from leadgen.agents.discovery_filter import (
+    DISCOVERY_FILTER_PROMPT_VERSION,
+    DiscoveryFilterDeps,
+    build_discovery_filter_agent,
+)
 from leadgen.agents.models import build_chat_model
 from leadgen.agents.prompts import load_prompt
 from leadgen.agents.qualification import (
@@ -52,6 +57,7 @@ from leadgen.domain.schemas import (
     CompanyQualificationV2Output,
     CompanyQualificationV3Output,
     CompanyQualificationV5Output,
+    DiscoveryFilterOutput,
     DiscoveryPlan,
     DiscoveryQuery,
     NormalizedDomain,
@@ -251,6 +257,10 @@ class PipelineDeps:
     email_verifier: EmailVerifier | None = None
     # None skips the people step of the website contacts (LG-015 B4).
     site_people_agent: Agent[SitePeopleDeps, SitePeopleOutput] | None = None
+    # None skips the filter of new search results (LG-017-F1).
+    discovery_filter_agent: Agent[DiscoveryFilterDeps, DiscoveryFilterOutput] | None = (
+        None
+    )
     _closer: AsyncExitStack = field(default_factory=AsyncExitStack, repr=False)
 
 
@@ -274,6 +284,9 @@ async def build_pipeline_deps(
         "qualification", settings.qualification.prompt_version
     )
     site_people_prompt = load_prompt("site_people", SITE_PEOPLE_PROMPT_VERSION)
+    discovery_filter_prompt = load_prompt(
+        "discovery_filter", DISCOVERY_FILTER_PROMPT_VERSION
+    )
 
     async with AsyncExitStack() as stack:
         engine = build_engine(
@@ -349,6 +362,9 @@ async def build_pipeline_deps(
             case unreachable:
                 assert_never(unreachable)
         site_people_agent = build_site_people_agent(settings.llm, site_people_prompt)
+        discovery_filter_agent = build_discovery_filter_agent(
+            settings.llm, discovery_filter_prompt
+        )
         llm_semaphore = asyncio.Semaphore(settings.llm.max_concurrency)
 
         closer = stack.pop_all()
@@ -369,6 +385,7 @@ async def build_pipeline_deps(
             contact_enricher=contact_enricher,
             email_verifier=email_verifier,
             site_people_agent=site_people_agent,
+            discovery_filter_agent=discovery_filter_agent,
             _closer=closer,
         )
 

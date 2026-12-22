@@ -299,6 +299,7 @@ def make_deps(
     qualifier: Qualifier | None = None,
     host_probe: Prober | None = None,
     site_people_agent: Any | None = None,
+    discovery_filter_agent: Any | None = None,
 ) -> PipelineDeps:
     """With a real ``budget``, searches are counted as in production."""
     guard = budget or UnlimitedBudget()
@@ -320,6 +321,7 @@ def make_deps(
         contact_enricher=enricher,
         email_verifier=verifier,
         site_people_agent=site_people_agent,
+        discovery_filter_agent=discovery_filter_agent,
         _closer=AsyncExitStack(),
     )
 
