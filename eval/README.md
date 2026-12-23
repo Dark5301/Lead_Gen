@@ -174,6 +174,19 @@ It is informational: no criterion reads it. The table's `size` column shows the 
 size, which P4 and P9 do read: `emp 9000`, `loc 200`, both, or `-`. The `reasons` column
 shows the rejection reasons of a v5 case.
 
+### Tokens and time
+
+Since LG-018 each case, and the report as totals, has an `llm` object: `requests`,
+`input_tokens`, `output_tokens` (thinking included, as it is billed), `thinking_tokens`,
+`cut_off` and `seconds`. stderr prints the totals in one line. It comes from the model's
+messages, so failed cases count too. No criterion reads it, and older reports without it
+still load.
+
+- `cut_off` counts answers that hit the output limit. A cut-off answer is asked for again
+  like a rejected one, so a case that fails this way can show `grounding_error: true`.
+- A request that failed or timed out reports no tokens, although it may be billed.
+- `report.llm_requests` is older and counts only the cases that got a verdict.
+
 ### Grounding errors (L5 amendment)
 
 A case whose answer is rejected by output validation after every retry (the model
@@ -233,7 +246,7 @@ uv run leadgen eval run --labels eval/labels.toml \
 ```
 
 **Replay the matrix.** Run each config twice. Check `leadgen preflight` prints
-`ok chat: ... tool_call=ok` for a model before evaluating it.
+`ok chat: ... tool_call=ok retry=ok` for a model before evaluating it.
 
 | Config | `LEADGEN_LLM__MODEL` | `LEADGEN_LLM__REASONING_EFFORT` | Prompt |
 |---|---|---|---|
@@ -436,3 +449,54 @@ uv run leadgen eval compare \
 
 **4. Clean up** as in step 4 of the baseline. Going live is described in
 `docs/runbooks/gcp_vm.md`, "LG-017: switching to prompt v5".
+
+## LG-018 Gemini
+
+Decides whether `openai:gemini-helium` may replace `openai:gpt-6-luna`. Prompt, labels
+and evidence stay as they are, so only the model differs. The evidence is recorded: no
+Tavily credit is spent, only Gemini tokens ($1.50 per million input, $7.50 per million
+output, thinking included).
+
+**1. Settings.** Use the throwaway Redis of the LG-017 baseline, and set the Google key as
+`LEADGEN_LLM__API_KEY` without printing it.
+
+```sh
+export LEADGEN_REDIS__URL=redis://127.0.0.1:6390/0
+export LEADGEN_QUALIFICATION__PROMPT_VERSION=v5
+export LEADGEN_LLM__MODEL=openai:gemini-helium
+export LEADGEN_LLM__BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
+export LEADGEN_LLM__TEMPERATURE=null
+export LEADGEN_LLM__REASONING_EFFORT=high
+export LEADGEN_LLM__REQUEST_TIMEOUT_S=300
+```
+
+**2. Check and smoke test.** `uv run leadgen preflight --only chat` must end in
+`tool_call=ok retry=ok`. Then replay `blackandco.com`, `gomahar.com`, `bolt.com.au`,
+`chicagorivet.com` and `boltdepot.com` with `--domain`: no provider error, `cut_off` 0 and
+`thinking_tokens` above 0. Its `llm` totals give the price of a full replay.
+
+**3. Replay** both snapshots three times per level (`a`, `b`, `c`), one at a time, as in
+"LG-017 v5". Start with effort `high`. Use `xhigh` only if `high` does not win, and never
+go below `high`.
+
+- A `FAIL` ends the level.
+- A run that is `INCOMPLETE` only because of grounding or provider errors may be repeated,
+  once per level.
+
+**4. Decide.** Compare the three reports of the level with each other, and together with
+`eval-report-v5-a.json`, `-b` and `-c`. Neither may list changed evidence. A level wins
+with three `PASS` results, no cut-off answer in any full replay, and no line of this table
+true:
+
+| Over the three runs of a level | gpt-6-luna | Clearly worse if |
+|---|---|---|
+| Small distributors found (of 15) | 12, 12, 13 | below 12 in two or more runs |
+| Wrong kinds passed, all runs together | 2 | more than 3 |
+| Verdicts that changed between the runs | 4 of 58 | more than 8 |
+| Grounding errors, all runs together | 2 of 177 checks | more than 5 |
+
+After a cut-off answer, finish the level, then decide together before trying `xhigh`,
+which thinks even longer. If no level wins, change nothing to make it pass.
+
+**5. Clean up** as in step 4 of the baseline, and unset the variables above. Going live is
+described in `docs/runbooks/gemini_cutover.md`.

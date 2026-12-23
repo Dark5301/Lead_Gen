@@ -1,6 +1,7 @@
 """LG-011 U11: environment examples, compose wiring, ignores and the runbook."""
 
 import re
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -33,6 +34,23 @@ def test_env_example_holds_only_application_keys() -> None:
 
     assert keys
     assert [key for key in keys if not key.startswith("LEADGEN_")] == []
+
+
+def test_the_gemini_block_of_env_example_is_a_valid_configuration(
+    tmp_path: Path,
+) -> None:
+    text = _read(".env.example")
+    start = text.index("# LEADGEN_LLM__MODEL=openai:gemini-helium\n")
+    block = text[start : text.index("# LEADGEN_EMBEDDING__MODEL", start)]
+    env = tmp_path / "gemini.env"
+    env.write_text(text + "\n" + block.replace("# LEADGEN", "LEADGEN"))
+
+    llm = Settings(_env_file=env).llm
+
+    assert llm.model == "openai:gemini-helium"
+    assert llm.reasoning_effort == "high"
+    assert llm.request_timeout_s == 300
+    assert llm.max_concurrency == 10
 
 
 def test_env_example_is_a_valid_configuration(
@@ -118,3 +136,42 @@ def test_cutover_runbook_covers_every_step() -> None:
         "7 days",
     ):
         assert needle in text, needle
+
+
+def test_gemini_runbook_covers_every_step() -> None:
+    text = _read("docs/runbooks/gemini_cutover.md")
+
+    for step in range(1, 6):
+        assert f"## {step}. " in text, step
+    for needle in (
+        "grep -ciE 'stream_idle_timeout_s|enriching_stale_s|run_stale_s' "
+        "~/Lead_Gen/.env",
+        "docker compose -p lead_gen up -d api worker scheduler",
+        "leadgen preflight --only chat",
+        "leadgen index reindex --target leads_gemini_embedding_2_1536 --yes",
+        "LEADGEN_QDRANT__COLLECTION_NAME=leads_gemini_embedding_2_1536",
+        "bash scripts/deploy.sh --rollback",
+    ):
+        assert needle in text, needle
+    # It would keep the old environment.
+    assert "docker compose -p lead_gen restart" not in text
+
+
+def test_the_check_before_deploying_finds_json_and_prints_a_count(
+    tmp_path: Path,
+) -> None:
+    env = tmp_path / ".env"
+    command = ["grep", "-ciE", "stream_idle_timeout_s|enriching_stale_s|run_stale_s"]
+    assert " ".join([*command[:2], f"'{command[2]}'"]) in _read(
+        "docs/runbooks/gemini_cutover.md"
+    )
+
+    def count(text: str) -> str:
+        env.write_text(text)
+        return subprocess.run(  # noqa: S603
+            [*command, str(env)], capture_output=True, text=True, check=False
+        ).stdout.strip()
+
+    assert count("LEADGEN_SWEEPER__INTERVAL_MINUTES=30\n") == "0"
+    assert count("LEADGEN_SWEEPER__ENRICHING_STALE_S=1800\n") == "1"
+    assert count("LEADGEN_SWEEPER='{\"run_stale_s\": 900}'\n") == "1"

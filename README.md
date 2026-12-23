@@ -238,7 +238,7 @@ LEADGEN_SWEEPER__INTERVAL_MINUTES=30             # 1, 2, 5, 10, 15, 30 or 60
 LEADGEN_QDRANT__COLLECTION_NAME=qualified_leads
 LEADGEN_QUALIFICATION__PROMPT_VERSION=v3
 LEADGEN_PIPELINE__HOST_PROBE=true
-LEADGEN_LLM__MODEL=openai:gpt-4o-mini            # reasoning models (o*, gpt-5*): LEADGEN_LLM__TEMPERATURE=null
+LEADGEN_LLM__MODEL=openai:gpt-4o-mini            # reasoning models (o*, gpt-5*, gemini-*): LEADGEN_LLM__TEMPERATURE=null
 LEADGEN_BUDGET__TAVILY_DAILY=null                # credits per UTC day; null = uncapped
 LEADGEN_BUDGET__LLM_REQUESTS_DAILY=null
 LEADGEN_CONTACTS__ENABLED=false                  # Hunter.io contacts stay off unless enabled
@@ -403,7 +403,7 @@ data.
 
 | Command | Purpose |
 |---|---|
-| `leadgen preflight [--skip-chat]` | Checks Postgres, Redis, embeddings, chat and Qdrant against the current settings. Writes nothing. Every line must start with `ok`. |
+| `leadgen preflight [--skip-chat] [--only <name>]` | Checks Postgres, Redis, embeddings, chat and Qdrant against the current settings. `--only` (repeatable) runs just the named checks: `postgres`, `redis`, `embeddings`, `chat`, `qdrant`. Writes nothing. Every line must start with `ok`. |
 | `leadgen index status` | Lists collections with their recorded model, dimension, distance, host, point count, and `active` / `matches_settings` flags. |
 | `leadgen index adopt --collection <name> --yes` | Records that an existing collection was built with the current settings. It stamps the embedding host and never overwrites a host that is already recorded. |
 | `leadgen index reindex --target <name> --yes` | Re-embeds every indexed lead from Postgres into another collection. It is idempotent and safe to rerun, and it spends embedding tokens. |

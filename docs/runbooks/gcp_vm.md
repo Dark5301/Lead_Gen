@@ -200,6 +200,11 @@ cd ~/Lead_Gen && docker compose -p lead_gen logs worker | grep -E "discovery (fi
 Every contact search now looks for the decision makers of a small business, also for leads
 of older runs.
 
+### LG-018: switching to Gemini
+
+Follow [`gemini_cutover.md`](gemini_cutover.md). Its first step is a check of `.env`
+**before** this version is deployed, whether or not you switch the model.
+
 ## 3. Rollback
 
 ```bash

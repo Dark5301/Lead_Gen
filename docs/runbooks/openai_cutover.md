@@ -87,10 +87,11 @@ docker compose run --rm -e LEADGEN_QDRANT__COLLECTION_NAME=qualified_leads_te3s_
   api leadgen preflight
 ```
 
-Every line must start with `ok`. The `chat` line must end in `tool_call=ok`: the
-check makes a real tool call with the configured effort, so a model or gateway
-that cannot call tools fails here (`ToolCallRejected` or `NoToolCall`) and not on
-the first lead. The `qdrant` line says the collection is not created yet.
+Every line must start with `ok`. The `chat` line must end in
+`tool_call=ok retry=ok`: the check makes a real tool call with the configured effort
+and then makes the model redo one answer, so a model or gateway that cannot do that
+fails here (`ToolCallRejected`, `NoToolCall` or `RetryRejected`) and not on the first
+lead. The `qdrant` line says the collection is not created yet.
 `preflight` writes nothing.
 
 A gateway and the official API are not assumed to behave the same. Before step 6,

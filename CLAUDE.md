@@ -26,7 +26,7 @@ Stack (Docker Compose): `docker compose up -d --build` runs `migrate`, `api`, `w
 - worker: `taskiq worker leadgen.workers.broker:broker --ack-type when_executed`
 - scheduler: `taskiq scheduler leadgen.workers.scheduler:scheduler` (run exactly one instance)
 
-`leadgen eval run` runs the real pipeline and spends Tavily/LLM credits; it is a pre-outreach gate (see `eval/README.md`), not a CI step.
+`leadgen eval run` runs the real pipeline and spends Tavily/LLM credits; it is a pre-outreach gate (see `eval/README.md`), not a CI step. `leadgen preflight --only chat` checks just the model (tool call and retry) and opens no database.
 
 ## Architecture
 
@@ -35,6 +35,8 @@ Backend layering in `src/leadgen/`: `api/` (FastAPI routers under `v1/`, `X-API-
 Pipeline (Taskiq on a Redis stream; names/timeouts/cron in `workers/names.py`): run → `discover_run` → per lead `enrich_and_qualify` → `index_lead` (QUALIFIED only) and `enrich_contacts` (if enabled). The scheduler fires `sweep_stale` (re-kicks stale rows; this is the recovery mechanism, so no result backend or retry schedule is persisted) and a daily `purge_contacts`. The worker child process sets up its own logging in `workers/lifecycle.py::configure_worker_logging` (taskiq does not under Python 3.14's `forkserver`): only the `leadgen` logger prints INFO, never httpx, whose URLs can hold email addresses. Task bodies in `workers/tasks/` wrap service calls in `workers/stage.py::run_stage`, which records failures and decides retry vs. terminal.
 
 Sector discovery filters each round's new domains with one LLM call (`agents/discovery_filter.py`) before they count toward the run. It must fail open: any error, timeout or spent budget keeps every domain and logs a WARNING. Titles, snippets and evidence never reach the logs.
+
+The chat model can be Gemini through Google's OpenAI-compatible address (`openai:gemini-...`, LG-018). `agents/models.py` holds what differs: 50,000 tokens to think (`reasoning_headroom`), and `GeminiChatModel`, which counts thinking as output because Google leaves it out of `completion_tokens`. The limits in `workers/names.py`, `services/discovery.py` and `services/site_contacts.py` must fit three requests of 300 s; tests check the sums. See `docs/runbooks/gemini_cutover.md`.
 
 Lead/run status machines are `LEAD_TRANSITIONS` / `RUN_TRANSITIONS` in `domain/enums.py`; status changes must go through them.
 
