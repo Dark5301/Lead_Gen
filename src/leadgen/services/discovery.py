@@ -42,14 +42,14 @@ from leadgen.utils.domains import normalize_domain, normalize_many
 DISCOVERY_MAX_PLANNING_CALLS: Final[int] = 4
 DISCOVERY_MAX_SEARCHES: Final[int] = 20
 # No follow-up round starts after this many seconds, and each one gets at most
-# DISCOVERY_FOLLOWUP_ROUND_TIMEOUT_S, so a run ends well inside the 600 s
-# discovery task timeout (DISCOVER_TIMEOUT_S).
-DISCOVERY_FOLLOWUP_CUTOFF_S: Final[float] = 240.0
-DISCOVERY_FOLLOWUP_ROUND_TIMEOUT_S: Final[float] = 150.0
+# DISCOVERY_FOLLOWUP_ROUND_TIMEOUT_S, so a run ends inside the discovery
+# task timeout (workers.names.DISCOVER_TIMEOUT_S).
+DISCOVERY_FOLLOWUP_CUTOFF_S: Final[float] = 600.0
+DISCOVERY_FOLLOWUP_ROUND_TIMEOUT_S: Final[float] = 300.0
 # Bounds what a follow-up planning call is shown, so its prompt stays small.
 DISCOVERY_MAX_KNOWN_IN_PROMPT: Final[int] = 60
 # One filter call per round (LG-017-F1), with its wait for the LLM semaphore.
-DISCOVERY_FILTER_TIMEOUT_S: Final[float] = 60.0
+DISCOVERY_FILTER_TIMEOUT_S: Final[float] = 150.0
 
 _logger = logging.getLogger(__name__)
 

@@ -6,6 +6,7 @@ from pydantic import HttpUrl, SecretStr, ValidationError
 from taskiq import InMemoryBroker
 from taskiq.cli.scheduler.run import is_cron_task_now
 
+from leadgen.cli.commands import preflight
 from leadgen.config import settings as settings_mod
 from leadgen.config.settings import (
     EmbeddingConfig,
@@ -18,6 +19,7 @@ from leadgen.config.settings import (
     TavilyConfig,
     WorkerConfig,
 )
+from leadgen.services import discovery, site_contacts
 from leadgen.workers import names
 from leadgen.workers.broker import register_tasks
 
@@ -75,17 +77,17 @@ def test_pool_fit_validation() -> None:
 
 
 def test_stream_idle_timeout_validation() -> None:
-    _base_settings(worker=WorkerConfig(stream_idle_timeout_s=601))
+    _base_settings(worker=WorkerConfig(stream_idle_timeout_s=1501))
 
     with pytest.raises(ValidationError, match="stream_idle_timeout_s"):
-        _base_settings(worker=WorkerConfig(stream_idle_timeout_s=600))
+        _base_settings(worker=WorkerConfig(stream_idle_timeout_s=1500))
 
 
 def test_sweeper_lease_validation() -> None:
-    _base_settings(sweeper=SweeperConfig(enriching_stale_s=1200))
+    _base_settings(sweeper=SweeperConfig(enriching_stale_s=3000))
 
     with pytest.raises(ValidationError, match="enriching_stale_s"):
-        _base_settings(sweeper=SweeperConfig(enriching_stale_s=1199))
+        _base_settings(sweeper=SweeperConfig(enriching_stale_s=2999))
 
 
 def test_sweeper_config_bounds() -> None:
@@ -141,3 +143,47 @@ def test_register_tasks_wires_the_sweeper_cron(minutes: int) -> None:
     task = broker.find_task(names.TASK_SWEEP)
     assert task is not None
     assert task.labels["schedule"] == [{"cron": names.sweep_cron(minutes)}]
+
+
+# --- LG-018 B2: time for models that think for minutes ---
+
+
+def test_the_time_limits() -> None:
+    assert names.DISCOVER_TIMEOUT_S == 1200
+    assert names.QUALIFY_TIMEOUT_S == 1500
+    assert discovery.DISCOVERY_FILTER_TIMEOUT_S == 150.0
+    assert discovery.DISCOVERY_FOLLOWUP_CUTOFF_S == 600.0
+    assert discovery.DISCOVERY_FOLLOWUP_ROUND_TIMEOUT_S == 300.0
+    assert site_contacts.SITE_PEOPLE_TIMEOUT_S == 180.0
+    assert site_contacts.SITE_CONTACTS_TIMEOUT_S == 210.0
+    assert preflight.CHECK_TIMEOUT_S == 120.0
+    settings = _base_settings()
+    assert settings.worker.stream_idle_timeout_s == 1800
+    assert settings.sweeper.enriching_stale_s == 3600
+
+
+def test_one_slow_company_fits_the_task_timeout() -> None:
+    """Every call at its longest, with the longest request timeout allowed."""
+    settings = _base_settings()
+    margin = 5  # what the Tavily client adds to each of its timeouts
+    research = (
+        settings.pipeline.host_probe_timeout_s
+        + settings.research.map_timeout_s
+        + settings.research.extract_timeout_s
+        + settings.tavily.timeout_s
+        + 3 * margin
+    )
+    scoring = (1 + settings.llm.agent_retries) * 300
+
+    longest = research + scoring + site_contacts.SITE_CONTACTS_TIMEOUT_S
+    assert longest < names.QUALIFY_TIMEOUT_S
+
+
+def test_a_running_task_is_never_taken_for_a_stale_one() -> None:
+    """Each attempt renews the row, so one attempt is what has to fit."""
+    settings = _base_settings()
+
+    longest = max(names.DISCOVER_TIMEOUT_S, names.QUALIFY_TIMEOUT_S)
+    assert settings.worker.stream_idle_timeout_s > longest
+    assert settings.sweeper.run_stale_s > names.DISCOVER_TIMEOUT_S
+    assert settings.sweeper.enriching_stale_s >= 2 * names.QUALIFY_TIMEOUT_S

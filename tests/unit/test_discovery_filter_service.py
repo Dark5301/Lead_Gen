@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from pydantic import SecretStr
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -281,18 +282,20 @@ async def test_a_cancellation_propagates_and_is_counted(cfg: LLMConfig) -> None:
     assert budget.recorded == [("llm", 1)]
 
 
-def test_a_run_with_the_filter_fits_the_task_timeout(cfg: LLMConfig) -> None:
+@pytest.mark.parametrize("request_timeout_s", [120.0, 300.0])
+def test_a_run_with_the_filter_fits_the_task_timeout(request_timeout_s: float) -> None:
+    cfg = LLMConfig(api_key=SecretStr("test-key"), request_timeout_s=request_timeout_s)
     planning = (1 + cfg.agent_retries) * cfg.request_timeout_s
     search = TavilyConfig.model_fields["timeout_s"].default + 5
     slow_first_round = planning + search + discovery.DISCOVERY_FILTER_TIMEOUT_S
-    # So slow a first round is never followed by another one.
-    assert slow_first_round > discovery.DISCOVERY_FOLLOWUP_CUTOFF_S
+    # Whatever the first round took, the last follow-up starts before the cutoff.
+    # A first round slower than the cutoff is never followed by another one.
     late_follow_up = (
         discovery.DISCOVERY_FOLLOWUP_CUTOFF_S
         + discovery.DISCOVERY_FOLLOWUP_ROUND_TIMEOUT_S
     )
 
-    assert discovery.DISCOVERY_FILTER_TIMEOUT_S == 60.0
+    assert discovery.DISCOVERY_FILTER_TIMEOUT_S == 150.0
     assert max(slow_first_round, late_follow_up) < DISCOVER_TIMEOUT_S
 
 

@@ -8,8 +8,10 @@ TASK_CONTACTS: Final[str] = "leadgen.enrich_contacts"
 TASK_SWEEP: Final[str] = "leadgen.sweep_stale"
 TASK_PURGE: Final[str] = "leadgen.purge_contacts"
 
-DISCOVER_TIMEOUT_S: Final[int] = 600
-QUALIFY_TIMEOUT_S: Final[int] = 600
+# Room for models that think for minutes: up to three requests of 300 s, and the
+# searches and follow-up calls around them (LG-018).
+DISCOVER_TIMEOUT_S: Final[int] = 1200
+QUALIFY_TIMEOUT_S: Final[int] = 1500
 INDEX_TIMEOUT_S: Final[int] = 120
 CONTACTS_TIMEOUT_S: Final[int] = 180
 SWEEP_TIMEOUT_S: Final[int] = 120

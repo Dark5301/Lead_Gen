@@ -37,8 +37,8 @@ from leadgen.utils.emails import is_role_inbox
 from leadgen.utils.site_contacts import extract_channels, find_domain_emails
 from leadgen.utils.text import normalize_for_quote, quote_in_context
 
-SITE_CONTACTS_TIMEOUT_S: Final[float] = 60.0
-SITE_PEOPLE_TIMEOUT_S: Final[float] = 45.0
+SITE_CONTACTS_TIMEOUT_S: Final[float] = 210.0
+SITE_PEOPLE_TIMEOUT_S: Final[float] = 180.0
 MAX_SITE_PEOPLE_DOCUMENTS: Final[int] = 15
 MIN_NAME_WORDS: Final[int] = 2
 MAX_NAME_WORDS: Final[int] = 6

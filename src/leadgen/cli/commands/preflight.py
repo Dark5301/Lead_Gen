@@ -33,7 +33,7 @@ from leadgen.config.settings import (
 from leadgen.domain.errors import DomainError, UpstreamError
 from leadgen.services.vector_admin import check_provenance, expected_provenance
 
-CHECK_TIMEOUT_S: Final[float] = 60.0
+CHECK_TIMEOUT_S: Final[float] = 120.0
 _PROBE_TOKENS: Final[int] = 64
 # Every agent answers through a tool call, so the probe must make one.
 _PROBE_TOOL: Final[ChatCompletionFunctionToolParam] = {

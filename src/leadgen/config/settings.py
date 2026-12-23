@@ -23,7 +23,7 @@ from leadgen.domain.schemas import (
 )
 from leadgen.utils.text import normalize_for_compliance
 
-_QUALIFY_TIMEOUT_S: Final[int] = 600
+_QUALIFY_TIMEOUT_S: Final[int] = 1500
 _CONTACTS_TIMEOUT_S: Final[int] = 180
 # Also bounds the page bodies an evaluation snapshot may hold.
 RESEARCH_MAX_PROBE_BODY_BYTES: Final[int] = 4_194_304
@@ -321,7 +321,7 @@ class WorkerConfig(BaseModel):
     consumer_group: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{2,62}$")] = (
         "leadgen-workers"
     )
-    stream_idle_timeout_s: Annotated[int, Field(ge=60, le=7200)] = 900
+    stream_idle_timeout_s: Annotated[int, Field(ge=60, le=7200)] = 1800
     xread_block_ms: Annotated[int, Field(ge=1000, le=30000)] = 10000
     stream_maxlen: Annotated[int, Field(ge=1000, le=1_000_000)] = 10000
     heartbeat_interval_s: Annotated[int, Field(ge=10, le=60)] = 60
@@ -431,7 +431,7 @@ class SweeperConfig(BaseModel):
     batch_size: Annotated[int, Field(ge=1, le=1000)] = 200
     run_stale_s: Annotated[int, Field(ge=300, le=86400)] = 1800
     discovered_stale_s: Annotated[int, Field(ge=300, le=86400)] = 1800
-    enriching_stale_s: Annotated[int, Field(ge=600, le=86400)] = 1800
+    enriching_stale_s: Annotated[int, Field(ge=600, le=86400)] = 3600
     qualified_stale_s: Annotated[int, Field(ge=300, le=86400)] = 1800
     max_enrich_attempts: Annotated[int, Field(ge=1, le=20)] = 5
     max_index_errors: Annotated[int, Field(ge=1, le=50)] = 5
