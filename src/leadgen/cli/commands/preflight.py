@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 import openai
 from openai.types.chat import ChatCompletionFunctionToolParam
 
-from leadgen.agents.models import REASONING_TOKEN_HEADROOM, build_openai_client
+from leadgen.agents.models import build_openai_client, reasoning_headroom
 from leadgen.cli.commands import (
     EXIT_FAILED,
     EXIT_OK,
@@ -29,7 +29,6 @@ from leadgen.config.settings import (
     OPENAI_DEFAULT_BASE_URL,
     Settings,
     embedding_host,
-    is_reasoning_model,
 )
 from leadgen.domain.errors import DomainError, UpstreamError
 from leadgen.services.vector_admin import check_provenance, expected_provenance
@@ -88,9 +87,6 @@ async def _chat(settings: Settings) -> str:
     provider, _, name = cfg.model.partition(":")
     if provider != "openai":
         raise ValueError("unsupported LLM provider")
-    max_tokens = _PROBE_TOKENS
-    if is_reasoning_model(cfg.model):
-        max_tokens += REASONING_TOKEN_HEADROOM
     client = build_openai_client(cfg)
     try:
         response = await client.chat.completions.create(
@@ -98,7 +94,7 @@ async def _chat(settings: Settings) -> str:
             messages=[{"role": "user", "content": "Call submit_probe with ok=true."}],
             tools=[_PROBE_TOOL],
             tool_choice="required",
-            max_completion_tokens=max_tokens,
+            max_completion_tokens=_PROBE_TOKENS + reasoning_headroom(cfg.model),
             temperature=openai.omit if cfg.temperature is None else cfg.temperature,
             reasoning_effort=(
                 openai.omit if cfg.reasoning_effort is None else cfg.reasoning_effort

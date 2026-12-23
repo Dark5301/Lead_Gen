@@ -35,6 +35,12 @@ OPENAI_DEFAULT_HOST: Final = "api.openai.com"
 _REASONING_MODEL_RE: Final[re.Pattern[str]] = re.compile(
     r"openai:(?:[a-z0-9-]+/)?(?:o\d|gpt-[5-9])[a-z0-9.\-]*"
 )
+# Gemini through an OpenAI-compatible address (LG-018), bare or with one vendor.
+_GEMINI_MODEL_RE: Final[re.Pattern[str]] = re.compile(
+    r"openai:(?:[a-z0-9-]+/)?gemini-[a-z0-9.\-]+"
+)
+# Deep thinking can take over 200 s before the first byte of an answer.
+GEMINI_MIN_REQUEST_TIMEOUT_S: Final[int] = 240
 
 # Same shape as the CHECK constraint on vector_collections.embedding_host
 # (migration 0005): a lowercase DNS name or IPv4 literal, at most 253 characters.
@@ -54,8 +60,15 @@ DisqualifierToken = Annotated[
 ]
 
 
+def is_gemini_model(model: str) -> bool:
+    """True for a Gemini chat model behind an OpenAI-compatible address."""
+    return bool(_GEMINI_MODEL_RE.fullmatch(model))
+
+
 def is_reasoning_model(model: str) -> bool:
-    """True for OpenAI reasoning models, which reject sampling parameters."""
+    """True for models that think first and take no sampling parameters."""
+    if is_gemini_model(model):
+        return True
     return bool(_REASONING_MODEL_RE.fullmatch(model)) and "-chat" not in model
 
 
@@ -169,7 +182,10 @@ class LLMConfig(BaseModel):
     api_key: Annotated[SecretStr, Field(min_length=1)]
     base_url: HttpUrl | None = None
     temperature: Annotated[float, Field(ge=0.0, le=1.0)] | None = 0.0
-    reasoning_effort: Literal["none", "low", "medium", "high"] | None = None
+    # Which values a model takes is checked below.
+    reasoning_effort: (
+        Literal["none", "minimal", "low", "medium", "high", "xhigh"] | None
+    ) = None
     agent_retries: Annotated[int, Field(ge=0, le=5)] = 2
     max_concurrency: Annotated[int, Field(ge=1, le=50)] = 5
     request_timeout_s: Annotated[float, Field(ge=5.0, le=300.0)] = 120.0
@@ -181,6 +197,37 @@ class LLMConfig(BaseModel):
                 raise ValueError("llm.temperature must be null for reasoning models")
         elif self.reasoning_effort is not None:
             raise ValueError("llm.reasoning_effort requires a reasoning model")
+        return self
+
+    @model_validator(mode="after")
+    def check_effort_for_model(self) -> Self:
+        if is_gemini_model(self.model):
+            if self.reasoning_effort == "none":
+                raise ValueError(
+                    "llm.reasoning_effort must not be none for a Gemini model, which "
+                    "always thinks; use minimal, low, medium, high or xhigh"
+                )
+        elif self.reasoning_effort in ("minimal", "xhigh"):
+            raise ValueError(
+                "llm.reasoning_effort minimal and xhigh are for Gemini models only; "
+                "use none, low, medium or high"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def check_gemini_connection(self) -> Self:
+        if not is_gemini_model(self.model):
+            return self
+        if self.base_url is None:
+            raise ValueError(
+                "llm.base_url is required for a Gemini model; without it the key "
+                "would be sent to OpenAI"
+            )
+        if self.request_timeout_s < GEMINI_MIN_REQUEST_TIMEOUT_S:
+            raise ValueError(
+                "llm.request_timeout_s must be at least "
+                f"{GEMINI_MIN_REQUEST_TIMEOUT_S} for a Gemini model"
+            )
         return self
 
     @model_validator(mode="after")
@@ -585,6 +632,7 @@ def get_settings() -> Settings:
 
 
 __all__ = [
+    "GEMINI_MIN_REQUEST_TIMEOUT_S",
     "OPENAI_DEFAULT_HOST",
     "RESEARCH_MAX_PROBE_BODY_BYTES",
     "ApiConfig",
@@ -607,5 +655,6 @@ __all__ = [
     "check_asyncpg_dsn",
     "embedding_host",
     "get_settings",
+    "is_gemini_model",
     "is_reasoning_model",
 ]
