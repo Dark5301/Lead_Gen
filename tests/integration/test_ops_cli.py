@@ -10,6 +10,7 @@ import httpx
 import httpx2
 import pytest
 from openai import AsyncOpenAI
+from pydantic_ai import models
 from qdrant_client import AsyncQdrantClient
 from redis.asyncio import Redis
 from sqlalchemy import select, text
@@ -379,7 +380,12 @@ class _Upstreams:
                     "object": "list",
                     "model": "text-embedding-3-small",
                     "data": [
-                        {"object": "embedding", "index": 0, "embedding": [0.0] * 1536}
+                        {
+                            "object": "embedding",
+                            "index": index,
+                            "embedding": [float(index)] * 1536,
+                        }
+                        for index in range(len(json.loads(request.content)["input"]))
                     ],
                     "usage": {"prompt_tokens": 1, "total_tokens": 1},
                 },
@@ -444,6 +450,8 @@ def upstreams(cli_env: pytest.MonkeyPatch) -> _Upstreams:
             transport=httpx.MockTransport(fake.serve_qdrant),
         )
 
+    # The chat check runs a real agent, against the mock transport below.
+    cli_env.setattr(models, "ALLOW_MODEL_REQUESTS", True)
     cli_env.setattr(agent_models, "AsyncOpenAI", openai_client)
     cli_env.setattr("openai.AsyncOpenAI", openai_client)
     cli_env.setattr(qdrant_module, "AsyncQdrantClient", qdrant_client)
@@ -479,8 +487,9 @@ async def test_preflight_passes_and_writes_nothing(
     assert "provenance=unrecorded_empty" in lines[-1]
     assert "embedding_host=api.openai.com" in lines[4]
     assert {r.url.host for r in upstreams.openai} == {"api.openai.com"}
-    embedding, chat = (json.loads(r.content) for r in upstreams.openai)
-    assert embedding["input"] == ["preflight"]
+    embedding, chat, *retry = (json.loads(r.content) for r in upstreams.openai)
+    assert len(set(embedding["input"])) == 2
+    assert [r["max_completion_tokens"] for r in retry] == [64, 64]
     assert chat["max_completion_tokens"] == 64
     assert chat["tool_choice"] == "required"
     assert [t["function"]["name"] for t in chat["tools"]] == ["submit_probe"]

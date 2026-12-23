@@ -62,6 +62,7 @@ from leadgen.services.evaluation import (
     EvalVerdict,
     SnapshotRef,
     coverage_lines,
+    llm_line,
     load_eval_set,
     run_eval,
     score,
@@ -314,6 +315,7 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
     # Stdout stays one JSON document; the same numbers are in the report.
     for line in coverage_lines(report):
         err(line)
+    err(llm_line(report))
     verdict = score(report)
     out(_Output(verdict=verdict, report=report).model_dump_json(indent=2))
     if write_failed:

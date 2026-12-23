@@ -11,6 +11,7 @@ import httpx2
 import pytest
 from openai import AsyncOpenAI
 from pydantic import HttpUrl, SecretStr
+from pydantic_ai import models
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
@@ -328,7 +329,8 @@ def _serve(
 
 
 async def _check_chat(settings: Settings) -> bool:
-    return await preflight._run_check("chat", preflight._chat, settings)
+    with models.override_allow_model_requests(True):
+        return await preflight._run_check("chat", preflight._chat, settings)
 
 
 async def test_preflight_passes_on_a_tool_call(
@@ -340,7 +342,7 @@ async def test_preflight_passes_on_a_tool_call(
     assert await _check_chat(_settings(llm=llm))
 
     assert capsys.readouterr().out == (
-        "ok    chat: model=openai:gpt-5.4-mini effort=low tool_call=ok\n"
+        "ok    chat: model=openai:gpt-5.4-mini effort=low tool_call=ok retry=ok\n"
     )
     body = bodies[0]
     assert body["tool_choice"] == "required"
@@ -357,7 +359,7 @@ async def test_preflight_omits_an_unset_effort(
 
     assert await _check_chat(_settings())
 
-    assert "effort=default tool_call=ok" in capsys.readouterr().out
+    assert "effort=default tool_call=ok retry=ok" in capsys.readouterr().out
     assert "reasoning_effort" not in bodies[0]
     assert bodies[0]["max_completion_tokens"] == 64
     assert bodies[0]["temperature"] == 0.0

@@ -6,6 +6,7 @@ can be repeated freely. It is a pre-outreach gate, not a CI gate: it spends real
 Tavily and LLM requests.
 """
 
+import time
 import tomllib
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
@@ -20,7 +21,7 @@ from pydantic import (
     model_validator,
 )
 from pydantic_ai import capture_run_messages
-from pydantic_ai.messages import ModelMessage
+from pydantic_ai.messages import ModelMessage, ModelResponse
 
 from leadgen.agents.deps import QualificationDeps
 from leadgen.config.settings import ResearchConfig
@@ -311,6 +312,22 @@ class CoverageTotals(_Model):
     tavily_credits: int
 
 
+class LlmUsage(_Model):
+    """What the model did for one case, or for all of them. No criterion reads it."""
+
+    # Answered requests only: one that failed or timed out reports no tokens.
+    requests: int
+    input_tokens: int
+    # Thinking included, as it is billed.
+    output_tokens: int
+    thinking_tokens: int
+    # Answers the output limit cut off.
+    cut_off: int
+    # The whole case, research included; a replay spends almost all of it waiting
+    # for the model.
+    seconds: float
+
+
 class CaseOutcome(_Model):
     domain: NormalizedDomain
     category: Category
@@ -339,6 +356,8 @@ class CaseOutcome(_Model):
     stated_employees: int | None = None
     stated_locations: int | None = None
     rejection_reasons: tuple[RejectionReason, ...] | None = None
+    # None for reports written before LG-018.
+    llm: LlmUsage | None = None
 
 
 class SnapshotRef(_Model):
@@ -359,6 +378,44 @@ def _coverage_of(trace: ResearchTrace) -> CaseCoverage:
         fallback_ran=trace.fallback_ran,
         fallback_error=trace.fallback_error,
         tavily_credits=trace.credits,
+    )
+
+
+def _llm_usage(messages: Iterable[ModelMessage], seconds: float) -> LlmUsage:
+    """Counted from the conversation, so a case that failed is counted too."""
+    answers = [m for m in messages if isinstance(m, ModelResponse)]
+    return LlmUsage(
+        requests=len(answers),
+        input_tokens=sum(a.usage.input_tokens for a in answers),
+        output_tokens=sum(a.usage.output_tokens for a in answers),
+        thinking_tokens=sum(
+            a.usage.details.get("reasoning_tokens", 0) for a in answers
+        ),
+        cut_off=sum(a.finish_reason == "length" for a in answers),
+        seconds=round(seconds, 1),
+    )
+
+
+def llm_totals(outcomes: Sequence[CaseOutcome]) -> LlmUsage:
+    cases = [o.llm for o in outcomes if o.llm is not None]
+    return LlmUsage(
+        requests=sum(c.requests for c in cases),
+        input_tokens=sum(c.input_tokens for c in cases),
+        output_tokens=sum(c.output_tokens for c in cases),
+        thinking_tokens=sum(c.thinking_tokens for c in cases),
+        cut_off=sum(c.cut_off for c in cases),
+        seconds=round(sum(c.seconds for c in cases), 1),
+    )
+
+
+def llm_line(report: EvalReport) -> str:
+    """The LLM totals of a run in one line."""
+    total = report.llm or llm_totals(report.outcomes)
+    return (
+        f"llm: requests={total.requests} input_tokens={total.input_tokens} "
+        f"output_tokens={total.output_tokens} "
+        f"thinking_tokens={total.thinking_tokens} cut_off={total.cut_off} "
+        f"seconds={total.seconds:.0f}"
     )
 
 
@@ -394,6 +451,7 @@ class EvalReport(_Model):
     outcomes: list[CaseOutcome]
     # Estimated; a replay spends none of them.
     tavily_credits: int
+    # Of the cases that got a verdict; ``llm`` counts the failed ones too.
     llm_requests: int
     aborted: str | None = None
     source: EvalSource = "live"
@@ -406,6 +464,8 @@ class EvalReport(_Model):
     # The domains of a filtered run, in labels-file order.
     selected_domains: list[NormalizedDomain] | None = None
     coverage: CoverageTotals | None = None
+    # Totals over the cases; None for reports written before LG-018.
+    llm: LlmUsage | None = None
 
 
 class Criterion(_Model):
@@ -485,6 +545,7 @@ def _outcome_of(
     status: CaseStatus,
     trace: ResearchTrace,
     size: StatedSize,
+    llm: LlmUsage,
     **fields: object,
 ) -> CaseOutcome:
     return CaseOutcome.model_validate(
@@ -503,6 +564,7 @@ def _outcome_of(
             "coverage": _coverage_of(trace),
             "visible_employees": size.employees,
             "visible_locations": size.locations,
+            "llm": llm,
         }
         | fields
     )
@@ -537,7 +599,9 @@ async def run_eval(
 
     for case in cases:
         trace = ResearchTrace()
+        started = time.monotonic()
         result, messages, evidence = await _assess_case(deps, case.domain, trace)
+        llm = _llm_usage(messages, time.monotonic() - started)
         credits += trace.credits
         size = _visible_size(evidence)
         if isinstance(result, DomainError):
@@ -556,6 +620,7 @@ async def run_eval(
                     "ERROR",
                     trace,
                     size,
+                    llm,
                     error_type=type(result).__name__,
                     grounding_error=grounding,
                 )
@@ -565,7 +630,12 @@ async def run_eval(
             if isinstance(assessment, AssessmentFailed):
                 outcomes.append(
                     _outcome_of(
-                        case, "FAILED", trace, size, error_type=assessment.error_type
+                        case,
+                        "FAILED",
+                        trace,
+                        size,
+                        llm,
+                        error_type=assessment.error_type,
                     )
                 )
             else:
@@ -583,6 +653,7 @@ async def run_eval(
                         status,
                         trace,
                         size,
+                        llm,
                         score=q.ai_readiness_score,
                         quotes_total=total,
                         quotes_first_party=first_party,
@@ -614,6 +685,7 @@ async def run_eval(
         snapshots=list(snapshots),
         selected_domains=None if selected_domains is None else list(selected_domains),
         coverage=coverage_totals(outcomes),
+        llm=llm_totals(outcomes),
     )
 
 
@@ -894,9 +966,12 @@ __all__ = [
     "EvalSet",
     "EvalSource",
     "EvalVerdict",
+    "LlmUsage",
     "SnapshotRef",
     "coverage_lines",
     "coverage_totals",
+    "llm_line",
+    "llm_totals",
     "load_eval_set",
     "max_credits_per_case",
     "run_eval",

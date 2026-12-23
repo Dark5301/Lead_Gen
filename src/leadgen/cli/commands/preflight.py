@@ -13,13 +13,25 @@ from urllib.parse import urlsplit
 
 import openai
 from openai.types.chat import ChatCompletionFunctionToolParam
+from pydantic import BaseModel
+from pydantic_ai import Agent, ModelRetry, RunContext, ToolOutput
+from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.usage import RunUsage, UsageLimits
 
-from leadgen.agents.models import build_openai_client, reasoning_headroom
+from leadgen.agents.errors import translate_agent_errors
+from leadgen.agents.models import (
+    build_chat_model,
+    build_openai_client,
+    model_settings,
+    reasoning_headroom,
+)
 from leadgen.cli.commands import (
     EXIT_FAILED,
     EXIT_OK,
+    EXIT_USAGE,
     Subparsers,
     database,
+    err,
     out,
     redis_client,
     vector_store,
@@ -27,6 +39,7 @@ from leadgen.cli.commands import (
 from leadgen.clients.embeddings import build_embedder
 from leadgen.config.settings import (
     OPENAI_DEFAULT_BASE_URL,
+    LLMConfig,
     Settings,
     embedding_host,
 )
@@ -35,11 +48,18 @@ from leadgen.services.vector_admin import check_provenance, expected_provenance
 
 CHECK_TIMEOUT_S: Final[float] = 120.0
 _PROBE_TOKENS: Final[int] = 64
+_PROBE_TOOL_NAME: Final[str] = "submit_probe"
+# Unlike each other on purpose: an API that merges them returns one vector, or the
+# same one twice, and reindexing would then store wrong vectors.
+_EMBEDDING_PROBES: Final[tuple[str, str]] = (
+    "industrial fastener distributor in Ohio",
+    "dental clinic software",
+)
 # Every agent answers through a tool call, so the probe must make one.
 _PROBE_TOOL: Final[ChatCompletionFunctionToolParam] = {
     "type": "function",
     "function": {
-        "name": "submit_probe",
+        "name": _PROBE_TOOL_NAME,
         "description": "Report that the model is ready.",
         "parameters": {
             "type": "object",
@@ -49,6 +69,10 @@ _PROBE_TOOL: Final[ChatCompletionFunctionToolParam] = {
         },
     },
 }
+
+
+class _Probe(BaseModel):
+    ok: bool
 
 
 def _host(base_url: object | None) -> str:
@@ -73,13 +97,65 @@ async def _redis(settings: Settings) -> str:
 async def _embeddings(settings: Settings) -> str:
     embedder = build_embedder(settings.embedding)
     try:
-        vectors = await embedder.embed(["preflight"])
+        # The embedder itself checks how many vectors come back, and their size.
+        first, second = await embedder.embed(_EMBEDDING_PROBES)
     finally:
         await embedder.aclose()
+    if first == second:
+        raise UpstreamError(
+            service="embeddings",
+            retryable=False,
+            status_code=None,
+            error_type="IdenticalVectors",
+        )
     return (
-        f"model={settings.embedding.model} dimension={len(vectors[0])} "
+        f"model={settings.embedding.model} dimension={len(first)} "
         f"embedding_host={embedding_host(settings.embedding)}"
     )
+
+
+async def _check_retry(cfg: LLMConfig) -> None:
+    """
+    Make the model redo an answer, as every agent may have to.
+
+    Some providers want something back from the first answer (Gemini its thought
+    signature) and refuse the second request without it. At most two requests.
+    """
+    agent = Agent(
+        output_type=ToolOutput(_Probe, name=_PROBE_TOOL_NAME),
+        instructions="Call submit_probe with ok=true. Call it again if asked to.",
+        retries=1,
+    )
+
+    @agent.output_validator
+    def _reject_the_first(ctx: RunContext[object], out: _Probe) -> _Probe:
+        if ctx.retry == 0:
+            raise ModelRetry("Call submit_probe with ok=true once more.")
+        return out
+
+    model = build_chat_model(cfg)
+    usage = RunUsage()
+    try:
+        async with translate_agent_errors():
+            await agent.run(
+                "Report that you are ready.",
+                model=model,
+                model_settings=model_settings(cfg, max_output_tokens=_PROBE_TOKENS),
+                usage_limits=UsageLimits(request_limit=2),
+                usage=usage,
+            )
+    except UpstreamError as exc:
+        # "from None": the provider's message may echo request content.
+        refused = exc.status_code == 400 and usage.requests > 0
+        raise UpstreamError(
+            service=exc.service,
+            retryable=exc.retryable,
+            status_code=exc.status_code,
+            error_type="RetryRejected" if refused else exc.error_type,
+        ) from None
+    finally:
+        if isinstance(model, OpenAIChatModel):
+            await model.client.close()
 
 
 async def _chat(settings: Settings) -> str:
@@ -116,8 +192,9 @@ async def _chat(settings: Settings) -> str:
         raise UpstreamError(
             service="llm", retryable=False, status_code=None, error_type="NoToolCall"
         )
+    await _check_retry(cfg)
     effort = cfg.reasoning_effort or "default"
-    return f"model={cfg.model} effort={effort} tool_call=ok"
+    return f"model={cfg.model} effort={effort} tool_call=ok retry=ok"
 
 
 async def _qdrant(settings: Settings) -> str:
@@ -152,18 +229,27 @@ async def _run_check(
     return True
 
 
+# In the order they run and print.
+_CHECKS: Final[dict[str, Callable[[Settings], Awaitable[str]]]] = {
+    "postgres": _postgres,
+    "redis": _redis,
+    "embeddings": _embeddings,
+    "chat": _chat,
+    "qdrant": _qdrant,
+}
+
+
 async def run(args: argparse.Namespace, settings: Settings) -> int:
-    checks: list[tuple[str, Callable[[Settings], Awaitable[str]]]] = [
-        ("postgres", _postgres),
-        ("redis", _redis),
-        ("embeddings", _embeddings),
-        ("chat", _chat),
-        ("qdrant", _qdrant),
-    ]
+    only: list[str] = args.only or list(_CHECKS)
+    if args.only and "chat" in only and args.skip_chat:
+        err("--only chat cannot be combined with --skip-chat")
+        return EXIT_USAGE
     out(f"host  llm: {_host(settings.llm.base_url)}")
     out(f"host  embedding: {_host(settings.embedding.base_url)}")
     passed = True
-    for name, check in checks:
+    for name, check in _CHECKS.items():
+        if name not in only:
+            continue
         if name == "chat" and args.skip_chat:
             out("skip  chat: --skip-chat")
             continue
@@ -177,5 +263,13 @@ def register(commands: Subparsers) -> None:
     )
     parser.add_argument(
         "--skip-chat", action="store_true", help="do not call the chat model"
+    )
+    parser.add_argument(
+        "--only",
+        metavar="NAME",
+        choices=tuple(_CHECKS),
+        action="append",
+        default=None,
+        help=f"run only this check (repeatable): {', '.join(_CHECKS)}",
     )
     parser.set_defaults(handler=run)
