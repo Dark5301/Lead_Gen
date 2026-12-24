@@ -1,8 +1,11 @@
 import asyncio
+import base64
+import struct
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
+import httpx2
 import openai
 import pytest
 from pydantic import SecretStr
@@ -113,6 +116,85 @@ async def test_results_sorted_by_index() -> None:
     vectors = await _make(sdk).embed(["a", "b"])
     assert vectors[0][0] == 0.0
     assert vectors[1][0] == 1.0
+
+
+MISSING = "missing"
+
+
+def _reply(indexes: list[Any]) -> Any:
+    """The real SDK on a reply whose n-th item holds the value n, encoded as asked."""
+
+    def item(position: int, index: Any) -> dict[str, Any]:
+        packed = struct.pack(f"<{DIM}f", *[float(position)] * DIM)
+        fields = {"object": "embedding", "embedding": base64.b64encode(packed).decode()}
+        return fields if index == MISSING else {**fields, "index": index}
+
+    data = [item(position, index) for position, index in enumerate(indexes)]
+    body = {"object": "list", "model": "m", "data": data}
+    transport = httpx2.MockTransport(lambda _request: httpx2.Response(200, json=body))
+    return openai.AsyncOpenAI(
+        api_key="sk-test",
+        base_url="https://embeddings.test/v1",
+        max_retries=0,
+        http_client=httpx2.AsyncClient(transport=transport),
+    )
+
+
+async def _positions(indexes: list[Any], texts: int) -> list[float]:
+    """Which item of the reply each text got."""
+    config = EmbeddingConfig(
+        api_key=SecretStr("sk-test"), dimension=DIM, batch_size=max(texts, 1)
+    )
+    embedder = OpenAIEmbedder(_reply(indexes), config)
+    try:
+        vectors = await embedder.embed([f"text {n}" for n in range(texts)])
+    finally:
+        await embedder.aclose()
+    assert all(vector == [vector[0]] * DIM for vector in vectors)
+    return [vector[0] for vector in vectors]
+
+
+@pytest.mark.parametrize(
+    ("indexes", "expected"),
+    [
+        pytest.param([0, 1, 2], [0, 1, 2], id="openai"),
+        pytest.param([2, 0, 1], [1, 2, 0], id="openai-shuffled"),
+        pytest.param([MISSING, 1, 2], [0, 1, 2], id="gemini"),
+        pytest.param([None, 1, 2], [0, 1, 2], id="null-is-missing"),
+        pytest.param([2, MISSING, 1], [1, 2, 0], id="one-missing-shuffled"),
+        pytest.param([MISSING] * 3, [0, 1, 2], id="all-missing"),
+        pytest.param([0], [0], id="one-text"),
+        pytest.param([MISSING], [0], id="one-text-missing"),
+        pytest.param([7], [0], id="one-text-any-index"),
+    ],
+)
+async def test_vectors_follow_the_order_of_the_texts(
+    indexes: list[Any], expected: list[float]
+) -> None:
+    assert await _positions(indexes, len(indexes)) == expected
+
+
+@pytest.mark.parametrize(
+    ("indexes", "texts"),
+    [
+        pytest.param([0, 0, 1], 3, id="repeated"),
+        pytest.param([1, 2, 3], 3, id="from-one"),
+        pytest.param([0, 1, 3], 3, id="gap"),
+        pytest.param([-1, 0, 1], 3, id="negative"),
+        pytest.param([MISSING, 0, 1], 3, id="one-missing-but-zero-given"),
+        pytest.param([MISSING, 1, 3], 3, id="one-missing-and-a-gap"),
+        pytest.param([MISSING, MISSING, 2], 3, id="two-missing"),
+        pytest.param(["0", "1", "2"], 3, id="text-index"),
+        pytest.param([MISSING], 2, id="too-few"),
+        pytest.param([MISSING, 1, 2], 2, id="too-many"),
+        pytest.param([0, 1], 1, id="two-for-one-text"),
+    ],
+)
+async def test_an_unclear_order_is_refused(indexes: list[Any], texts: int) -> None:
+    with pytest.raises(UpstreamError) as info:
+        await _positions(indexes, texts)
+    assert info.value.error_type == "MalformedResponse"
+    assert info.value.retryable is False
 
 
 async def test_wrong_dimension_raises_terminal_error() -> None:

@@ -7,6 +7,7 @@ so one broken dependency does not hide the others, and writes nothing.
 
 import argparse
 import asyncio
+import math
 from collections.abc import Awaitable, Callable
 from typing import Final
 from urllib.parse import urlsplit
@@ -94,20 +95,28 @@ async def _redis(settings: Settings) -> str:
     return "reachable"
 
 
+def _embeddings_error(error_type: str) -> UpstreamError:
+    return UpstreamError(
+        service="embeddings",
+        retryable=False,
+        status_code=None,
+        error_type=error_type,
+    )
+
+
 async def _embeddings(settings: Settings) -> str:
     embedder = build_embedder(settings.embedding)
     try:
         # The embedder itself checks how many vectors come back, and their size.
         first, second = await embedder.embed(_EMBEDDING_PROBES)
+        if first == second:
+            raise _embeddings_error("IdenticalVectors")
+        # Alone it cannot be mixed up, so it shows which of the two is really its.
+        [alone] = await embedder.embed(_EMBEDDING_PROBES[1:])
     finally:
         await embedder.aclose()
-    if first == second:
-        raise UpstreamError(
-            service="embeddings",
-            retryable=False,
-            status_code=None,
-            error_type="IdenticalVectors",
-        )
+    if not math.dist(alone, second) < math.dist(alone, first):
+        raise _embeddings_error("OrderMismatch")
     return (
         f"model={settings.embedding.model} dimension={len(first)} "
         f"embedding_host={embedding_host(settings.embedding)}"

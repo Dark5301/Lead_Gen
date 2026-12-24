@@ -151,8 +151,20 @@ The work is done with a **copy** of `.env`, so exactly what was tested goes live
    ```
 
    Every line must start with `ok`. The `embeddings` line shows
-   `model=gemini-embedding-2 dimension=1536`; the check sends two texts and needs two
-   different vectors. The `qdrant` line says the collection is not created yet.
+   `model=gemini-embedding-2 dimension=1536`; the check also proves that Google
+   returns the vectors in the order of the texts. The `qdrant` line says the collection
+   is not created yet.
+
+   If the `embeddings` line says `FAIL`, **do not go on to the next step.** Delete the
+   copy and start the services again, as described at the end of this section, and tell
+   the Architect which word it ends in:
+
+   | Word | Meaning |
+   |---|---|
+   | `OrderMismatch` | The vectors came back in the wrong order. Leads would be stored under each other's vectors. |
+   | `MalformedResponse` | The reply has the wrong number of vectors, or their order is unclear. |
+   | `IdenticalVectors` | Two different texts got the same vector. |
+   | `DimensionMismatch` | The vectors do not have 1536 numbers. |
 
 4. Fill the new collection. It costs embedding tokens and can be run again if it stops:
 

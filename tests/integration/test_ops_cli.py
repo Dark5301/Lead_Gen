@@ -383,9 +383,12 @@ class _Upstreams:
                         {
                             "object": "embedding",
                             "index": index,
-                            "embedding": [float(index)] * 1536,
+                            # The same text gives the same vector in every call.
+                            "embedding": [float(len(text))] * 1536,
                         }
-                        for index in range(len(json.loads(request.content)["input"]))
+                        for index, text in enumerate(
+                            json.loads(request.content)["input"]
+                        )
                     ],
                     "usage": {"prompt_tokens": 1, "total_tokens": 1},
                 },
@@ -487,8 +490,9 @@ async def test_preflight_passes_and_writes_nothing(
     assert "provenance=unrecorded_empty" in lines[-1]
     assert "embedding_host=api.openai.com" in lines[4]
     assert {r.url.host for r in upstreams.openai} == {"api.openai.com"}
-    embedding, chat, *retry = (json.loads(r.content) for r in upstreams.openai)
+    embedding, alone, chat, *retry = (json.loads(r.content) for r in upstreams.openai)
     assert len(set(embedding["input"])) == 2
+    assert alone["input"] == embedding["input"][1:]
     assert [r["max_completion_tokens"] for r in retry] == [64, 64]
     assert chat["max_completion_tokens"] == 64
     assert chat["tool_choice"] == "required"

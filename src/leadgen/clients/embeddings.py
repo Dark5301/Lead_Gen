@@ -3,6 +3,7 @@ from typing import Final, Protocol
 
 import httpx
 import openai
+from openai.types import Embedding
 
 from leadgen.config.settings import OPENAI_DEFAULT_BASE_URL, EmbeddingConfig
 from leadgen.domain.errors import RETRYABLE_HTTP_STATUS, UpstreamError
@@ -54,6 +55,40 @@ def _classify(exc: BaseException) -> UpstreamError | None:
     return None
 
 
+def _malformed() -> UpstreamError:
+    return UpstreamError(
+        service="embeddings",
+        retryable=False,
+        status_code=None,
+        error_type="MalformedResponse",
+    )
+
+
+def _in_input_order(items: Sequence[Embedding], count: int) -> list[Embedding]:
+    """
+    Put the items in the order of the texts, or refuse the response.
+
+    A wrong guess would store one lead under another lead's vector. Gemini leaves
+    ``index`` out of the first item, where it would be 0; the SDK reads that as None.
+    """
+    if len(items) != count:
+        raise _malformed()
+    if count == 1:
+        return list(items)
+    indexes: list[object] = [item.index for item in items]
+    missing = indexes.count(None)
+    if missing == count:
+        return list(items)
+    by_index = {
+        0 if index is None else index: item
+        for index, item in zip(indexes, items, strict=True)
+    }
+    # Two items with the same index leave one of the positions empty.
+    if missing > 1 or by_index.keys() != set(range(count)):
+        raise _malformed()
+    return [by_index[position] for position in range(count)]
+
+
 class OpenAIEmbedder:
     """Embedder backed by the OpenAI embeddings API."""
 
@@ -93,17 +128,7 @@ class OpenAIEmbedder:
                     raise
                 raise classified from exc
 
-            items = sorted(response.data, key=lambda item: item.index)
-
-            if len(items) != len(batch):
-                raise UpstreamError(
-                    service="embeddings",
-                    retryable=False,
-                    status_code=None,
-                    error_type="MalformedResponse",
-                )
-
-            for item in items:
+            for item in _in_input_order(response.data, len(batch)):
                 if len(item.embedding) != cfg.dimension:
                     raise UpstreamError(
                         service="embeddings",

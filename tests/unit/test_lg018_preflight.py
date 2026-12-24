@@ -180,48 +180,58 @@ def test_a_failure_is_named_without_the_provider_text(
     assert "PRIVATE-PROVIDER-DETAIL" not in output.out + output.err
 
 
-# --- embeddings: two texts, two vectors ---------------------------------------------
+# --- embeddings: two texts, two vectors, in order -----------------------------------
 
 
 class _Embedder:
-    def __init__(self, vectors: list[list[float]]) -> None:
-        self.vectors = vectors
-        self.texts: list[str] = []
+    def __init__(self, pair: list[list[float]], alone: list[float]) -> None:
+        self.pair = pair
+        self.alone = alone
+        self.calls: list[list[str]] = []
+        self.closed = False
 
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
-        self.texts = list(texts)
-        return self.vectors
+        self.calls.append(list(texts))
+        return self.pair if len(texts) == 2 else [self.alone]
 
     async def aclose(self) -> None:
-        return None
+        self.closed = True
+
+
+_A, _B = [1.0, 0.0] * 32, [0.0, 1.0] * 32
+# The same text does not give exactly the same numbers twice.
+_NEAR_B = [0.01, 0.99] * 32
 
 
 @pytest.mark.parametrize(
-    ("vectors", "code", "line"),
+    ("pair", "alone", "calls", "line"),
     [
-        ([[0.0] * 64, [1.0] * 64], 0, "ok    embeddings: model="),
-        (
-            [[0.5] * 64, [0.5] * 64],
-            1,
-            "FAIL  embeddings: embeddings upstream error: IdenticalVectors",
-        ),
+        ([_A, _B], _NEAR_B, 2, "ok    embeddings: model="),
+        ([_B, _A], _NEAR_B, 2, "FAIL  embeddings: embeddings upstream error: Order"),
+        ([_A, _B], [0.5] * 64, 2, "FAIL  embeddings: embeddings upstream error: Order"),
+        ([_A, _A], _A, 1, "FAIL  embeddings: embeddings upstream error: Identical"),
     ],
-    ids=["different", "merged"],
+    ids=["in-order", "swapped", "undecided", "merged"],
 )
-def test_two_texts_need_two_vectors(
+def test_the_embeddings_check_proves_the_order(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    vectors: list[list[float]],
-    code: int,
+    pair: list[list[float]],
+    alone: list[float],
+    calls: int,
     line: str,
 ) -> None:
-    fake = _Embedder(vectors)
+    fake = _Embedder(pair, alone)
     monkeypatch.setattr(preflight, "build_embedder", lambda _cfg: fake)
 
-    assert cli.main(["preflight", "--only", "embeddings"]) == code
+    code = cli.main(["preflight", "--only", "embeddings"])
 
-    assert len(set(fake.texts)) == 2
+    assert code == (0 if line.startswith("ok") else 1)
     assert capsys.readouterr().out.splitlines()[-1].startswith(line)
+    assert len(fake.calls) == calls
+    assert len(set(fake.calls[0])) == 2
+    assert fake.calls[1:] in ([], [fake.calls[0][1:]])
+    assert fake.closed
 
 
 def test_the_settings_of_this_file_are_valid() -> None:
