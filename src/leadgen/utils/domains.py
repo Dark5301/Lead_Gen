@@ -145,9 +145,19 @@ def domains_of_urls(urls: Iterable[str]) -> frozenset[NormalizedDomain]:
     return _domains_of(hosts)
 
 
+def hosts_in_text(text: str) -> frozenset[str]:
+    """Everything in ``text`` that is written like a host name."""
+    return frozenset(m.group(0).lower() for m in _HOST_RE.finditer(text))
+
+
 def domains_in_text(text: str) -> frozenset[NormalizedDomain]:
     """The registrable domains of every web or email address written in ``text``."""
-    return _domains_of(m.group(0).lower() for m in _HOST_RE.finditer(text))
+    return _domains_of(hosts_in_text(text))
+
+
+def has_known_suffix(host: str) -> bool:
+    """Whether ``host`` ends in a real top-level domain: not so for "st.louis"."""
+    return _psl().publicsuffix(host, accept_unknown=False) is not None
 
 
 def is_platform_domain(domain: NormalizedDomain) -> bool:

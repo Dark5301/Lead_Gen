@@ -167,6 +167,13 @@ def test_cli_never_touches_contact_fields() -> None:
         _SRC / "db" / "repositories" / "site_contacts.py",
         _SRC / "utils" / "site_contacts.py",
         _SRC / "agents" / "site_people.py",
+        # LG-020: page text, quotes, queries and names.
+        _SRC / "agents" / "research.py",
+        _SRC / "agents" / "fact_check.py",
+        _SRC / "services" / "company_match.py",
+        _SRC / "services" / "fact_checks.py",
+        _SRC / "services" / "research_loop.py",
+        _SRC / "services" / "robots.py",
     ],
     ids=_relative,
 )
@@ -226,6 +233,36 @@ def test_site_contacts_service_logs_no_values() -> None:
         ):
             for arg in node.args[1:]:
                 assert ast.unparse(arg) in allowed, ast.unparse(arg)
+
+
+def test_the_research_loop_logs_no_page_text_queries_or_names() -> None:
+    """Only counts, domains, kinds, reasons and error types (LG-020)."""
+    allowed = {
+        "error_type",
+        "self._domain",
+        "turn",
+        "move.kind",
+        "stop_reason",
+        "self._finished_turns",
+        "self._requests",
+        "self._credits.used",
+        "sum((len(piece.facts) for piece in result.record.pieces.values()))",
+        "sum((p.state != 'not_found' for p in result.record.pieces.values()))",
+        "len(self._searches)",
+        "len(self._pages)",
+    }
+    calls = [
+        node
+        for node in ast.walk(_tree(_SRC / "services" / "research_loop.py"))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "_logger"
+    ]
+    assert calls
+    for call in calls:
+        for arg in call.args[1:]:
+            assert ast.unparse(arg) in allowed, ast.unparse(arg)
 
 
 @pytest.mark.parametrize("path", _FILES, ids=_relative)

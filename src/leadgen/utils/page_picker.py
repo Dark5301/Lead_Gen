@@ -273,6 +273,20 @@ def _candidates(
     return found
 
 
+def own_site_links(
+    links: Sequence[Link], *, domain: NormalizedDomain, max_links: int
+) -> tuple[Link, ...]:
+    """
+    The links worth reading on the company's own site (LG-020), without a second
+    copy of a page: no logins, carts, articles, single products or files.
+    """
+    found: dict[str, Link] = {}
+    for candidate in _candidates(links, domain, {domain}):
+        if not candidate.external:
+            found.setdefault(candidate.key, candidate.link)
+    return tuple(found.values())[:max_links]
+
+
 def pick_pages(
     links: Sequence[Link],
     *,
@@ -315,4 +329,10 @@ def pick_pages(
     return tuple(picked[t] for t in PAGE_TYPES if t in picked)
 
 
-__all__ = ["MAP_EXCLUDE_PATHS", "PAGE_KEYWORDS", "PickedPage", "pick_pages"]
+__all__ = [
+    "MAP_EXCLUDE_PATHS",
+    "PAGE_KEYWORDS",
+    "PickedPage",
+    "own_site_links",
+    "pick_pages",
+]

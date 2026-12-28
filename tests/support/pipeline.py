@@ -32,6 +32,7 @@ from leadgen.services.deps import (
     Prober,
     Qualifier,
     QualifierV1,
+    Researcher,
 )
 from tests.support.infra import UnlimitedBudget, memory_redis
 
@@ -300,6 +301,7 @@ def make_deps(
     host_probe: Prober | None = None,
     site_people_agent: Any | None = None,
     discovery_filter_agent: Any | None = None,
+    researcher: Researcher | None = None,
 ) -> PipelineDeps:
     """With a real ``budget``, searches are counted as in production."""
     guard = budget or UnlimitedBudget()
@@ -322,6 +324,7 @@ def make_deps(
         email_verifier=verifier,
         site_people_agent=site_people_agent,
         discovery_filter_agent=discovery_filter_agent,
+        researcher=researcher,
         _closer=AsyncExitStack(),
     )
 
