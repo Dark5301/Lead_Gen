@@ -1,4 +1,4 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from leadgen.agents.deps import QualificationDeps
@@ -7,14 +7,12 @@ from leadgen.agents.qualification import (
     run_cited_qualification,
     run_qualification,
 )
-from leadgen.clients.probe import ProbeResult
 from leadgen.clients.tavily import SourceDocument
-from leadgen.config.settings import QualificationConfig, ResearchConfig
+from leadgen.config.settings import QualificationConfig
 from leadgen.domain.policies import decide_outcome, rejection_reasons
+from leadgen.domain.research_schemas import ResearchRecord
 from leadgen.domain.schemas import (
-    MAX_ERROR_MESSAGE_CHARS,
     MAX_QUOTE_CHARS,
-    MAX_SOURCE_URL_CHARS,
     CheckedSize,
     CompanyQualificationV2,
     CompanyQualificationV5,
@@ -25,7 +23,6 @@ from leadgen.domain.schemas import (
     StatedSizeCitation,
     StoredQualification,
 )
-from leadgen.services.compliance import match_disqualifiers
 from leadgen.services.deps import (
     PipelineDeps,
     QualifierV1,
@@ -33,19 +30,11 @@ from leadgen.services.deps import (
     QualifierV3,
     QualifierV5,
 )
-from leadgen.services.enrichment import select_documents
-from leadgen.services.identity import judge_identity
-from leadgen.services.research import ResearchTrace, research_company
-from leadgen.utils.domains import normalize_domain
+from leadgen.services.evidence import AssessmentFailed, Evidence, gather_evidence
+from leadgen.services.evidence_store import ResearchMemory
+from leadgen.services.research import ResearchTrace
 from leadgen.utils.size_check import is_stated
-from leadgen.utils.text import strip_legal_suffix, truncate
-from leadgen.utils.trim import strip_gap_markers, trim_pages
-
-
-@dataclass(frozen=True, slots=True)
-class AssessmentFailed:
-    error_type: str
-    message: str
+from leadgen.utils.text import strip_legal_suffix
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +48,8 @@ class AssessmentDone:
     linked_domains: frozenset[NormalizedDomain] = field(
         default_factory=frozenset, repr=False
     )
+    # What the research agent did; None in pages mode (LG-020).
+    record: ResearchRecord | None = field(default=None, repr=False)
 
 
 type Assessment = AssessmentFailed | AssessmentDone
@@ -139,84 +130,18 @@ def _with_reasons(
     return type(q).model_validate(q.model_dump() | {"rejection_reasons": list(reasons)})
 
 
-def _trimmed(
-    documents: Sequence[SourceDocument], domain: NormalizedDomain, cfg: ResearchConfig
-) -> list[SourceDocument]:
-    """The documents as the model reads them; a page with nothing left is gone."""
-    texts = trim_pages(
-        [d.text for d in documents],
-        [normalize_domain(str(d.url)) == domain for d in documents],
-        head_chars=cfg.trim_head_chars,
-        window_chars=cfg.trim_window_chars,
-        max_chars=cfg.trim_max_chars_per_page,
-    )
-    return [
-        d.revised(title=strip_gap_markers(d.title), text=text)
-        for d, text in zip(documents, texts, strict=True)
-        if text
-    ]
-
-
-async def assess_domain(
+async def judge_evidence(
     deps: PipelineDeps,
     domain: NormalizedDomain,
+    evidence: Evidence,
     *,
     on_evidence: Callable[[QualificationDeps], None] | None = None,
-    trace: ResearchTrace | None = None,
-) -> Assessment:
-    """
-    Judge one domain end to end. Reads and calls providers; never touches the
-    database, so the evaluation suite can run it without writing anything.
-
-    ``on_evidence`` is handed the evidence the model is about to see, and
-    ``trace`` is filled with what research did. Only the evaluation suite uses
-    them; production callers leave them unset.
-    """
+) -> AssessmentDone:
+    """Score finished evidence. Calls the scoring model and nothing else."""
     settings = deps.settings
-    pipeline_cfg = settings.pipeline
-
-    trace = ResearchTrace() if trace is None else trace
-
-    probe: ProbeResult | None = None
-    if deps.host_probe is not None:
-        probe = await deps.host_probe.probe(domain)
-        failure = judge_identity(domain, probe)
-        if failure is not None:
-            return AssessmentFailed(failure.error_type, failure.message)
-
-    documents = await research_company(
-        deps.search_client, domain, probe, settings.research, trace
-    )
-
-    # Whole pages: a phrase that rules a company out must not be cut away first.
-    matched = match_disqualifiers(
-        documents,
-        lead_domain=domain,
-        tokens=pipeline_cfg.disqualifier_tokens,
-        min_matches=pipeline_cfg.disqualifier_min_matches,
-    )
-    if matched:
-        message = "disqualifier tokens: " + ", ".join(matched)
-        # Many long tokens could exceed what an error entry holds.
-        return AssessmentFailed("ComplianceExcluded", message[:MAX_ERROR_MESSAGE_CHARS])
-
-    # A URL the stored form cannot hold would fail validation after the LLM call.
-    documents = [d for d in documents if len(str(d.url)) <= MAX_SOURCE_URL_CHARS]
-    selected = select_documents(
-        _trimmed(documents, domain, settings.research),
-        max_documents=pipeline_cfg.enrichment_max_documents,
-    )
-    if not selected:
-        if probe is not None and probe.kind == "unreachable":
-            return AssessmentFailed(
-                "SiteUnreachable", "site could not be reached and no pages were found"
-            )
-        return AssessmentFailed("NoEvidence", "no usable documents")
-    trace.used(str(d.url) for d in selected)
-
     qdeps = QualificationDeps.from_documents(
         domain=domain,
-        documents=selected,
+        documents=evidence.documents,
         min_source_quotes=settings.qualification.min_source_quotes,
     )
     if on_evidence is not None:
@@ -272,11 +197,40 @@ async def assess_domain(
             context_sha256=qdeps.context_sha256,
         ),
         agent_requests=requests,
-        # Website contacts read the pages themselves, not the trimmed evidence.
-        site_documents=tuple(
-            d.revised(text=truncate(d.text, settings.tavily.max_chars_per_source))
-            for d in documents
-            if normalize_domain(str(d.url)) == domain
-        ),
-        linked_domains=trace.linked_domains,
+        site_documents=evidence.site_documents,
+        linked_domains=evidence.linked_domains,
+        record=evidence.record,
     )
+
+
+async def assess_domain(
+    deps: PipelineDeps,
+    domain: NormalizedDomain,
+    *,
+    on_evidence: Callable[[QualificationDeps], None] | None = None,
+    trace: ResearchTrace | None = None,
+    memory: ResearchMemory | None = None,
+) -> Assessment:
+    """
+    Judge one domain end to end. Reads and calls providers; never touches the
+    database, so the evaluation suite can run it without writing anything.
+
+    ``on_evidence`` is handed the evidence the model is about to see, and
+    ``trace`` is filled with what research did. Only the evaluation suite uses
+    them; production callers leave them unset. ``memory`` is for agent mode only.
+    """
+    evidence = await gather_evidence(
+        deps, domain, ResearchTrace() if trace is None else trace, memory
+    )
+    if isinstance(evidence, AssessmentFailed):
+        return evidence
+    return await judge_evidence(deps, domain, evidence, on_evidence=on_evidence)
+
+
+__all__ = [
+    "Assessment",
+    "AssessmentDone",
+    "AssessmentFailed",
+    "assess_domain",
+    "judge_evidence",
+]

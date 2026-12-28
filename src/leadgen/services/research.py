@@ -130,7 +130,7 @@ def _must_stop(exc: UpstreamError) -> bool:
     return exc.error_type in ACCOUNT_ERRORS
 
 
-async def _map_pages(
+async def map_pages(
     client: SearchClient,
     domain: NormalizedDomain,
     cfg: ResearchConfig,
@@ -158,7 +158,7 @@ async def _map_pages(
     return [Link(url, "") for url in urls]
 
 
-async def _extract_pages(
+async def extract_pages(
     client: SearchClient,
     picked: Sequence[PickedPage],
     cfg: ResearchConfig,
@@ -210,7 +210,7 @@ async def _fallback_search(
     return result.documents
 
 
-def _distinct(documents: Iterable[SourceDocument]) -> list[SourceDocument]:
+def distinct(documents: Iterable[SourceDocument]) -> list[SourceDocument]:
     """The documents in order, without a second copy of a page."""
     found: dict[str, SourceDocument] = {}
     for document in documents:
@@ -245,7 +245,7 @@ async def research_company(
         )
     if homepage is None or len(picked) < cfg.map_threshold:
         picked = pick_pages(
-            await _map_pages(client, domain, cfg, trace),
+            await map_pages(client, domain, cfg, trace),
             domain=domain,
             max_pages=cfg.max_pages,
             homepage_url=homepage_url,
@@ -255,13 +255,13 @@ async def research_company(
 
     documents = [] if homepage is None else [homepage.document]
     if picked:
-        documents += await _extract_pages(client, picked, cfg, trace)
-        documents = _distinct(documents)
+        documents += await extract_pages(client, picked, cfg, trace)
+        documents = distinct(documents)
     if len(documents) < cfg.fallback_min_documents:
         found = await _fallback_search(
             client, domain, trace, have_documents=bool(documents)
         )
-        documents = _distinct([*documents, *found])
+        documents = distinct([*documents, *found])
 
     _logger.info(
         "company research homepage=%s picked=%s documents=%d map=%s "
@@ -283,6 +283,9 @@ __all__ = [
     "FALLBACK_SEARCH_DEPTH",
     "Homepage",
     "ResearchTrace",
+    "distinct",
+    "extract_pages",
+    "map_pages",
     "read_homepage",
     "research_company",
 ]

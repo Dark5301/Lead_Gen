@@ -14,8 +14,8 @@ from leadgen.domain.company_research import RESEARCH_PIECES
 from leadgen.domain.errors import UpstreamError
 from leadgen.domain.research_schemas import ResearchFact, ResearchRecord
 from leadgen.services import research_loop
+from leadgen.services.credits import Credits
 from leadgen.services.research_loop import (
-    Credits,
     LoopResult,
     LoopStart,
     refused_words,

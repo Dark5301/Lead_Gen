@@ -45,12 +45,7 @@ from leadgen.domain.company_research import (
     settle_piece,
 )
 from leadgen.domain.errors import UpstreamError
-from leadgen.domain.research import (
-    billed,
-    extract_credits,
-    map_credits,
-    search_credits,
-)
+from leadgen.domain.research import extract_credits, map_credits, search_credits
 from leadgen.domain.research_schemas import (
     MAX_QUERY_CHARS,
     CompanyCard,
@@ -66,12 +61,8 @@ from leadgen.domain.research_schemas import (
 )
 from leadgen.domain.schemas import MAX_SOURCE_URL_CHARS, NormalizedDomain
 from leadgen.services.company_match import words_of
-from leadgen.services.deps import (
-    PipelineDeps,
-    Researcher,
-    billed_extract,
-    billed_map,
-)
+from leadgen.services.credits import ChargedTavily, Credits
+from leadgen.services.deps import PipelineDeps, Researcher
 from leadgen.services.fact_checks import (
     NOT_ON_PAGE,
     NOT_SUPPORTED,
@@ -127,38 +118,6 @@ _OPERATOR_RE: Final = re.compile(r"(?<!\w)[a-z]+:\S|(?:^|\s)-\w", re.IGNORECASE)
 _RANK_ORDER: Final[dict[SourceRank, int]] = {"good": 0, "neutral": 1, "weak": 2}
 
 _logger = logging.getLogger(__name__)
-
-
-class Credits:
-    """
-    What one research may spend at Tavily, and what it has spent.
-
-    ``on_change`` keeps the figure outside this process (LG-020 B4), so a retry of
-    the lead starts with what is left. It is called before the paid call.
-    """
-
-    def __init__(
-        self,
-        limit: int,
-        *,
-        used: int = 0,
-        on_change: Callable[[int], Awaitable[None]] | None = None,
-    ) -> None:
-        self.limit = limit
-        self.used = used
-        self._on_change = on_change
-
-    @property
-    def left(self) -> int:
-        return max(self.limit - self.used, 0)
-
-    async def charge(self, amount: int) -> None:
-        """Add ``amount``; a negative one gives back what a call did not cost."""
-        if amount == 0:
-            return
-        self.used += amount
-        if self._on_change is not None:
-            await self._on_change(self.used)
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,6 +208,7 @@ class _Loop:
         self._cfg = deps.settings.research
         self._domain = domain
         self._credits = credits
+        self._tavily = ChargedTavily(deps.search_client, credits)
         self._today = today
         self._save = save
 
@@ -704,18 +664,10 @@ class _Loop:
         missing = [link for link in links if link.document is None]
         if not missing:
             return
-        rule = extract_credits(len(missing))
-        await self._credits.charge(rule)
-        try:
-            result = await self._deps.search_client.extract(
-                [link.url for link in missing], timeout_s=self._cfg.extract_timeout_s
-            )
-        except UpstreamError:
-            # Extract is billed by page, and there is none.
-            await self._credits.charge(-rule)
-            raise
+        result = await self._tavily.extract(
+            [link.url for link in missing], timeout_s=self._cfg.extract_timeout_s
+        )
         self._tavily_errors_in_a_row = 0
-        await self._credits.charge(billed_extract(result) - rule)
         by_key = {url_key(str(d.url)): d for d in result.documents}
         found: list[SourceDocument] = []
         for link in missing:
@@ -736,15 +688,9 @@ class _Loop:
         key = _query_key(move.words)
         if key in self._queries:
             raise _RefusedError("this search was already made")
-        rule = search_credits(move.depth)
-        self._must_afford(rule)
-        # A failed search may be billed as well, so this is never given back.
-        await self._credits.charge(rule)
-        result = await self._deps.search_client.search(
-            move.words, depth=move.depth, raw=True
-        )
+        self._must_afford(search_credits(move.depth))
+        result = await self._tavily.search(move.words, depth=move.depth, raw=True)
         self._tavily_errors_in_a_row = 0
-        await self._credits.charge(billed(rule, result.credits) - rule)
         self._queries.add(key)
         new = sum(
             self._add_link(
@@ -769,24 +715,17 @@ class _Loop:
     async def _list_site(self) -> None:
         if self._site_listed:
             raise _RefusedError("the pages of this site were already listed")
-        rule = map_credits(self._cfg.map_limit)
-        self._must_afford(rule)
-        await self._credits.charge(rule)
-        try:
-            urls = await self._deps.search_client.map(
-                f"https://{self._domain}/",
-                max_depth=self._cfg.map_depth,
-                limit=self._cfg.map_limit,
-                select_domains=(rf"^(.+\.)?{re.escape(self._domain)}$",),
-                exclude_paths=MAP_EXCLUDE_PATHS,
-                timeout_s=self._cfg.map_timeout_s,
-            )
-        except UpstreamError:
-            await self._credits.charge(-rule)
-            raise
+        self._must_afford(map_credits(self._cfg.map_limit))
+        urls = await self._tavily.map(
+            f"https://{self._domain}/",
+            max_depth=self._cfg.map_depth,
+            limit=self._cfg.map_limit,
+            select_domains=(rf"^(.+\.)?{re.escape(self._domain)}$",),
+            exclude_paths=MAP_EXCLUDE_PATHS,
+            timeout_s=self._cfg.map_timeout_s,
+        )
         self._tavily_errors_in_a_row = 0
         self._site_listed = True
-        await self._credits.charge(billed_map(urls) - rule)
         verdicts = await self._researcher.robots.check(urls)
         new = self._list_own(
             [Link(url, "") for url in urls if verdicts[url] == "allowed"]
@@ -827,16 +766,18 @@ class _Loop:
         )
 
     def _excerpt(self, page: ReadPage, quotes: Iterable[str]) -> SourceDocument:
-        passages = [
-            passage.text()
-            for quote in dict.fromkeys(quotes)
-            if (
-                passage := find_passage(
-                    page.shown, quote, side_chars=EXCERPT_SIDE_CHARS
-                )
-            )
-            is not None
-        ]
+        passages: list[str] = []
+        length = 0
+        for quote in dict.fromkeys(quotes):
+            passage = find_passage(page.shown, quote, side_chars=EXCERPT_SIDE_CHARS)
+            if passage is None:
+                continue
+            text = passage.text()
+            length += len(text)
+            # No page may take more room than a page of the company's own.
+            if passages and length > self._cfg.trim_max_chars_per_page:
+                break
+            passages.append(text)
         return page.document.revised(
             title=self._names.mask(page.document.title),
             text=self._names.mask(f"\n{GAP_MARKER}\n".join(passages)),
@@ -979,7 +920,6 @@ __all__ = [
     "LOOP_TIMEOUT_S",
     "MAX_LOOP_REQUESTS",
     "MAX_TURNS",
-    "Credits",
     "LoopResult",
     "LoopStart",
     "SaveProgress",

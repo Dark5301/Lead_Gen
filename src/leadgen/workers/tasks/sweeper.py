@@ -142,9 +142,11 @@ async def sweep_stale(
 ) -> None:
     sweeper = pipeline.settings.sweeper
     deferred_phases: list[str] = []
-    # While the research budget is spent, re-kicking would only defer again.
+    # While the research budget is spent, re-kicking would only defer again. In agent
+    # mode a lead starts only when all its credits are left (LG-020).
+    research = pipeline.settings.research
     research_blocked = await pipeline.budget.is_exhausted(
-        "tavily"
+        "tavily", need=research.max_credits if research.mode == "agent" else 1
     ) or await pipeline.budget.is_exhausted("llm")
 
     async with session_scope(pipeline.session_factory) as session:

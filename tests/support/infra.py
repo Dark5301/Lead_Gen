@@ -15,7 +15,7 @@ from leadgen.services.budget import METERS, BudgetGuard, Meter, next_utc_midnigh
 
 
 class MemoryRedis:
-    """Just enough of Redis for the contacts lock."""
+    """Just enough of Redis for the contacts lock and the research memory."""
 
     def __init__(self) -> None:
         self.data: dict[str, str] = {}
@@ -25,7 +25,7 @@ class MemoryRedis:
     ) -> bool | None:
         if nx and key in self.data:
             return None
-        self.data[key] = value
+        self.data[key] = str(value)
         return True
 
     async def eval(self, script: str, numkeys: int, key: str, token: str) -> int:
@@ -33,6 +33,12 @@ class MemoryRedis:
             return 0
         del self.data[key]
         return 1
+
+    async def mget(self, *keys: str) -> list[str | None]:
+        return [self.data.get(key) for key in keys]
+
+    async def delete(self, *keys: str) -> int:
+        return sum(self.data.pop(key, None) is not None for key in keys)
 
     async def ping(self) -> bool:
         return True

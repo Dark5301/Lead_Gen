@@ -287,6 +287,15 @@ def own_site_links(
     return tuple(found.values())[:max_links]
 
 
+def page_type(url: str, label: str, *, domain: NormalizedDomain) -> PageType | None:
+    """What kind of page this is, by its words; None when it is none of ours."""
+    for candidate in _candidates([Link(url, label)], domain, set()):
+        for kind in PAGE_TYPES:
+            if candidate.rank(kind) is not None:
+                return kind
+    return None
+
+
 def pick_pages(
     links: Sequence[Link],
     *,
@@ -334,5 +343,6 @@ __all__ = [
     "PAGE_KEYWORDS",
     "PickedPage",
     "own_site_links",
+    "page_type",
     "pick_pages",
 ]

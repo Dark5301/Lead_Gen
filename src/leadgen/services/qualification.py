@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from leadgen.db.engine import session_scope
 from leadgen.db.repositories.contacts import ContactRepository
 from leadgen.db.repositories.leads import LeadRepository
+from leadgen.db.repositories.research import ResearchRepository
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import StaleStateError
 from leadgen.domain.schemas import ErrorLogEntry
@@ -16,6 +17,7 @@ from leadgen.services.duplicates import (
     mark_if_duplicate,
     save_phones,
 )
+from leadgen.services.evidence_store import ResearchMemory
 from leadgen.services.site_contacts import capture_site_contacts
 
 
@@ -74,14 +76,40 @@ async def _fail_before_agent(
     )
 
 
+async def must_wait_for_budget(
+    deps: PipelineDeps, memory: ResearchMemory | None
+) -> bool:
+    """
+    Whether today's budgets are too low to start on a lead.
+
+    In agent mode every credit this lead may still use must be left (LG-020 R5), so
+    a research does not start that cannot finish; ``memory`` is then loaded. Nothing
+    is reserved: leads that start together can overspend together.
+    """
+    if memory is None:
+        return await deps.budget.is_exhausted(
+            "tavily"
+        ) or await deps.budget.is_exhausted("llm")
+    if await deps.budget.is_exhausted("llm"):
+        return True
+    await memory.load()
+    need = deps.settings.research.max_credits - memory.credits_used
+    if memory.finished or need <= 0:
+        return False
+    return await deps.budget.is_exhausted("tavily", need)
+
+
 async def enrich_and_qualify(
     deps: PipelineDeps,
     lead_id: uuid.UUID,
 ) -> QualifyOutcome:
     # Checked before the claim, so a deferred lead does not use up an attempt.
-    if await deps.budget.is_exhausted("tavily") or await deps.budget.is_exhausted(
-        "llm"
-    ):
+    memory = (
+        ResearchMemory(deps.redis, lead_id)
+        if deps.settings.research.mode == "agent"
+        else None
+    )
+    if await must_wait_for_budget(deps, memory):
         return _skipped(lead_id, deferred=True)
 
     async with session_scope(deps.session_factory) as session:
@@ -90,9 +118,11 @@ async def enrich_and_qualify(
         except StaleStateError:
             return _skipped(lead_id)
 
-    assessment = await assess_domain(deps, lead.domain)
+    assessment = await assess_domain(deps, lead.domain, memory=memory)
 
     if isinstance(assessment, AssessmentFailed):
+        if memory is not None:
+            await memory.clear()
         return await _fail_before_agent(
             deps,
             lead_id,
@@ -125,6 +155,15 @@ async def enrich_and_qualify(
             await LeadRepository(session).record_qualification(lead_id, result)
         except StaleStateError:
             return _skipped(lead_id, agent_requests=assessment.agent_requests)
+        if assessment.record is not None:
+            await ResearchRepository(session).add(
+                lead_id,
+                trigger="run",
+                mode="agent",
+                record=assessment.record,
+                before=(LeadStatus.DISCOVERED, None),
+                after=(outcome, result.qualification.ai_readiness_score),
+            )
         duplicate = False
         if signals is not None:
             if locked:
@@ -137,6 +176,9 @@ async def enrich_and_qualify(
             and deps.contact_enricher is not None
         ):
             contacts_required = await ContactRepository(session).request(lead_id)
+
+    if memory is not None:
+        await memory.clear()
 
     if outcome == LeadStatus.QUALIFIED:
         # Best effort, after the outcome is saved; it never raises (LG-015 B4).

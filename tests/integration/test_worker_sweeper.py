@@ -128,7 +128,7 @@ async def test_sweeper_claims_stale_records_and_respects_caps(
 ) -> None:
     caplog.set_level("INFO")
     worker_broker.state.pipeline = _sweeper_deps(session_factory, worker_settings)
-    stale_ts = datetime.now(UTC) - timedelta(seconds=3600)
+    stale_ts = datetime.now(UTC) - timedelta(seconds=7200)
 
     async with session_scope(session_factory) as session:
         runs_repo = RunRepository(session)
@@ -255,7 +255,7 @@ async def test_sweeper_claims_stale_records_and_respects_caps(
 async def test_claim_stale_skips_locked_rows(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    stale_ts = datetime.now(UTC) - timedelta(seconds=3600)
+    stale_ts = datetime.now(UTC) - timedelta(seconds=7200)
     async with session_scope(session_factory) as session:
         run_a = await RunRepository(session).create(
             SeedRunRequest(mode="seed", seed_domains=["lock-a.com"])
@@ -292,7 +292,7 @@ async def test_claim_stale_skips_locked_rows(
 async def test_claim_stale_advances_updated_at(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    stale_ts = datetime.now(UTC) - timedelta(seconds=3600)
+    stale_ts = datetime.now(UTC) - timedelta(seconds=7200)
     async with session_scope(session_factory) as session:
         run = await RunRepository(session).create(
             SeedRunRequest(mode="seed", seed_domains=["touch.com"])

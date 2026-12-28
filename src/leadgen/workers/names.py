@@ -11,7 +11,9 @@ TASK_PURGE: Final[str] = "leadgen.purge_contacts"
 # Room for models that think for minutes: up to three requests of 300 s, and the
 # searches and follow-up calls around them (LG-018).
 DISCOVER_TIMEOUT_S: Final[int] = 1200
-QUALIFY_TIMEOUT_S: Final[int] = 1500
+# In agent mode a company is researched for up to 20 minutes before it is scored
+# (LG-020); tests/unit/test_worker_settings.py adds up every step.
+QUALIFY_TIMEOUT_S: Final[int] = 2700
 INDEX_TIMEOUT_S: Final[int] = 120
 CONTACTS_TIMEOUT_S: Final[int] = 180
 SWEEP_TIMEOUT_S: Final[int] = 120

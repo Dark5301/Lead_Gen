@@ -17,15 +17,18 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from leadgen.agents.fact_check import build_fact_check_agent
+from leadgen.agents.qualification import build_qualification_agent_v5
 from leadgen.agents.research import build_research_agent
+from leadgen.clients.probe import ProbeResult
 from leadgen.clients.tavily import ExtractResult, SearchResult, SourceDocument
 from leadgen.config.settings import Settings
 from leadgen.domain.errors import UpstreamError
 from leadgen.domain.research import ExtractDepth, SearchDepth
 from leadgen.domain.schemas import DiscoveryQuery, NormalizedDomain
-from leadgen.services.deps import PipelineDeps, Researcher
-from leadgen.services.robots import RobotsGate, RobotsVerdict
+from leadgen.services.deps import PipelineDeps, QualifierV5, Researcher
+from leadgen.services.robots import HostRules, RobotsGate, RobotsVerdict
 from leadgen.utils.domains import domains_in_text
+from leadgen.utils.robots import parse_robots
 from tests.support.pipeline import StubSearch, make_deps
 
 type Json = dict[str, Any]
@@ -201,6 +204,11 @@ class FakeRobots:
             key.replace("__", "/").replace("_", "."): v for key, v in refused.items()
         }
         self.checked: list[str] = []
+        self.hosts: dict[str, HostRules] = {}
+
+    async def host(self, host: str) -> HostRules:
+        """No rules for anybody, unless ``hosts`` says otherwise."""
+        return self.hosts.get(host, HostRules("no_rules", parse_robots("")))
 
     async def check(self, urls: Any) -> dict[str, RobotsVerdict]:
         found: dict[str, RobotsVerdict] = {}
@@ -226,6 +234,71 @@ def agent_settings(**overrides: Any) -> Settings:
     return Settings(_env_file=None, **(values | overrides))
 
 
+def _scoring_model(checker: Checker, scorer: ScriptedAgent) -> Model:
+    models = {"submit_checks": checker.model()}
+    scoring = scorer.model()
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        chosen = models.get(info.output_tools[0].name, scoring)
+        assert isinstance(chosen, FunctionModel)
+        assert chosen.function is not None
+        return cast(ModelResponse, chosen.function(messages, info))
+
+    return FunctionModel(respond)
+
+
+def verdict(quote: str, index: int = 0, **changes: Any) -> Json:
+    """What the scoring model submits: a distributor that qualifies."""
+    return {
+        "company_name": "Acme Supply",
+        "estimated_tech_maturity": "Legacy",
+        "source_quotes": [{"document_index": index, "text": quote}],
+        "business_type": "distributor",
+        "stated_employees": None,
+        "stated_locations": None,
+        "pain_points_detected": ["Quotes are emailed"],
+        "needs_automation": True,
+        "ai_readiness_score": 8,
+        "personalized_pitch_angle": "Automate quoting.",
+        "reasoning": "Quotes are handled by hand.",
+    } | changes
+
+
+class FakeProbe:
+    """The homepage of every lead."""
+
+    def __init__(self, result: ProbeResult) -> None:
+        self.result = result
+        self.asked: list[str] = []
+
+    async def probe(self, domain: NormalizedDomain) -> ProbeResult:
+        self.asked.append(domain)
+        return self.result
+
+    async def aclose(self) -> None:
+        return None
+
+
+def homepage(
+    links: dict[str, str] | None = None,
+    text: str = "",
+    *,
+    url: str = "https://acme.com/",
+    status: int = 200,
+) -> ProbeResult:
+    anchors = "".join(
+        f'<a href="{h}">{label}</a>' for h, label in (links or {}).items()
+    )
+    return ProbeResult(
+        kind="ok",
+        final_domain=None,
+        status_code=status,
+        body=f"<title>Acme</title><p>{text}</p>{anchors}",
+        hops=0,
+        final_url=url,
+    )
+
+
 def agent_deps(
     settings: Settings,
     *,
@@ -234,10 +307,10 @@ def agent_deps(
     checker: Checker | None = None,
     web: StubSearch | None = None,
     robots: Any | None = None,
-    model: Model | None = None,
+    scorer: ScriptedAgent | None = None,
     **more: Any,
 ) -> PipelineDeps:
-    """``checker`` answers on the scoring model unless ``model`` is given."""
+    """``checker`` and ``scorer`` share the scoring model, as in production."""
     researcher = Researcher(
         agent=build_research_agent(settings.llm, "research prompt"),
         model=(agent or ScriptedAgent()).model(),
@@ -248,7 +321,10 @@ def agent_deps(
         settings,
         cast("async_sessionmaker[AsyncSession]", session_factory),
         search=web or FakeWeb(),
-        model=model or (checker or Checker()).model(),
+        model=_scoring_model(checker or Checker(), scorer or ScriptedAgent()),
+        qualifier=QualifierV5(
+            build_qualification_agent_v5(settings.llm, "qualification prompt")
+        ),
         researcher=researcher,
         **more,
     )
