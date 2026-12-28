@@ -10,11 +10,13 @@ from pydantic import (
     HttpUrl,
     SecretStr,
     StringConstraints,
+    ValidationError,
     field_validator,
     model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from leadgen.domain.company_research import ResearchMode
 from leadgen.domain.contacts import hunter_search_credits
 from leadgen.domain.schemas import (
     DOMAIN_PATTERN,
@@ -187,7 +189,8 @@ class LLMConfig(BaseModel):
         Literal["none", "minimal", "low", "medium", "high", "xhigh"] | None
     ) = None
     agent_retries: Annotated[int, Field(ge=0, le=5)] = 2
-    max_concurrency: Annotated[int, Field(ge=1, le=50)] = 5
+    # Ten leads run at once, and a research agent asks about 20 times (LG-020).
+    max_concurrency: Annotated[int, Field(ge=1, le=50)] = 10
     request_timeout_s: Annotated[float, Field(ge=5.0, le=300.0)] = 120.0
 
     @model_validator(mode="after")
@@ -381,6 +384,27 @@ class ResearchConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    # "pages": the same fixed pages for every company (LG-016). "agent": a research
+    # agent that also searches outside, with every fact checked by code (LG-020).
+    mode: ResearchMode = "pages"
+    max_credits: Annotated[
+        int,
+        Field(
+            ge=5,
+            le=20,
+            description="agent mode: Tavily credits for one research of a company, "
+            "all attempts together",
+        ),
+    ] = 12
+    model: Annotated[
+        str | None,
+        Field(
+            max_length=MODEL_NAME_MAX,
+            pattern=MODEL_NAME_PATTERN,
+            description="agent mode: model of the research agent, called with the key "
+            "and address of llm.*; null means llm.model",
+        ),
+    ] = None
     # At least what the parked check reads (utils.parking.PARKING_CHECK_BYTES).
     probe_body_max_bytes: Annotated[
         int, Field(ge=65_536, le=RESEARCH_MAX_PROBE_BODY_BYTES)
@@ -528,6 +552,18 @@ class BudgetConfig(BaseModel):
     llm_requests_daily: Annotated[int, Field(ge=0, le=1_000_000)] | None = None
 
 
+def _research_llm(llm: LLMConfig, model: str | None) -> LLMConfig:
+    if model is None or model == llm.model:
+        return llm
+    # Built anew, not copied, so that every check of LLMConfig runs again.
+    values = {name: getattr(llm, name) for name in LLMConfig.model_fields}
+    try:
+        return LLMConfig.model_validate(values | {"model": model})
+    except ValidationError as exc:
+        reasons = "; ".join(str(e["msg"]) for e in exc.errors(include_input=False))
+        raise ValueError(f"research.model does not fit llm.*: {reasons}") from None
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="LEADGEN_",
@@ -616,6 +652,34 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def check_research_model(self) -> Self:
+        # Raises when the model does not go with llm.base_url, effort or timeout.
+        research_llm(self)
+        return self
+
+    @model_validator(mode="after")
+    def check_agent_mode(self) -> Self:
+        if self.research.mode != "agent":
+            return self
+        if not self.pipeline.host_probe:
+            raise ValueError(
+                "research.mode agent needs pipeline.host_probe: robots.txt and a "
+                "site's refusal are read by the probe"
+            )
+        if self.qualification.prompt_version == "v1":
+            raise ValueError(
+                "research.mode agent needs qualification.prompt_version v2 or later: "
+                "v1 cannot tell the company's own pages from outside ones"
+            )
+        daily = self.budget.tavily_daily
+        if daily is not None and daily < self.research.max_credits:
+            raise ValueError(
+                "budget.tavily_daily must be at least research.max_credits in "
+                "research.mode agent, or no company could ever be researched"
+            )
+        return self
+
+    @model_validator(mode="after")
     def check_hunter_credit_cap(self) -> Self:
         need = hunter_search_credits(self.contacts.candidate_limit)
         if self.contacts.enabled and 0 < self.budget.hunter_search_daily < need:
@@ -624,6 +688,11 @@ class Settings(BaseSettings):
                 ">= ceil(contacts.candidate_limit / 10)"
             )
         return self
+
+
+def research_llm(settings: Settings) -> LLMConfig:
+    """The model settings of the research agent: llm.* with research.model."""
+    return _research_llm(settings.llm, settings.research.model)
 
 
 @lru_cache(maxsize=1)
@@ -657,4 +726,5 @@ __all__ = [
     "get_settings",
     "is_gemini_model",
     "is_reasoning_model",
+    "research_llm",
 ]

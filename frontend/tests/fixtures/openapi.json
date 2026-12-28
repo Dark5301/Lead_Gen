@@ -967,7 +967,7 @@
         "description": "The immediate receipt returned when a new run is successfully created.",
         "properties": {
           "accepted_count": {
-            "maximum": 20.0,
+            "maximum": 10.0,
             "minimum": 0.0,
             "title": "Accepted Count",
             "type": "integer"
@@ -1308,7 +1308,7 @@
             "type": "string"
           },
           "seed_domains": {
-            "description": "Domains or URLs to process. At most 20 remain after normalization and de-duplication; more is rejected.",
+            "description": "Domains or URLs to process. At most 10 remain after normalization and de-duplication; more is rejected.",
             "items": {
               "maxLength": 2048,
               "minLength": 1,
@@ -1337,7 +1337,7 @@
             "type": "string"
           },
           "seed_domains": {
-            "description": "Domains or URLs to process. At most 20 remain after normalization and de-duplication; more is rejected.",
+            "description": "Domains or URLs to process. At most 10 remain after normalization and de-duplication; more is rejected.",
             "items": {
               "maxLength": 2048,
               "minLength": 1,

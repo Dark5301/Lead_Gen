@@ -199,7 +199,7 @@ async def test_create_run_refuses_more_than_the_run_limit(
         await create_run(deps, SeedRunRequest(mode="seed", seed_domains=seeds))
     assert err.value.count == RUN_DOMAIN_LIMIT + 1
     assert err.value.limit == RUN_DOMAIN_LIMIT
-    assert "the limit is 20 per run" in str(err.value)
+    assert "the limit is 10 per run" in str(err.value)
 
     async with session_scope(session_factory) as s:
         count = await s.scalar(select(func.count()).select_from(Run))
@@ -215,5 +215,5 @@ async def test_create_run_accepts_duplicates_that_collapse_to_the_limit(
 
     created = await create_run(deps, SeedRunRequest(mode="seed", seed_domains=seeds))
 
-    assert len(seeds) == 25
+    assert len(seeds) == RUN_DOMAIN_LIMIT + 5
     assert created.accepted_count == RUN_DOMAIN_LIMIT

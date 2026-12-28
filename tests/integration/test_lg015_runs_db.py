@@ -252,7 +252,7 @@ async def _existing_leads(factory: Factory, domains: list[str]) -> None:
         await LeadRepository(session).insert_discovered(domains, run_id=run.id)
 
 
-async def test_existing_leads_are_skipped_and_rounds_continue_to_twenty(
+async def test_existing_leads_are_skipped_and_rounds_continue_to_the_limit(
     worker_settings: Settings, session_factory: Factory
 ) -> None:
     await _existing_leads(session_factory, _domains("old", 5))
@@ -265,10 +265,10 @@ async def test_existing_leads_are_skipped_and_rounds_continue_to_twenty(
     )
     search = Search(
         {
-            "q1 bearings ohio": [*_domains("old", 5), *_domains("a", 5)],
-            "q2 bearings ohio": _domains("b", 5),
-            "q3 bearings ohio": _domains("c", 5),
-            "q4 bearings ohio": _domains("d", 9),
+            "q1 bearings ohio": [*_domains("old", 5), *_domains("a", 3)],
+            "q2 bearings ohio": _domains("b", 2),
+            "q3 bearings ohio": _domains("c", 2),
+            "q4 bearings ohio": _domains("d", 5),
         }
     )
     deps = make_deps(
@@ -292,12 +292,21 @@ async def test_existing_leads_are_skipped_and_rounds_continue_to_twenty(
     assert "a0.com" in second
 
 
+@pytest.mark.parametrize(
+    ("per_round", "plans", "searches"),
+    # Two queries a round meet the planning cap first, five meet the search cap.
+    [(2, 4, 8), (5, 2, 10)],
+)
 async def test_the_planning_and_search_caps_hold(
-    worker_settings: Settings, session_factory: Factory
+    worker_settings: Settings,
+    session_factory: Factory,
+    per_round: int,
+    plans: int,
+    searches: int,
 ) -> None:
-    rounds = [[f"r{r} query {i}" for i in range(5)] for r in range(6)]
+    rounds = [[f"r{r} query {i}" for i in range(per_round)] for r in range(6)]
     planner = Planner(rounds)
-    # One new domain per search: twenty searches could never fill the run.
+    # One new domain per round: neither cap leaves enough to fill the run.
     search = Search(
         {q: [f"{q.replace(' ', '-')}.com"] for plan in rounds for q in plan[:1]}
         | {q: [] for plan in rounds for q in plan[1:]}
@@ -309,9 +318,11 @@ async def test_the_planning_and_search_caps_hold(
 
     outcome = await discover_run(deps, run_id)
 
-    assert len(planner.prompts) == discovery.DISCOVERY_MAX_PLANNING_CALLS
-    assert len(search.calls_made) <= discovery.DISCOVERY_MAX_SEARCHES
-    assert outcome.inserted == discovery.DISCOVERY_MAX_PLANNING_CALLS
+    assert plans <= discovery.DISCOVERY_MAX_PLANNING_CALLS
+    assert searches <= discovery.DISCOVERY_MAX_SEARCHES
+    assert len(planner.prompts) == plans
+    assert len(search.calls_made) == searches
+    assert outcome.inserted == plans
 
 
 class SpentAfterFirstPlan(UnlimitedBudget):

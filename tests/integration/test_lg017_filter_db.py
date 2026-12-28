@@ -198,7 +198,7 @@ async def test_dropped_domains_never_count_and_are_judged_once(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     first = [
-        d for pair in zip(_names("a", 10), _names("bad", 10), strict=True) for d in pair
+        d for pair in zip(_names("a", 5), _names("bad", 5), strict=True) for d in pair
     ]
     models = Models(lambda d: d.startswith("bad"))
     search = Search(
@@ -213,8 +213,8 @@ async def test_dropped_domains_never_count_and_are_judged_once(
         _deps(worker_settings, session_factory, search, models), monkeypatch
     )
 
-    # Kept in their original order, up to twenty without the dropped ones.
-    assert inserted == [*_names("a", 10), *_names("c", 10)]
+    # Kept in their original order, up to the limit without the dropped ones.
+    assert inserted == [*_names("a", 5), *_names("c", 5)]
     assert len(inserted) == RUN_DOMAIN_LIMIT
     assert models.judged == [first, _names("c", 15)]
     async with session_scope(session_factory) as session:
@@ -226,12 +226,10 @@ async def test_dropped_domains_never_count_and_are_judged_once(
         for line in models.plans[1].splitlines()
         if line.startswith("known_domains")
     )
-    assert known == "known_domains: " + ", ".join(
-        [*_names("a", 10), *_names("bad", 10)]
-    )
+    assert known == "known_domains: " + ", ".join([*_names("a", 5), *_names("bad", 5)])
     assert _summary(caplog) == (
-        "sector discovery new=20 known=0 plans=2 searches=2 searches_failed=0 "
-        "stop=limit dropped_kind=0 dropped_region=10 filter_failed=0"
+        "sector discovery new=10 known=0 plans=2 searches=2 searches_failed=0 "
+        "stop=limit dropped_kind=0 dropped_region=5 filter_failed=0"
     )
     assert (
         f"discovery candidate dropped run_id={run_id} domain=bad0.com "

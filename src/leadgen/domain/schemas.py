@@ -45,8 +45,9 @@ PITCH_STATUSES: Final[frozenset[LeadStatus]] = frozenset(
 # this many seeds, so the stored form keeps the same bound.
 MAX_SEED_DOMAINS: Final[int] = 500
 # Domains one run processes: seed domains after normalization and de-duplication,
-# or new companies a sector run looks for (LG-015).
-RUN_DOMAIN_LIMIT: Final[int] = 20
+# or new companies a sector run looks for (LG-015). 20 until LG-020: a stored run
+# may hold more.
+RUN_DOMAIN_LIMIT: Final[int] = 10
 MAX_QUOTES: Final[int] = 10
 MAX_PAIN_POINTS: Final[int] = 10
 

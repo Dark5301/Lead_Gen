@@ -40,7 +40,7 @@ from leadgen.utils.domains import normalize_domain, normalize_many
 # Hard caps of one sector run (LG-015). A round is one planning call followed by
 # its searches; the run stops as soon as it has RUN_DOMAIN_LIMIT new domains.
 DISCOVERY_MAX_PLANNING_CALLS: Final[int] = 4
-DISCOVERY_MAX_SEARCHES: Final[int] = 20
+DISCOVERY_MAX_SEARCHES: Final[int] = 10
 # No follow-up round starts after this many seconds, and each one gets at most
 # DISCOVERY_FOLLOWUP_ROUND_TIMEOUT_S, so a run ends inside the discovery
 # task timeout (workers.names.DISCOVER_TIMEOUT_S).

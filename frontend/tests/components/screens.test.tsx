@@ -89,12 +89,12 @@ describe("T9 runs", () => {
     const calls = mockBff(() => json({}, 500));
     renderWithClient(<LaunchDrawer open onOpenChange={() => {}} />);
 
-    expect(screen.getByText("Up to 20 domains per run.")).toBeInTheDocument();
+    expect(screen.getByText("Up to 10 domains per run.")).toBeInTheDocument();
     const many = Array.from({ length: 23 }, (_, i) => `d${i}.com`).join(" ");
     await userEvent.type(screen.getByLabelText("Seed domains"), `${many} https://www.D0.com/`);
 
-    expect(screen.getByText("23 / 20")).toBeInTheDocument();
-    expect(screen.getByText(/3 over the limit/)).toBeInTheDocument();
+    expect(screen.getByText("23 / 10")).toBeInTheDocument();
+    expect(screen.getByText(/13 over the limit/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Launch run" })).toBeDisabled();
     expect(calls).toHaveLength(0);
   });
@@ -121,7 +121,7 @@ describe("T9 runs", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Sector discovery" }));
 
-    expect(screen.getByText(/Finds up to 20 new companies per run/)).toBeInTheDocument();
+    expect(screen.getByText(/Finds up to 10 new companies per run/)).toBeInTheDocument();
     expect(screen.queryByLabelText("Max domains")).not.toBeInTheDocument();
   });
 

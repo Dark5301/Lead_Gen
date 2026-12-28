@@ -59,8 +59,8 @@ def _stored_run(params: dict[str, Any]) -> Run:
     )
 
 
-def test_the_run_limit_is_twenty() -> None:
-    assert RUN_DOMAIN_LIMIT == 20
+def test_the_run_limit_is_ten() -> None:
+    assert RUN_DOMAIN_LIMIT == 10
 
 
 def test_a_legacy_seed_run_loads_with_all_its_seeds() -> None:
@@ -160,7 +160,7 @@ def test_discovery_caps_fit_the_task_timeout() -> None:
     from leadgen.workers.names import DISCOVER_TIMEOUT_S
 
     assert discovery.DISCOVERY_MAX_PLANNING_CALLS == 4
-    assert discovery.DISCOVERY_MAX_SEARCHES == 20
+    assert discovery.DISCOVERY_MAX_SEARCHES == 10
     latest_end = (
         discovery.DISCOVERY_FOLLOWUP_CUTOFF_S
         + discovery.DISCOVERY_FOLLOWUP_ROUND_TIMEOUT_S

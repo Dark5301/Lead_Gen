@@ -30,7 +30,7 @@ from leadgen.domain.contacts import (
     ContactSeniority,
     ContactVerificationStatus,
 )
-from leadgen.domain.enums import LeadStatus, RunStatus
+from leadgen.domain.enums import LeadStatus, ResearchStatus, RunStatus
 from leadgen.domain.site_contacts import (
     MAX_SITE_POSITION,
     SITE_EMAIL_MAX_CHARS,
@@ -50,6 +50,7 @@ __all__ = [
     "ContactAccessEvent",
     "ContactSuppression",
     "Lead",
+    "LeadResearch",
     "Run",
     "SiteContact",
     "VectorCollection",
@@ -235,6 +236,36 @@ class Lead(Base):
         ForeignKey("leads.id", ondelete="SET NULL"), index=True
     )
 
+    # "Research again" (LG-020). Every column has a server default or is nullable, so
+    # the version before 0008 can still write leads.
+    research_status: Mapped[ResearchStatus] = mapped_column(
+        SAEnum(
+            ResearchStatus,
+            name="research_status",
+            native_enum=False,
+            length=16,
+            create_constraint=False,
+            validate_strings=True,
+            values_callable=lambda e: [m.value for m in e],
+        ),
+        nullable=False,
+        default=ResearchStatus.IDLE,
+        server_default="IDLE",
+    )
+
+    # Names one click; the credits and evidence of its attempts are kept under it.
+    research_id: Mapped[uuid.UUID | None] = mapped_column()
+
+    research_attempts: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=0, server_default="0"
+    )
+
+    research_updated_at: Mapped[datetime.datetime] = mapped_column(
+        server_default=func.now(), nullable=False
+    )
+
+    research_error_type: Mapped[str | None] = mapped_column(String(200))
+
     run: Mapped[Run | None] = relationship(back_populates="leads", lazy="raise")
 
     __table_args__ = (
@@ -291,7 +322,103 @@ class Lead(Base):
             "contacts_updated_at",
             postgresql_where=text("contacts_status IN ('PENDING','SEARCHING')"),
         ),
+        CheckConstraint(
+            _enum_check("research_status", ResearchStatus),
+            name="research_status_valid",
+        ),
+        CheckConstraint("research_attempts >= 0", name="research_attempts_nonneg"),
+        CheckConstraint(
+            "research_status NOT IN ('WAITING','RUNNING') OR research_id IS NOT NULL",
+            name="research_in_flight_has_id",
+        ),
+        Index(
+            "ix_leads_research_status_research_updated_at",
+            "research_status",
+            "research_updated_at",
+            postgresql_where=text("research_status IN ('WAITING','RUNNING')"),
+        ),
     )
+
+
+class LeadResearch(Base):
+    """
+    One finished research of a lead (LG-020): the seven pieces with their checked
+    facts, the searches and what they cost.
+
+    Never holds page text or the name of a person; served by the lead detail only.
+    """
+
+    __tablename__ = "lead_research"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        primary_key=True, server_default=text("gen_random_uuid()")
+    )
+
+    lead_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("leads.id", ondelete="CASCADE"), nullable=False
+    )
+
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        server_default=func.now(), nullable=False
+    )
+
+    trigger: Mapped[str] = mapped_column(String(8), nullable=False)
+
+    mode: Mapped[str] = mapped_column(String(8), nullable=False)
+
+    # Null for a research in pages mode, which has no pieces.
+    pieces: Mapped[dict[str, Any] | None] = mapped_column()
+
+    searches: Mapped[list[dict[str, Any]]] = mapped_column(
+        nullable=False, server_default=text("'[]'::jsonb")
+    )
+
+    domains: Mapped[list[dict[str, Any]]] = mapped_column(
+        nullable=False, server_default=text("'[]'::jsonb")
+    )
+
+    credits_used: Mapped[int | None] = mapped_column(SmallInteger)
+
+    credits_at_last_fact: Mapped[int | None] = mapped_column(SmallInteger)
+
+    stop_reason: Mapped[str | None] = mapped_column(String(32))
+
+    model: Mapped[str | None] = mapped_column(String(100))
+
+    prompt_version: Mapped[str | None] = mapped_column(String(32))
+
+    research_input_tokens: Mapped[int | None] = mapped_column(Integer)
+
+    research_output_tokens: Mapped[int | None] = mapped_column(Integer)
+
+    check_model: Mapped[str | None] = mapped_column(String(100))
+
+    check_input_tokens: Mapped[int | None] = mapped_column(Integer)
+
+    check_output_tokens: Mapped[int | None] = mapped_column(Integer)
+
+    status_before: Mapped[str] = mapped_column(String(32), nullable=False)
+
+    score_before: Mapped[int | None] = mapped_column(SmallInteger)
+
+    status_after: Mapped[str] = mapped_column(String(32), nullable=False)
+
+    score_after: Mapped[int | None] = mapped_column(SmallInteger)
+
+    __table_args__ = (
+        CheckConstraint("trigger IN ('run', 'again')", name="trigger_valid"),
+        CheckConstraint("mode IN ('pages', 'agent')", name="mode_valid"),
+        CheckConstraint(
+            "mode <> 'agent' OR (pieces IS NOT NULL AND credits_used IS NOT NULL"
+            " AND stop_reason IS NOT NULL AND model IS NOT NULL"
+            " AND prompt_version IS NOT NULL)",
+            name="agent_complete",
+        ),
+        Index("ix_lead_research_lead_id_created_at", "lead_id", "created_at"),
+    )
+
+    def __repr__(self) -> str:
+        return f"LeadResearch(id={self.id!r}, lead_id={self.lead_id!r})"
 
 
 class Contact(Base):
