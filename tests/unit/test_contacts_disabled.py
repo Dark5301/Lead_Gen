@@ -20,6 +20,9 @@ from leadgen.services.deps import build_pipeline_deps, close_pipeline_deps
 
 
 class _Closable:
+    async def credits_left(self) -> int:
+        return 0
+
     async def aclose(self) -> None:
         return None
 

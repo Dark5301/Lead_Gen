@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.usage import RunUsage
 from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -120,6 +121,63 @@ async def test_a_zero_cap_allows_nothing_and_days_are_separate(
 
     day[0] = datetime(2026, 12, 5, 0, 0, tzinfo=UTC)
     assert not await guard.is_exhausted("tavily")
+
+
+async def test_tokens_are_counted_per_model_and_day(redis_client: Redis) -> None:
+    day = [datetime(2026, 12, 28, 12, tzinfo=UTC)]
+    guard = BudgetGuard(redis_client, BudgetConfig(), clock=lambda: day[0])
+    helium, neon = "openai:gemini-helium", "openai:gemini-4-neon"
+
+    await guard.record_llm(
+        helium, RunUsage(requests=2, input_tokens=900, output_tokens=80)
+    )
+    await guard.record_llm(
+        helium, RunUsage(requests=1, input_tokens=100, output_tokens=20)
+    )
+    await guard.record_llm(
+        neon, RunUsage(requests=1, input_tokens=5, output_tokens=7), requests=3
+    )
+    # A request that timed out is counted, but reports no tokens.
+    await guard.record_llm(helium, RunUsage(), requests=1)
+
+    assert await guard.tokens() == {
+        "gemini-4-neon": (5, 7),
+        "gemini-helium": (1000, 100),
+    }
+    assert (await _used(guard))["llm"] == 7
+    [key] = await redis_client.keys("leadgen:budget:tokens:*")
+    assert 0 < await redis_client.ttl(key) <= 13 * 3600
+
+    day[0] = datetime(2026, 12, 29, tzinfo=UTC)
+    assert await guard.tokens() == {}
+
+
+async def test_a_failed_scoring_is_paid_for_too(
+    worker_settings: Settings,
+    session_factory: Factory,
+    run_id: uuid.UUID,
+    redis_client: Redis,
+    qual_args: dict[str, Any],
+) -> None:
+    """Every answer is unusable, so the run fails after all its tries."""
+    lead_id = await seed_lead(
+        session_factory, run_id, domain="acme.com", status=LeadStatus.DISCOVERED
+    )
+    model = QualifyModel({**qual_args, "source_quotes": ["never on any page"]})
+    budget = _guard(redis_client)
+    deps = make_deps(
+        worker_settings,
+        session_factory,
+        search=FakeSearch([document("https://acme.com/about")]),
+        model=model.build(),
+        budget=budget,
+    )
+
+    with pytest.raises(UpstreamError):
+        await enrich_and_qualify(deps, lead_id)
+
+    assert (await _used(budget))["llm"] == model.calls > 1
+    assert await budget.tokens()
 
 
 # --- I17: soft caps defer work ----------------------------------------------

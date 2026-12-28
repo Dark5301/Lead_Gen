@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from pydantic import SecretStr
+from pydantic_ai.usage import RunUsage
 from redis.asyncio import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import event, select, text, update
@@ -368,6 +369,10 @@ async def test_meta_shape_has_no_secrets(
     settings = contacts_settings(_with_api(worker_settings))
     budget = BudgetGuard(redis_client, settings.budget)
     await budget.reserve("hunter_search")
+    for model in ("openai:gemini-helium", "openai:other"):
+        await budget.record_llm(
+            model, RunUsage(requests=1, input_tokens=1_000_000, output_tokens=0)
+        )
     deps = make_deps(settings, session_factory, redis=redis_client, budget=budget)
 
     async with api_client(monkeypatch, deps, api_key=_KEY) as client:
@@ -388,6 +393,8 @@ async def test_meta_shape_has_no_secrets(
         "contacts_verifier",
         "contacts_retention_days",
         "budgets",
+        "llm_spend",
+        "balances",
     }
     assert body["contacts_enabled"] is True
     assert body["contacts_retention_days"] == 365
@@ -396,6 +403,14 @@ async def test_meta_shape_has_no_secrets(
     assert meters["hunter_search"]["used"] == 1
     assert meters["hunter_search"]["cap"] == 100
     assert meters["tavily"]["cap"] is None
+    assert [(m["model"], m["dollars"]) for m in body["llm_spend"]] == [
+        ("gemini-helium", 1.5),
+        ("other", None),
+    ]
+    assert [(b["service"], b["known"]) for b in body["balances"]] == [
+        ("tavily", False),
+        ("hunter", False),
+    ]
     for secret in (
         _KEY,
         "sk-test",
@@ -421,6 +436,7 @@ async def test_meta_without_redis_has_null_budgets(
 
     assert response.status_code == 200
     assert response.json()["budgets"] is None
+    assert response.json()["llm_spend"] is None
 
 
 # --- I13 and I14: contact requests and the access audit ---------------------

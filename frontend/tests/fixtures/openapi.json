@@ -932,6 +932,81 @@
         "title": "LeadStatus",
         "type": "string"
       },
+      "ModelSpend": {
+        "additionalProperties": false,
+        "description": "What one chat model did today. Thinking is part of the output, as it is billed.",
+        "properties": {
+          "dollars": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dollars"
+          },
+          "input_tokens": {
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "model": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "output_tokens": {
+            "title": "Output Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "model",
+          "input_tokens",
+          "output_tokens",
+          "dollars"
+        ],
+        "title": "ModelSpend",
+        "type": "object"
+      },
+      "MonthlyBalance": {
+        "additionalProperties": false,
+        "description": "What is left this month at one provider.",
+        "properties": {
+          "credits_left": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credits Left"
+          },
+          "known": {
+            "title": "Known",
+            "type": "boolean"
+          },
+          "service": {
+            "enum": [
+              "tavily",
+              "hunter"
+            ],
+            "title": "Service",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service",
+          "known",
+          "credits_left"
+        ],
+        "title": "MonthlyBalance",
+        "type": "object"
+      },
       "Page_LeadRead_": {
         "additionalProperties": false,
         "properties": {
@@ -1875,6 +1950,13 @@
         "additionalProperties": false,
         "description": "Non-secret facts about the running system, for the UI.",
         "properties": {
+          "balances": {
+            "items": {
+              "$ref": "#/components/schemas/MonthlyBalance"
+            },
+            "title": "Balances",
+            "type": "array"
+          },
           "budgets": {
             "anyOf": [
               {
@@ -1941,6 +2023,20 @@
             "title": "Llm Model",
             "type": "string"
           },
+          "llm_spend": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ModelSpend"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Llm Spend"
+          },
           "version": {
             "maxLength": 200,
             "minLength": 1,
@@ -1957,7 +2053,9 @@
           "contacts_enabled",
           "contacts_verifier",
           "contacts_retention_days",
-          "budgets"
+          "budgets",
+          "llm_spend",
+          "balances"
         ],
         "title": "SystemMeta",
         "type": "object"

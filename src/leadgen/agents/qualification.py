@@ -2,6 +2,7 @@ from typing import Final
 
 from pydantic_ai import Agent, ModelRetry, RunContext, ToolOutput
 from pydantic_ai.models import Model
+from pydantic_ai.usage import RunUsage
 
 from leadgen.agents.deps import (
     QUALIFICATION_MAX_OUTPUT_TOKENS,
@@ -67,7 +68,10 @@ async def run_qualification(
     model: Model,
     cfg: LLMConfig,
     deps: QualificationDeps,
+    usage: RunUsage | None = None,
 ) -> AgentRun[CompanyQualification]:
+    """``usage`` is updated in place, so the caller can count a failed run too."""
+    usage = RunUsage() if usage is None else usage
     async with translate_agent_errors():
         result = await agent.run(
             f"Company domain: {deps.domain}\n\n{deps.context}",
@@ -77,8 +81,8 @@ async def run_qualification(
                 cfg, max_output_tokens=QUALIFICATION_MAX_OUTPUT_TOKENS
             ),
             usage_limits=usage_limits(cfg, total_tokens=QUALIFICATION_TOTAL_TOKENS),
+            usage=usage,
         )
-    usage = result.usage
     return AgentRun(
         output=result.output,
         model_name=cfg.model,
@@ -174,7 +178,10 @@ async def run_cited_qualification[O: CitedOutput](
     model: Model,
     cfg: LLMConfig,
     deps: QualificationDeps,
+    usage: RunUsage | None = None,
 ) -> AgentRun[O]:
+    """``usage`` is updated in place, so the caller can count a failed run too."""
+    usage = RunUsage() if usage is None else usage
     async with translate_agent_errors():
         result = await agent.run(
             f"Company domain: {deps.domain}\n\n{deps.context}",
@@ -184,8 +191,8 @@ async def run_cited_qualification[O: CitedOutput](
                 cfg, max_output_tokens=QUALIFICATION_MAX_OUTPUT_TOKENS
             ),
             usage_limits=usage_limits(cfg, total_tokens=QUALIFICATION_TOTAL_TOKENS),
+            usage=usage,
         )
-    usage = result.usage
     return AgentRun(
         output=result.output,
         model_name=cfg.model,

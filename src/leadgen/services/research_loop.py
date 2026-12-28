@@ -435,7 +435,8 @@ class _Loop:
         self._requests += usage.requests
         self._tokens[kind][0] += usage.input_tokens
         self._tokens[kind][1] += usage.output_tokens
-        await self._deps.budget.record("llm", usage.requests)
+        cfg = self._research_llm if kind == "research" else self._llm
+        await self._deps.budget.record_llm(cfg.model, usage)
 
     async def _failed_run(
         self, kind: str, usage: RunUsage, exc: UpstreamError | TimeoutError

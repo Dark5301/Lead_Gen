@@ -99,6 +99,34 @@ class _VerifierResponse(BaseModel):
     data: HunterVerification
 
 
+class _Quota(BaseModel):
+    model_config = ConfigDict(extra="ignore", frozen=True, hide_input_in_errors=True)
+
+    remaining: Annotated[float, Field(ge=0)]
+
+
+class _Quotas(BaseModel):
+    model_config = ConfigDict(extra="ignore", frozen=True, hide_input_in_errors=True)
+
+    # One pool for everything; an account without it has a quota for searches.
+    credits: _Quota | None = None
+    searches: _Quota | None = None
+
+
+class _AccountData(BaseModel):
+    """The rest of the answer names the owner of the account; it is not read."""
+
+    model_config = ConfigDict(extra="ignore", frozen=True, hide_input_in_errors=True)
+
+    requests: _Quotas
+
+
+class _AccountResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore", frozen=True, hide_input_in_errors=True)
+
+    data: _AccountData
+
+
 def _upstream(
     *, retryable: bool, status_code: int | None, error_type: str
 ) -> UpstreamError:
@@ -312,6 +340,19 @@ class HunterContactClient:
                 )
             span.set("contacts.verification_status", status.value)
             return status
+
+    async def credits_left(self) -> float:
+        """What the account has left this month. The call is free."""
+        response = await self._get("account", {})
+        _check_status(response)
+        try:
+            parsed = _AccountResponse.model_validate_json(response.content)
+        except ValidationError:
+            raise _malformed(response.status_code) from None
+        quota = parsed.data.requests.credits or parsed.data.requests.searches
+        if quota is None:
+            raise _malformed(response.status_code) from None
+        return quota.remaining
 
     async def aclose(self) -> None:
         await self._client.aclose()

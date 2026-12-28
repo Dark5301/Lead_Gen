@@ -148,7 +148,7 @@ async def _find_people(
             )
     finally:
         # Counted even when the run failed: the requests were made.
-        await deps.budget.record("llm", usage.requests)
+        await deps.budget.record_llm(deps.settings.llm.model, usage)
     return ground_people(run.output, people_deps)
 
 

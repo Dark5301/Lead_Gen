@@ -102,23 +102,27 @@ async def _plan(
 ) -> list[DiscoveryQuery]:
     """One planning call. Returns only queries not yet run, within the search cap."""
     state.plans += 1
-    async with deps.llm_semaphore:
-        plan_run = await run_discovery(
-            deps.discovery_agent,
-            model=deps.model,
-            cfg=deps.settings.llm,
-            deps=DiscoveryDeps(
-                request=request,
-                max_queries=deps.settings.pipeline.discovery_max_queries,
-                round_number=state.plans,
-                previous_queries=tuple(state.queries),
-                known_domains=(*state.known, *state.dropped)[
-                    :DISCOVERY_MAX_KNOWN_IN_PROMPT
-                ],
-            ),
-        )
-
-    await deps.budget.record("llm", plan_run.requests)
+    usage = RunUsage()
+    try:
+        async with deps.llm_semaphore:
+            plan_run = await run_discovery(
+                deps.discovery_agent,
+                model=deps.model,
+                cfg=deps.settings.llm,
+                deps=DiscoveryDeps(
+                    request=request,
+                    max_queries=deps.settings.pipeline.discovery_max_queries,
+                    round_number=state.plans,
+                    previous_queries=tuple(state.queries),
+                    known_domains=(*state.known, *state.dropped)[
+                        :DISCOVERY_MAX_KNOWN_IN_PROMPT
+                    ],
+                ),
+                usage=usage,
+            )
+    finally:
+        # Counted even when the run failed: the requests were made.
+        await deps.budget.record_llm(deps.settings.llm.model, usage)
 
     asked = {query.casefold() for query in state.queries}
     fresh: list[DiscoveryQuery] = []
@@ -229,7 +233,9 @@ async def _judge(
             # A request that failed or timed out was made, but is not in ``usage``.
             if started:
                 requests = usage.requests if finished else max(1, usage.requests)
-                await deps.budget.record("llm", requests)
+                await deps.budget.record_llm(
+                    deps.settings.llm.model, usage, requests=requests
+                )
         accepted = accepted_drops(run.output.drops, filter_deps.evidence)
     except RedisError:
         return "redis"

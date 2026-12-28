@@ -3,6 +3,7 @@ from typing import Final
 
 from pydantic_ai import Agent, ModelRetry, RunContext, ToolOutput
 from pydantic_ai.models import Model
+from pydantic_ai.usage import RunUsage
 
 from leadgen.agents.deps import (
     DISCOVERY_MAX_OUTPUT_TOKENS,
@@ -80,7 +81,10 @@ async def run_discovery(
     model: Model,
     cfg: LLMConfig,
     deps: DiscoveryDeps,
+    usage: RunUsage | None = None,
 ) -> AgentRun[DiscoveryPlan]:
+    """``usage`` is updated in place, so the caller can count a failed run too."""
+    usage = RunUsage() if usage is None else usage
     async with translate_agent_errors():
         result = await agent.run(
             _render_run_parameters(deps),
@@ -90,8 +94,8 @@ async def run_discovery(
                 cfg, max_output_tokens=DISCOVERY_MAX_OUTPUT_TOKENS
             ),
             usage_limits=usage_limits(cfg, total_tokens=DISCOVERY_TOTAL_TOKENS),
+            usage=usage,
         )
-    usage = result.usage
     return AgentRun(
         output=result.output,
         model_name=cfg.model,

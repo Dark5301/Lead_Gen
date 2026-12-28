@@ -95,6 +95,9 @@ class _FakeClient:
         self._fail_close = fail_close
         self._fail_ensure = fail_ensure
 
+    async def credits_left(self) -> int:
+        return 0
+
     async def ensure_collection(self) -> None:
         if self._fail_ensure:
             raise UpstreamError(

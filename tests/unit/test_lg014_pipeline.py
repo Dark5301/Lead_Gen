@@ -146,6 +146,9 @@ def test_effort_none_is_sent_and_temperature_is_not() -> None:
 
 
 class _Closable:
+    async def credits_left(self) -> int:
+        return 0
+
     async def aclose(self) -> None:
         return None
 

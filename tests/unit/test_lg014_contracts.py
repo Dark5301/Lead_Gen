@@ -239,6 +239,8 @@ def test_every_accepted_model_can_be_stored_and_shown(model: str) -> None:
         contacts_verifier="hunter",
         contacts_retention_days=365,
         budgets=[],
+        llm_spend=[],
+        balances=[],
     )
 
     assert result.model_name == meta.llm_model == model

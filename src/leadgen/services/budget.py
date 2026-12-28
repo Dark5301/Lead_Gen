@@ -8,14 +8,16 @@ task is retried. Bookkeeping after the fact only logs a warning.
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Final, Literal, get_args
 
+from pydantic_ai.usage import RunUsage
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from leadgen.config.settings import BudgetConfig
+from leadgen.domain.prices import bare_model
 from leadgen.domain.schemas import BudgetUsage
 
 type Meter = Literal["hunter_search", "hunter_verify", "tavily", "llm"]
@@ -68,6 +70,14 @@ redis.call('EXPIRE', KEYS[1], ARGV[2])
 return used
 """
 
+# KEYS: tokens of the day. ARGV: field, amount, field, amount, ttl seconds.
+_TOKENS_LUA: Final[str] = """
+redis.call('HINCRBY', KEYS[1], ARGV[1], ARGV[2])
+redis.call('HINCRBY', KEYS[1], ARGV[3], ARGV[4])
+redis.call('EXPIRE', KEYS[1], ARGV[5])
+return 1
+"""
+
 _logger = logging.getLogger(__name__)
 
 
@@ -110,7 +120,9 @@ class BudgetGuard:
         counter = f"leadgen:budget:{meter}:{now.astimezone(UTC):%Y%m%d}"
         return counter, f"{counter}:halt"
 
-    async def _eval(self, script: str, keys: list[str], args: list[int]) -> int:
+    async def _eval(
+        self, script: str, keys: list[str], args: Sequence[int | str]
+    ) -> int:
         return int(await self._redis.eval(script, len(keys), *keys, *args))
 
     async def reserve(self, meter: Meter, units: int = 1) -> bool:
@@ -159,6 +171,59 @@ class BudgetGuard:
                 meter,
                 type(exc).__name__,
             )
+
+    def _tokens_key(self, now: datetime) -> str:
+        return f"leadgen:budget:tokens:{now.astimezone(UTC):%Y%m%d}"
+
+    async def record_llm(
+        self, model: str, usage: RunUsage, *, requests: int | None = None
+    ) -> None:
+        """
+        Count one agent run: its requests against the ``llm`` cap, and its tokens for
+        the cost of the day. Best effort, like ``record``.
+
+        ``requests`` replaces the figure of ``usage``, which holds answered requests
+        only.
+        """
+        await self.record("llm", usage.requests if requests is None else requests)
+        if not usage.input_tokens and not usage.output_tokens:
+            return
+        now = self._clock()
+        name = bare_model(model)
+        try:
+            await self._eval(
+                _TOKENS_LUA,
+                [self._tokens_key(now)],
+                [
+                    f"{name}:in",
+                    usage.input_tokens,
+                    f"{name}:out",
+                    usage.output_tokens,
+                    budget_ttl_s(now),
+                ],
+            )
+        except RedisError as exc:
+            _logger.warning(
+                "token record failed error_type=%s",
+                type(exc).__name__,
+            )
+
+    async def tokens(self) -> dict[str, tuple[int, int]]:
+        """
+        Today's (input, output) tokens of every model. Raises RedisError if Redis
+        fails.
+        """
+        found = await self._redis.hgetall(self._tokens_key(self._clock()))
+        totals: dict[str, tuple[int, int]] = {}
+        for field, value in found.items():
+            name, _, side = str(field).rpartition(":")
+            read, written = totals.get(name, (0, 0))
+            if side == "in":
+                read += int(value)
+            else:
+                written += int(value)
+            totals[name] = (read, written)
+        return dict(sorted(totals.items()))
 
     async def _read(self, meter: Meter, now: datetime) -> tuple[int, bool]:
         counter, halt = self._keys(meter, now)

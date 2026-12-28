@@ -1826,6 +1826,30 @@ class BudgetUsage(ApiResponse):
     resets_at: AwareDatetime
 
 
+class ModelSpend(ApiResponse):
+    """
+    What one chat model did today. Thinking is part of the output, as it is billed.
+    """
+
+    model: ShortText
+    input_tokens: int
+    output_tokens: int
+    # An estimate; null for a model whose price we do not know.
+    dollars: float | None
+
+
+class MonthlyBalance(ApiResponse):
+    """
+    What is left this month at one provider.
+    """
+
+    service: Literal["tavily", "hunter"]
+    # False when the provider did not say.
+    known: bool
+    # Null with ``known`` means that the plan has no limit.
+    credits_left: float | None
+
+
 class SystemMeta(ApiResponse):
     """
     Non-secret facts about the running system, for the UI.
@@ -1840,6 +1864,9 @@ class SystemMeta(ApiResponse):
     contacts_verifier: Literal["hunter", "none"]
     contacts_retention_days: Annotated[int, Field(ge=0)] | None
     budgets: list[BudgetUsage] | None
+    # Today, one entry per model; null when Redis does not answer.
+    llm_spend: list[ModelSpend] | None
+    balances: list[MonthlyBalance]
 
 
 class Page[T](ApiResponse):
@@ -1959,6 +1986,8 @@ __all__ = [
     "LongText",
     "MediumText",
     "ModelName",
+    "ModelSpend",
+    "MonthlyBalance",
     "NormalizedDomain",
     "Page",
     "PossibleDuplicate",

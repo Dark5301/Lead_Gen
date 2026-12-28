@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from typing import Any, Protocol, assert_never
@@ -75,6 +75,7 @@ from leadgen.domain.schemas import (
     NormalizedDomain,
     SitePeopleOutput,
 )
+from leadgen.services.balances import BalanceReader, BalanceService
 from leadgen.services.budget import BudgetGuard
 from leadgen.services.robots import RobotsGate
 from leadgen.services.vector_admin import expected_provenance, verify_provenance
@@ -304,6 +305,10 @@ class PipelineDeps:
     )
     # Set in agent mode only (LG-020).
     researcher: Researcher | None = None
+    # How to ask Tavily and Hunter what is left this month (LG-020).
+    balance_readers: Mapping[BalanceService, BalanceReader] = field(
+        default_factory=dict
+    )
     _closer: AsyncExitStack = field(default_factory=AsyncExitStack, repr=False)
 
 
@@ -356,9 +361,11 @@ async def build_pipeline_deps(
         stack.push_async_callback(_safe_close, "redis", redis.aclose)
         budget = BudgetGuard(redis, settings.budget)
 
-        search_client = MeteredTavilyClient(
-            build_tavily_client(settings.tavily), budget
-        )
+        tavily = build_tavily_client(settings.tavily)
+        search_client = MeteredTavilyClient(tavily, budget)
+        balance_readers: dict[BalanceService, BalanceReader] = {
+            "tavily": tavily.credits_left
+        }
         stack.push_async_callback(_safe_close, "search_client", search_client.aclose)
         embedder = build_embedder(settings.embedding)
         stack.push_async_callback(_safe_close, "embedder", embedder.aclose)
@@ -377,6 +384,7 @@ async def build_pipeline_deps(
         contact_clients = build_contact_clients(settings.contacts)
         if contact_clients is not None:
             contact_enricher = contact_clients.enricher
+            balance_readers["hunter"] = contact_clients.enricher.credits_left
             stack.push_async_callback(
                 _safe_close, "contact_enricher", contact_enricher.aclose
             )

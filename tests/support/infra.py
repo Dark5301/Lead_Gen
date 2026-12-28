@@ -7,6 +7,7 @@ Budget and lock behaviour itself is tested against a real Redis.
 from datetime import UTC, datetime
 from typing import cast
 
+from pydantic_ai.usage import RunUsage
 from redis.asyncio import Redis
 
 from leadgen.config.settings import BudgetConfig
@@ -33,6 +34,9 @@ class MemoryRedis:
             return 0
         del self.data[key]
         return 1
+
+    async def get(self, key: str) -> str | None:
+        return self.data.get(key)
 
     async def mget(self, *keys: str) -> list[str | None]:
         return [self.data.get(key) for key in keys]
@@ -65,6 +69,14 @@ class UnlimitedBudget(BudgetGuard):
 
     async def record(self, meter: Meter, amount: int = 1) -> None:
         return None
+
+    async def record_llm(
+        self, model: str, usage: RunUsage, *, requests: int | None = None
+    ) -> None:
+        await self.record("llm", usage.requests if requests is None else requests)
+
+    async def tokens(self) -> dict[str, tuple[int, int]]:
+        return {}
 
     async def is_exhausted(self, meter: Meter, need: int = 1) -> bool:
         return False

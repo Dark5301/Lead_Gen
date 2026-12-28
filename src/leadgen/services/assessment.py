@@ -1,6 +1,8 @@
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from pydantic_ai.usage import RunUsage
+
 from leadgen.agents.deps import QualificationDeps
 from leadgen.agents.qualification import (
     CitedOutput,
@@ -148,34 +150,53 @@ async def judge_evidence(
         on_evidence(qdeps)
 
     stored: StoredQualification
-    async with deps.llm_semaphore:
-        match deps.qualifier:
-            case QualifierV1(agent=agent):
-                run_v1 = await run_qualification(
-                    agent, model=deps.model, cfg=settings.llm, deps=qdeps
-                )
-                stored = run_v1.output
-                requests, model_name = run_v1.requests, run_v1.model_name
-            case QualifierV2(agent=agent_v2):
-                run_v2 = await run_cited_qualification(
-                    agent_v2, model=deps.model, cfg=settings.llm, deps=qdeps
-                )
-                stored = _resolve_citations(run_v2.output, qdeps)
-                requests, model_name = run_v2.requests, run_v2.model_name
-            case QualifierV3(agent=agent_v3):
-                run_v3 = await run_cited_qualification(
-                    agent_v3, model=deps.model, cfg=settings.llm, deps=qdeps
-                )
-                stored = _resolve_citations(run_v3.output, qdeps)
-                requests, model_name = run_v3.requests, run_v3.model_name
-            case QualifierV5(agent=agent_v5):
-                run_v5 = await run_cited_qualification(
-                    agent_v5, model=deps.model, cfg=settings.llm, deps=qdeps
-                )
-                stored = _resolve_citations(run_v5.output, qdeps)
-                requests, model_name = run_v5.requests, run_v5.model_name
-
-    await deps.budget.record("llm", requests)
+    usage = RunUsage()
+    try:
+        async with deps.llm_semaphore:
+            match deps.qualifier:
+                case QualifierV1(agent=agent):
+                    run_v1 = await run_qualification(
+                        agent,
+                        model=deps.model,
+                        cfg=settings.llm,
+                        deps=qdeps,
+                        usage=usage,
+                    )
+                    stored = run_v1.output
+                    requests, model_name = run_v1.requests, run_v1.model_name
+                case QualifierV2(agent=agent_v2):
+                    run_v2 = await run_cited_qualification(
+                        agent_v2,
+                        model=deps.model,
+                        cfg=settings.llm,
+                        deps=qdeps,
+                        usage=usage,
+                    )
+                    stored = _resolve_citations(run_v2.output, qdeps)
+                    requests, model_name = run_v2.requests, run_v2.model_name
+                case QualifierV3(agent=agent_v3):
+                    run_v3 = await run_cited_qualification(
+                        agent_v3,
+                        model=deps.model,
+                        cfg=settings.llm,
+                        deps=qdeps,
+                        usage=usage,
+                    )
+                    stored = _resolve_citations(run_v3.output, qdeps)
+                    requests, model_name = run_v3.requests, run_v3.model_name
+                case QualifierV5(agent=agent_v5):
+                    run_v5 = await run_cited_qualification(
+                        agent_v5,
+                        model=deps.model,
+                        cfg=settings.llm,
+                        deps=qdeps,
+                        usage=usage,
+                    )
+                    stored = _resolve_citations(run_v5.output, qdeps)
+                    requests, model_name = run_v5.requests, run_v5.model_name
+    finally:
+        # Counted even when the run failed: the requests were made.
+        await deps.budget.record_llm(settings.llm.model, usage)
 
     stored = _clean_company_name(stored)
 
