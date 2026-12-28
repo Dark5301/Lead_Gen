@@ -6,6 +6,10 @@ a pre-outreach check, not something to run in CI. ``--record`` saves the probe a
 Tavily answers to one JSON file; ``--replay`` runs on that file again and spends
 only LLM requests.
 
+In ``agent`` mode a snapshot holds the finished research of each company instead
+(schema 3), so ``--replay`` runs no research at all. ``leadgen eval research``
+compares such a snapshot with the answers a person filled in. It is free as well.
+
 ``leadgen eval compare`` reads reports that ``run`` printed and says how often
 their verdicts differ on the same evidence. It calls no provider and opens no
 database.
@@ -35,12 +39,26 @@ from leadgen.cli.commands import (
 from leadgen.config.settings import Settings
 from leadgen.domain.schemas import NormalizedDomain, RejectionReason
 from leadgen.services.deps import build_pipeline_deps, close_pipeline_deps
+from leadgen.services.eval_agent_snapshot import (
+    AgentRecorder,
+    AgentReplay,
+    AgentSnapshot,
+    agent_fingerprint_of,
+    merge_agent_snapshots,
+    read_snapshot,
+)
 from leadgen.services.eval_compare import (
     ComparedCase,
     EvalComparison,
     FlipRate,
     ReportInput,
     compare_reports,
+)
+from leadgen.services.eval_research import (
+    MATCHES,
+    ResearchComparison,
+    compare_research,
+    load_answer_sheet,
 )
 from leadgen.services.eval_snapshot import (
     EvalSnapshot,
@@ -64,12 +82,16 @@ from leadgen.services.evaluation import (
     coverage_lines,
     llm_line,
     load_eval_set,
+    research_lines,
     run_eval,
     score,
 )
+from leadgen.services.evidence import Gather
 from leadgen.utils.domains import normalize_domain
 
 _MAX_GAPS_SHOWN: Final[int] = 10
+_DEFAULT_LABELS: Final[str] = "eval/labels.toml"
+_DEFAULT_ANSWERS: Final[str] = "eval/research_answers.toml"
 _PIN: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
 
 
@@ -105,7 +127,9 @@ def _split_pin(spec: str) -> tuple[str, str | None]:
     return spec, None
 
 
-def _read_snapshot(spec: str) -> tuple[SnapshotRef, EvalSnapshot] | None:
+def _read_snapshot(
+    spec: str,
+) -> tuple[SnapshotRef, EvalSnapshot | AgentSnapshot] | None:
     """One snapshot file with its digest, or None after reporting why not."""
     path_text, pin = _split_pin(spec)
     path = Path(path_text)
@@ -119,7 +143,7 @@ def _read_snapshot(spec: str) -> tuple[SnapshotRef, EvalSnapshot] | None:
         err(f"snapshot {path} has changed: sha256 is {digest}, expected {pin}")
         return None
     try:
-        snapshot = EvalSnapshot.model_validate_json(raw)
+        snapshot = read_snapshot(raw)
     except ValidationError as exc:
         err(f"snapshot {path} is invalid:")
         _print_errors(exc)
@@ -127,33 +151,69 @@ def _read_snapshot(spec: str) -> tuple[SnapshotRef, EvalSnapshot] | None:
     return SnapshotRef(path=path_text, sha256=digest), snapshot
 
 
-async def _load_snapshots(
-    specs: list[str], settings: Settings, domains: list[NormalizedDomain]
-) -> tuple[EvalSnapshot, list[SnapshotRef]] | None:
+def _read_snapshots(
+    specs: list[str],
+) -> tuple[EvalSnapshot | AgentSnapshot, list[SnapshotRef]] | None:
     """The combined snapshot and its parts, or None after reporting why not."""
     refs: list[SnapshotRef] = []
-    parts: list[EvalSnapshot] = []
+    pages: list[EvalSnapshot] = []
+    agent: list[AgentSnapshot] = []
     for spec in specs:
         loaded = _read_snapshot(spec)
         if loaded is None:
             return None
-        refs.append(loaded[0])
-        parts.append(loaded[1])
+        ref, part = loaded
+        refs.append(ref)
+        if isinstance(part, AgentSnapshot):
+            agent.append(part)
+        else:
+            pages.append(part)
 
-    snapshot = parts[0]
-    if len(parts) > 1:
-        try:
-            snapshot = merge_snapshots(parts)
-        except SnapshotMergeError as exc:
-            err(f"snapshots cannot be combined: {exc}")
-            return None
-
-    differing = fingerprint_mismatch(snapshot.fingerprint, fingerprint_of(settings))
-    if differing:
-        err("snapshot does not match settings: " + ", ".join(differing))
+    if pages and agent:
+        err(
+            "snapshots cannot be combined: schema 2 (pages mode) and "
+            "schema 3 (agent mode) do not mix"
+        )
+        return None
+    try:
+        if agent:
+            merged, replaced = merge_agent_snapshots(agent)
+            if replaced:
+                err(
+                    "research that was cut short is replaced by a later snapshot: "
+                    + ", ".join(replaced)
+                )
+            return merged, refs
+        return (pages[0] if len(pages) == 1 else merge_snapshots(pages)), refs
+    except SnapshotMergeError as exc:
+        err(f"snapshots cannot be combined: {exc}")
         return None
 
-    gaps = await coverage_gaps(snapshot, domains, settings)
+
+async def _load_snapshots(
+    specs: list[str], settings: Settings, domains: list[NormalizedDomain]
+) -> tuple[EvalSnapshot | AgentSnapshot, list[SnapshotRef]] | None:
+    """What to replay ``domains`` on, or None after reporting why that won't work."""
+    loaded = _read_snapshots(specs)
+    if loaded is None:
+        return None
+    snapshot, refs = loaded
+
+    recorded_in = "agent" if isinstance(snapshot, AgentSnapshot) else "pages"
+    if recorded_in != settings.research.mode:
+        err(
+            f"the snapshot was recorded in {recorded_in} mode, but research.mode is "
+            f"{settings.research.mode}"
+        )
+        return None
+    if isinstance(snapshot, AgentSnapshot):
+        gaps = AgentReplay(snapshot).gaps(domains)
+    else:
+        differing = fingerprint_mismatch(snapshot.fingerprint, fingerprint_of(settings))
+        if differing:
+            err("snapshot does not match settings: " + ", ".join(differing))
+            return None
+        gaps = await coverage_gaps(snapshot, domains, settings)
     if gaps:
         if len(refs) == 1:
             err(f"snapshot {refs[0].path} does not cover the selected cases:")
@@ -184,7 +244,7 @@ def _select_domains(eval_set: EvalSet, requested: list[str]) -> list[EvalCase] |
     return [case for case in eval_set.cases if case.domain in wanted]
 
 
-def _write_snapshot(path: Path, snapshot: EvalSnapshot) -> str:
+def _write_snapshot(path: Path, snapshot: EvalSnapshot | AgentSnapshot) -> str:
     """Replace ``path`` atomically and return the digest of what was written."""
     data = snapshot.model_dump_json(indent=2).encode("utf-8")
     temporary = path.with_name(path.name + ".tmp")
@@ -245,7 +305,7 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
 
     source: EvalSource = "live"
     record_path: Path | None = None
-    snapshot: EvalSnapshot | None = None
+    snapshot: EvalSnapshot | AgentSnapshot | None = None
     refs: list[SnapshotRef] = []
     if args.record is not None:
         source = "record"
@@ -267,12 +327,22 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
         f"running {len(cases)} cases with prompt {version} "
         f"model {settings.llm.model} effort {effort} source {source}"
     )
+    if settings.research.mode == "agent":
+        researcher = settings.research.model or settings.llm.model
+        err(f"research by agent with model {researcher}")
 
     recorder = SnapshotRecorder()
+    agent_recorder: AgentRecorder | None = None
+    gather: Gather | None = None
     deps = await build_pipeline_deps(settings, prepare_store=False)
     try:
         run_deps = deps
-        if record_path is not None:
+        if isinstance(snapshot, AgentSnapshot):
+            gather = AgentReplay(snapshot).gather
+        elif record_path is not None and settings.research.mode == "agent":
+            agent_recorder = AgentRecorder(deps)
+            gather = agent_recorder.gather
+        elif record_path is not None:
             run_deps = recording_deps(deps, recorder)
         elif snapshot is not None:
             run_deps = replay_deps(deps, snapshot)
@@ -285,6 +355,7 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
             snapshots=refs,
             selected_domains=[case.domain for case in cases] if filtered else None,
             dump_dir=dump_dir,
+            gather=gather,
         )
     finally:
         await close_pipeline_deps(deps)
@@ -297,11 +368,22 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
     write_failed = False
     if record_path is not None:
         # An aborted run is saved too: its searches have already been paid for.
-        recorded = recorder.build(
-            fingerprint=fingerprint_of(settings),
-            recorded_at=datetime.now(UTC),
-            selection=[case.domain for case in cases],
-        )
+        selection = [case.domain for case in cases]
+        recorded: EvalSnapshot | AgentSnapshot
+        if agent_recorder is not None:
+            recorded = agent_recorder.build(
+                fingerprint=agent_fingerprint_of(settings),
+                recorded_at=datetime.now(UTC),
+                selection=selection,
+            )
+            kept = agent_recorder.counts()
+        else:
+            recorded = recorder.build(
+                fingerprint=fingerprint_of(settings),
+                recorded_at=datetime.now(UTC),
+                selection=selection,
+            )
+            kept = recorder.counts()
         try:
             digest = _write_snapshot(record_path, recorded)
         except OSError:
@@ -309,11 +391,11 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
             err(f"cannot write snapshot {record_path}")
             write_failed = True
         else:
-            counts = " ".join(f"{k}={n}" for k, n in recorder.counts().items())
+            counts = " ".join(f"{k}={n}" for k, n in kept.items())
             err(f"wrote snapshot {record_path} {counts} sha256={digest}")
 
     # Stdout stays one JSON document; the same numbers are in the report.
-    for line in coverage_lines(report):
+    for line in (*coverage_lines(report), *research_lines(report)):
         err(line)
     err(llm_line(report))
     verdict = score(report)
@@ -453,6 +535,60 @@ async def compare(args: argparse.Namespace, settings: Settings) -> int:
     return EXIT_OK
 
 
+def _research_lines(result: ResearchComparison) -> list[str]:
+    lines = [f"compared with the answers: {result.companies} companies"]
+    lines += _table(
+        [
+            ("piece", *(name.replace("_", " ") for name in MATCHES)),
+            *(
+                (piece, *(str(counts[name]) for name in MATCHES))
+                for piece, counts in result.by_piece.items()
+            ),
+        ]
+    )
+    if result.skipped:
+        lines.append("not compared:")
+        lines += _table([(c.domain, c.reason) for c in result.skipped])
+    return lines
+
+
+async def research(args: argparse.Namespace, settings: Settings) -> int:
+    """Compare recorded research with the answer sheet. Calls nobody."""
+    labels, answers = Path(args.labels), Path(args.answers)
+    try:
+        eval_set = load_eval_set(labels)
+        sheet = load_answer_sheet(answers)
+    except OSError as exc:
+        err(f"cannot read {exc.filename}")
+        return EXIT_USAGE
+    except tomllib.TOMLDecodeError:
+        err("the labels file or the answer sheet is not valid TOML")
+        return EXIT_USAGE
+    except ValidationError as exc:
+        err("the labels file or the answer sheet is invalid:")
+        _print_errors(exc)
+        return EXIT_USAGE
+    unknown = sheet.unknown({case.domain for case in eval_set.cases})
+    if unknown:
+        err("the answer sheet has companies that are not in the labels file:")
+        err("  " + ", ".join(unknown))
+        return EXIT_USAGE
+
+    loaded = _read_snapshots(args.replay)
+    if loaded is None:
+        return EXIT_USAGE
+    snapshot, _ = loaded
+    if not isinstance(snapshot, AgentSnapshot):
+        err("eval research needs a snapshot of agent mode (schema 3)")
+        return EXIT_USAGE
+
+    result = compare_research(sheet, snapshot)
+    for line in _research_lines(result):
+        err(line)
+    out(result.model_dump_json(indent=2))
+    return EXIT_OK
+
+
 def register(commands: Subparsers) -> None:
     parser = commands.add_parser(
         "eval",
@@ -518,3 +654,18 @@ def register(commands: Subparsers) -> None:
         help="a JSON report printed by eval run; give two or more",
     )
     comparer.set_defaults(handler=compare)
+
+    researched = actions.add_parser(
+        "research",
+        help="compare recorded research with the answers a person filled in (free)",
+    )
+    researched.add_argument(
+        "--replay",
+        metavar="PATH[@SHA256]",
+        action="append",
+        required=True,
+        help="a snapshot recorded in agent mode (repeatable: they are combined)",
+    )
+    researched.add_argument("--labels", default=_DEFAULT_LABELS)
+    researched.add_argument("--answers", default=_DEFAULT_ANSWERS)
+    researched.set_defaults(handler=research)

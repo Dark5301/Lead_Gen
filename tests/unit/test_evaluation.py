@@ -58,6 +58,10 @@ _REPO = Path(__file__).parents[2]
 _NOTE = "Observed an operating site with a 2026 copyright."
 
 
+# Categories with a minimum above zero.
+_NEEDED = sorted(category for category, minimum in QUOTAS.items() if minimum)
+
+
 def _size_fields(category: str) -> dict[str, Any]:
     """The size fields a category must have, inside its range."""
     employees = {"positive_target": 100, "mid_size": 300, "too_big": 5000}.get(category)
@@ -121,7 +125,7 @@ def test_fewer_than_thirty_cases_are_rejected() -> None:
         _set(_full_cases()[:29])
 
 
-@pytest.mark.parametrize("category", sorted(QUOTAS))
+@pytest.mark.parametrize("category", _NEEDED)
 def test_each_category_quota_is_enforced(category: str) -> None:
     cases = [c for c in _full_cases() if c["category"] != category]
     # Keep the total above the minimum so only the quota can fail.
@@ -297,11 +301,13 @@ def test_the_category_minimums() -> None:
         "registered_agent_or_placeholder": 3,
         "directory": 4,
         "blog_media": 3,
+        # LG-020: none is needed, and none is in the labels file.
+        "closed_to_us": 0,
     }
     assert set(CATEGORIES) == set(QUOTAS) == set(CATEGORY_EXPECTATION)
 
 
-@pytest.mark.parametrize("category", sorted(QUOTAS))
+@pytest.mark.parametrize("category", _NEEDED)
 def test_one_case_below_a_minimum_is_rejected(category: str) -> None:
     cases = _full_cases()
     cases.remove(next(c for c in cases if c["category"] == category))

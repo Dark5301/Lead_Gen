@@ -1,0 +1,21 @@
+# What a person knows about companies from labels.toml, to check the research
+# agent against (LG-020). Compare a recorded research with it, without a model
+# and without a network:
+#
+#   leadgen eval research --replay eval/snapshots/<schema 3 file>.json
+#
+# The architect fills this in from independent evidence, never from what the agent
+# found. One entry per company:
+#
+#   [[company]]
+#   domain = "example.com"                # must be a case in labels.toml
+#
+#   [company.pieces.software]
+#   answer = "present"                    # a reader can find it, or "absent"
+#   accepted = ["Prophet 21", "P21"]      # any one of them counts; only for "present"
+#   source = "https://example.com/careers"
+#   note = "Named in the ad for an inside sales job, seen 2026-12-28."
+#
+# The pieces are quoting_ordering, online_ordering, software, staff_locations,
+# ownership, hiring and signs_of_change. A piece you leave out is not compared.
+schema_version = 1

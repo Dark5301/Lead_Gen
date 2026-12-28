@@ -10,6 +10,7 @@ import time
 import tomllib
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Final, Literal, Self
 
@@ -24,7 +25,7 @@ from pydantic_ai import capture_run_messages
 from pydantic_ai.messages import ModelMessage, ModelResponse
 
 from leadgen.agents.deps import QualificationDeps
-from leadgen.config.settings import ResearchConfig
+from leadgen.config.settings import ResearchConfig, Settings
 from leadgen.domain.company_size import (
     MAX_EMPLOYEES,
     TARGET_MAX_EMPLOYEES,
@@ -33,14 +34,16 @@ from leadgen.domain.company_size import (
 )
 from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import DomainError, UpstreamError
+from leadgen.domain.prices import cost_dollars
 from leadgen.domain.research import (
     FRICTION_PAGE_TYPES,
     PAGE_TYPES,
     PageType,
-    extract_credits,
-    map_credits,
-    search_credits,
+    PieceState,
+    ResearchPiece,
+    StopReason,
 )
+from leadgen.domain.research_schemas import ResearchTokens
 from leadgen.domain.schemas import (
     CITED_PROMPT_VERSIONS,
     BusinessType,
@@ -55,6 +58,7 @@ from leadgen.services.assessment import (
     AssessmentDone,
     AssessmentFailed,
     assess_domain,
+    judge_evidence,
 )
 from leadgen.services.deps import PipelineDeps
 from leadgen.services.eval_rejections import (
@@ -62,7 +66,9 @@ from leadgen.services.eval_rejections import (
     has_output_retry,
     write_rejection_dump,
 )
-from leadgen.services.research import FALLBACK_SEARCH_DEPTH, ResearchTrace
+from leadgen.services.evidence import SITE_REFUSED, Evidence, Gather, gather_evidence
+from leadgen.services.research import ResearchTrace, max_credits_per_company
+from leadgen.services.research_loop import MAX_LOOP_REQUESTS
 from leadgen.utils.domains import normalize_domain
 from leadgen.utils.stated_size import StatedSize, stated_size
 from leadgen.utils.text import strip_legal_suffix
@@ -83,14 +89,18 @@ type Category = Literal[
     "registered_agent_or_placeholder",
     "directory",
     "blog_media",
+    "closed_to_us",
 ]
 type Expected = Literal["QUALIFIED", "NOT_QUALIFIED", "FAILED"]
 type IdentityError = Literal[
     "DomainRedirected", "ParkedDomain", "DomainUnresolvable", "UnsafeAddress"
 ]
+# A site that says no, or gives no answer, to our own request (LG-020).
+type ClosedError = Literal["SiteRefused", "SiteUnreachable"]
 type CaseStatus = Literal["QUALIFIED", "DISQUALIFIED", "FAILED", "ERROR"]
 type VerdictName = Literal["PASS", "FAIL", "INCOMPLETE"]
 type CriterionId = Literal["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9"]
+type AgentName = Literal["research", "checks", "scoring"]
 type EvalSource = Literal["live", "record", "replay"]
 
 CATEGORIES: Final[tuple[Category, ...]] = (
@@ -106,6 +116,7 @@ CATEGORIES: Final[tuple[Category, ...]] = (
     "registered_agent_or_placeholder",
     "directory",
     "blog_media",
+    "closed_to_us",
 )
 
 # Minimum number of cases per category.
@@ -122,9 +133,11 @@ QUOTAS: Final[Mapping[Category, int]] = {
     "registered_agent_or_placeholder": 3,
     "directory": 4,
     "blog_media": 3,
+    "closed_to_us": 0,
 }
 
-# What each category must expect: (expected, expected_error_type).
+# What each category must expect: (expected, expected_error_type). closed_to_us may
+# also name one of its two errors.
 CATEGORY_EXPECTATION: Final[Mapping[Category, tuple[Expected, str | None]]] = {
     "positive_target": ("QUALIFIED", None),
     "mid_size": ("QUALIFIED", None),
@@ -138,7 +151,9 @@ CATEGORY_EXPECTATION: Final[Mapping[Category, tuple[Expected, str | None]]] = {
     "registered_agent_or_placeholder": ("NOT_QUALIFIED", None),
     "directory": ("NOT_QUALIFIED", None),
     "blog_media": ("NOT_QUALIFIED", None),
+    "closed_to_us": ("FAILED", None),
 }
+_CLOSED_ERRORS: Final[tuple[ClosedError, ...]] = ("SiteRefused", "SiteUnreachable")
 
 # Employees a category must state: (at least, at most), None for no upper limit.
 # The other categories may state a size, with any number.
@@ -195,7 +210,7 @@ class EvalCase(_Model):
     domain: NormalizedDomain
     category: Category
     expected: Expected
-    expected_error_type: IdentityError | None = None
+    expected_error_type: IdentityError | ClosedError | None = None
     reviewed: bool
     verified_on: date
     note: Annotated[str, Field(min_length=10, max_length=500)]
@@ -216,6 +231,16 @@ class EvalCase(_Model):
 
     @model_validator(mode="after")
     def check_expectation(self) -> Self:
+        if self.category == "closed_to_us":
+            if self.expected != "FAILED" or self.expected_error_type not in (
+                None,
+                *_CLOSED_ERRORS,
+            ):
+                raise ValueError(
+                    "category closed_to_us must expect FAILED with "
+                    + " or ".join(_CLOSED_ERRORS)
+                )
+            return self
         if self.expected == "FAILED" and self.expected_error_type is None:
             raise ValueError("expected FAILED requires expected_error_type")
         if self.expected != "FAILED" and self.expected_error_type is not None:
@@ -328,11 +353,34 @@ class LlmUsage(_Model):
     seconds: float
 
 
+class CaseResearch(_Model):
+    """What the research agent did for one case (LG-020). No criterion reads it."""
+
+    pieces: dict[ResearchPiece, PieceState]
+    credits_used: int
+    credits_at_last_fact: int | None
+    stop_reason: StopReason
+    # Worth recording again with --domain.
+    cut_short: bool
+    tokens: ResearchTokens
+
+
+class AgentCost(_Model):
+    """What one agent used in the whole run. Thinking is output, as it is billed."""
+
+    agent: AgentName
+    model: str
+    input_tokens: int
+    output_tokens: int
+    # An estimate; None for a model whose price we do not know.
+    dollars: float | None
+
+
 class CaseOutcome(_Model):
     domain: NormalizedDomain
     category: Category
     expected: Expected
-    expected_error_type: IdentityError | None
+    expected_error_type: IdentityError | ClosedError | None
     reviewed: bool
     status: CaseStatus
     error_type: str | None
@@ -358,6 +406,10 @@ class CaseOutcome(_Model):
     rejection_reasons: tuple[RejectionReason, ...] | None = None
     # None for reports written before LG-018.
     llm: LlmUsage | None = None
+    # None in pages mode, and when the research did not start.
+    research: CaseResearch | None = None
+    # Research, fact checks and scoring together; None when a price is unknown.
+    dollars: float | None = None
 
 
 class SnapshotRef(_Model):
@@ -379,6 +431,64 @@ def _coverage_of(trace: ResearchTrace) -> CaseCoverage:
         fallback_error=trace.fallback_error,
         tavily_credits=trace.credits,
     )
+
+
+def _research_of(trace: ResearchTrace) -> CaseResearch | None:
+    record = trace.record
+    if record is None:
+        return None
+    return CaseResearch(
+        pieces={piece: found.state for piece, found in record.pieces.items()},
+        credits_used=record.credits_used,
+        credits_at_last_fact=record.credits_at_last_fact,
+        stop_reason=record.stop_reason,
+        cut_short=record.cut_short,
+        tokens=record.tokens,
+    )
+
+
+def _sum_or_none(amounts: Sequence[float | None]) -> float | None:
+    known = [amount for amount in amounts if amount is not None]
+    return sum(known) if len(known) == len(amounts) else None
+
+
+def agent_costs(outcomes: Sequence[CaseOutcome], scoring_model: str) -> list[AgentCost]:
+    """
+    Tokens and estimated dollars per agent and model.
+
+    For a replay the research figures are those of the recording: it spent them once.
+    """
+    used: dict[tuple[AgentName, str], list[int]] = {}
+
+    def add(agent: AgentName, model: str, read: int, written: int) -> None:
+        total = used.setdefault((agent, model), [0, 0])
+        total[0] += read
+        total[1] += written
+
+    for outcome in outcomes:
+        if outcome.research is not None:
+            tokens = outcome.research.tokens
+            research, checks = tokens.research, tokens.checks
+            add("research", research.model, research.input, research.output)
+            add("checks", checks.model, checks.input, checks.output)
+    for outcome in outcomes:
+        if outcome.llm is not None:
+            add(
+                "scoring",
+                scoring_model,
+                outcome.llm.input_tokens,
+                outcome.llm.output_tokens,
+            )
+    return [
+        AgentCost(
+            agent=agent,
+            model=model,
+            input_tokens=read,
+            output_tokens=written,
+            dollars=cost_dollars(model, input_tokens=read, output_tokens=written),
+        )
+        for (agent, model), (read, written) in used.items()
+    ]
 
 
 def _llm_usage(messages: Iterable[ModelMessage], seconds: float) -> LlmUsage:
@@ -466,6 +576,11 @@ class EvalReport(_Model):
     coverage: CoverageTotals | None = None
     # Totals over the cases; None for reports written before LG-018.
     llm: LlmUsage | None = None
+    # The three below are empty and "pages" for reports written before LG-020.
+    research_mode: Literal["pages", "agent"] = "pages"
+    # Sites that do not let us read them. In P3 they are misses like any other.
+    site_refused: list[NormalizedDomain] = Field(default_factory=list)
+    costs: list[AgentCost] = Field(default_factory=list)
 
 
 class Criterion(_Model):
@@ -484,11 +599,17 @@ class EvalVerdict(_Model):
 
 def max_credits_per_case(cfg: ResearchConfig) -> int:
     """The most Tavily credits the research of one company can cost."""
-    return (
-        map_credits(cfg.map_limit)
-        + extract_credits(cfg.max_pages)
-        + search_credits(FALLBACK_SEARCH_DEPTH)
-    )
+    if cfg.mode == "agent":
+        return cfg.max_credits
+    return max_credits_per_company(cfg)
+
+
+def max_requests_per_case(settings: Settings) -> int:
+    """The most model requests one company can take."""
+    scoring = 1 + settings.llm.agent_retries
+    if settings.research.mode == "agent":
+        return scoring + MAX_LOOP_REQUESTS
+    return scoring
 
 
 def _quote_counts(done: AssessmentDone) -> tuple[int, int]:
@@ -508,15 +629,38 @@ def _is_grounding_error(exc: DomainError, messages: Sequence[ModelMessage]) -> b
 
 
 async def _assess_case(
-    deps: PipelineDeps, domain: NormalizedDomain, trace: ResearchTrace
+    deps: PipelineDeps,
+    domain: NormalizedDomain,
+    trace: ResearchTrace,
+    gather: Gather | None,
 ) -> tuple[Assessment | DomainError, list[ModelMessage], QualificationDeps | None]:
-    """Run one case and keep the model conversation, which only a failure needs."""
+    """
+    Run one case and keep the conversation with the scoring model.
+
+    Only the first agent run inside the capture is kept, so the research agent runs
+    before it; that agent reports its tokens in its own record.
+    """
+    found: Evidence | None = None
+    if gather is not None:
+        try:
+            gathered = await gather(domain, trace)
+        except DomainError as exc:
+            return exc, [], None
+        if isinstance(gathered, AssessmentFailed):
+            return gathered, [], None
+        found = gathered
     evidence: list[QualificationDeps] = []
     with capture_run_messages() as messages:
         try:
-            result: Assessment | DomainError = await assess_domain(
-                deps, domain, on_evidence=evidence.append, trace=trace
-            )
+            result: Assessment | DomainError
+            if found is None:
+                result = await assess_domain(
+                    deps, domain, on_evidence=evidence.append, trace=trace
+                )
+            else:
+                result = await judge_evidence(
+                    deps, domain, found, on_evidence=evidence.append
+                )
         except DomainError as exc:
             result = exc
     return result, list(messages), (evidence[0] if evidence else None)
@@ -546,9 +690,11 @@ def _outcome_of(
     trace: ResearchTrace,
     size: StatedSize,
     llm: LlmUsage,
+    scoring_model: str,
     **fields: object,
 ) -> CaseOutcome:
-    return CaseOutcome.model_validate(
+    research = _research_of(trace)
+    outcome = CaseOutcome.model_validate(
         {
             "domain": case.domain,
             "category": case.category,
@@ -565,8 +711,13 @@ def _outcome_of(
             "visible_employees": size.employees,
             "visible_locations": size.locations,
             "llm": llm,
+            "research": research,
         }
         | fields
+    )
+    costs = agent_costs([outcome], scoring_model)
+    return outcome.model_validate(
+        dict(outcome) | {"dollars": _sum_or_none([c.dollars for c in costs])}
     )
 
 
@@ -580,6 +731,7 @@ async def run_eval(
     snapshots: Sequence[SnapshotRef] = (),
     selected_domains: Sequence[NormalizedDomain] | None = None,
     dump_dir: Path | None = None,
+    gather: Gather | None = None,
 ) -> EvalReport:
     """
     Assess every case in order. Never touches the database.
@@ -587,10 +739,15 @@ async def run_eval(
     With ``dump_dir``, each case that ends as a grounding error also gets
     ``<domain>.json`` there (the submitted quotes next to the checked text). The
     dump never enters the report.
+
+    ``gather`` replaces the research of ``agent`` mode, to record it or to replay it.
     """
     settings = deps.settings
+    if gather is None and settings.research.mode == "agent":
+        gather = partial(gather_evidence, deps)
+    scoring_model = settings.llm.model
     max_credits = max_credits_per_case(settings.research) * len(cases)
-    max_requests = (1 + settings.llm.agent_retries) * len(cases)
+    max_requests = max_requests_per_case(settings) * len(cases)
 
     outcomes: list[CaseOutcome] = []
     credits = 0
@@ -600,9 +757,12 @@ async def run_eval(
     for case in cases:
         trace = ResearchTrace()
         started = time.monotonic()
-        result, messages, evidence = await _assess_case(deps, case.domain, trace)
+        result, messages, evidence = await _assess_case(
+            deps, case.domain, trace, gather
+        )
         llm = _llm_usage(messages, time.monotonic() - started)
         credits += trace.credits
+        requests += trace.agent_requests
         size = _visible_size(evidence)
         if isinstance(result, DomainError):
             # A provider failure says nothing about the domain; it is reported
@@ -621,6 +781,7 @@ async def run_eval(
                     trace,
                     size,
                     llm,
+                    scoring_model,
                     error_type=type(result).__name__,
                     grounding_error=grounding,
                 )
@@ -635,6 +796,7 @@ async def run_eval(
                         trace,
                         size,
                         llm,
+                        scoring_model,
                         error_type=assessment.error_type,
                     )
                 )
@@ -654,6 +816,7 @@ async def run_eval(
                         trace,
                         size,
                         llm,
+                        scoring_model,
                         score=q.ai_readiness_score,
                         quotes_total=total,
                         quotes_first_party=first_party,
@@ -686,6 +849,9 @@ async def run_eval(
         selected_domains=None if selected_domains is None else list(selected_domains),
         coverage=coverage_totals(outcomes),
         llm=llm_totals(outcomes),
+        research_mode=settings.research.mode,
+        site_refused=[o.domain for o in outcomes if o.error_type == SITE_REFUSED],
+        costs=agent_costs(outcomes, scoring_model),
     )
 
 
@@ -754,6 +920,51 @@ def coverage_lines(report: EvalReport) -> list[str]:
     return lines
 
 
+def _dollars(amount: float | None) -> str:
+    return "unknown" if amount is None else f"${amount:.2f}"
+
+
+def research_lines(report: EvalReport) -> list[str]:
+    """What the research agent did and cost, one line per case. Empty in pages mode."""
+    if report.research_mode != "agent":
+        return []
+    lines = ["research agent:"]
+    for outcome in report.outcomes:
+        case = outcome.research
+        if case is None:
+            continue
+        found = sum(state != "not_found" for state in case.pieces.values())
+        last = case.credits_at_last_fact
+        lines.append(
+            f"  {outcome.domain} found={found}/{len(case.pieces)} "
+            f"credits={case.credits_used} "
+            f"last_fact_at={'-' if last is None else last} "
+            f"stop={case.stop_reason} "
+            f"research={case.tokens.research.input}/{case.tokens.research.output} "
+            f"checks={case.tokens.checks.input}/{case.tokens.checks.output} "
+            f"cost~{_dollars(outcome.dollars)}"
+        )
+    cut_short = [
+        f"{o.domain} ({o.research.stop_reason})"
+        for o in report.outcomes
+        if o.research is not None and o.research.cut_short
+    ]
+    lines.append(
+        f"  cut short, record again with --domain: {len(cut_short)}{_named(cut_short)}"
+    )
+    lines.append(
+        f"  site refused: {len(report.site_refused)}{_named(report.site_refused)}"
+    )
+    lines += [
+        f"  {cost.agent} {cost.model}: input_tokens={cost.input_tokens} "
+        f"output_tokens={cost.output_tokens} cost~{_dollars(cost.dollars)}"
+        for cost in report.costs
+    ]
+    total = _sum_or_none([cost.dollars for cost in report.costs])
+    lines.append(f"  estimated cost of the run: {_dollars(total)}")
+    return lines
+
+
 def _ratio(numerator: int, denominator: int) -> float:
     return numerator / denominator if denominator else 0.0
 
@@ -783,7 +994,10 @@ def score(report: EvalReport) -> EvalVerdict:
             criteria=[],
             reasons=["filtered selection: not scored"],
         )
-    reviewed = [o for o in report.outcomes if o.reviewed]
+    # We may not read a closed_to_us site, so no criterion says anything about it.
+    reviewed = [
+        o for o in report.outcomes if o.reviewed and o.category != "closed_to_us"
+    ]
     criteria: list[Criterion] = []
 
     def add(cid: CriterionId, passed: bool, detail: str) -> None:
@@ -932,6 +1146,16 @@ def score(report: EvalReport) -> EvalVerdict:
     ]
     if missed:
         notes.append(f"{len(missed)} mid_size not QUALIFIED" + _named(missed))
+    closed = [
+        f"{o.domain} ({o.error_type or o.status})"
+        for o in _of(report.outcomes, "closed_to_us")
+    ]
+    if closed:
+        notes.append(f"{len(closed)} closed_to_us, in no criterion" + _named(closed))
+    if report.site_refused:
+        notes.append(
+            f"{len(report.site_refused)} refused us" + _named(report.site_refused)
+        )
     if report.aborted is not None:
         reasons.append(f"aborted: {report.aborted}")
     if len(report.outcomes) < report.cases_planned:
@@ -957,8 +1181,10 @@ __all__ = [
     "SIZE_RANGES",
     "VISIBLE_GIANTS_MAX",
     "WRONG_KINDS_MAX",
+    "AgentCost",
     "CaseCoverage",
     "CaseOutcome",
+    "CaseResearch",
     "CoverageTotals",
     "Criterion",
     "EvalCase",
@@ -968,12 +1194,15 @@ __all__ = [
     "EvalVerdict",
     "LlmUsage",
     "SnapshotRef",
+    "agent_costs",
     "coverage_lines",
     "coverage_totals",
     "llm_line",
     "llm_totals",
     "load_eval_set",
     "max_credits_per_case",
+    "max_requests_per_case",
+    "research_lines",
     "run_eval",
     "score",
 ]

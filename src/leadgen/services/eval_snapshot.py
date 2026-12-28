@@ -300,7 +300,7 @@ def _probe_result(probe: SnapshotProbe) -> ProbeResult:
     )
 
 
-class _RecordingProbe:
+class RecordingProbe:
     def __init__(self, inner: Prober, probes: dict[str, SnapshotProbe]) -> None:
         self._inner = inner
         self._probes = probes
@@ -349,7 +349,7 @@ class SnapshotRecorder:
         self.searches: dict[SearchKey, SnapshotSearch] = {}
 
     def wrap_probe(self, inner: Prober) -> Prober:
-        return _RecordingProbe(inner, self.probes)
+        return RecordingProbe(inner, self.probes)
 
     def wrap_search(self, inner: SearchClient) -> SearchClient:
         return _RecordingTavily(inner, self)
@@ -643,6 +643,7 @@ __all__ = [
     "MAX_PROBE_BODY_CHARS",
     "SNAPSHOT_SCHEMA_VERSION",
     "EvalSnapshot",
+    "RecordingProbe",
     "ReplayProbe",
     "ReplaySearchClient",
     "RetrievalFingerprint",

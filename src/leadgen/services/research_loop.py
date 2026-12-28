@@ -137,6 +137,8 @@ class LoopResult:
     own_documents: tuple[SourceDocument, ...] = field(repr=False)
     # One per outside page behind an accepted fact: the quotes and their surroundings.
     excerpts: tuple[SourceDocument, ...] = field(repr=False)
+    # Model requests of both agents so far.
+    requests: int = 0
 
 
 type SaveProgress = Callable[[LoopResult], Awaitable[None]]
@@ -828,6 +830,7 @@ class _Loop:
                 self._excerpt(self._pages[index], found)
                 for index, found in sorted(quotes.items())
             ),
+            requests=self._requests,
         )
 
     def _token_count(self, kind: str, model: str) -> TokenCount:

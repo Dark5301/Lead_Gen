@@ -141,7 +141,9 @@ class SnapshotMissError(DomainError):
     """Raised by eval replay when the snapshot has no recorded answer for a call."""
 
     def __init__(
-        self, kind: Literal["probe", "map", "extract", "search"], key: str
+        self,
+        kind: Literal["probe", "map", "extract", "search", "evidence"],
+        key: str,
     ) -> None:
         super().__init__(f"eval snapshot has no {kind} for {key}")
         self.kind = kind

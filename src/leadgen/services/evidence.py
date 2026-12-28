@@ -7,7 +7,7 @@ the research agent. Either way the result is one ``Evidence``, which the evaluat
 suite can record and judge again without any of this.
 """
 
-from collections.abc import Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from typing import Final
 
@@ -84,6 +84,11 @@ class Evidence:
     )
     # What the research agent did; None in pages mode.
     record: ResearchRecord | None = field(default=None, repr=False)
+
+
+type Gather = Callable[
+    [NormalizedDomain, ResearchTrace], Awaitable[Evidence | AssessmentFailed]
+]
 
 
 def _trimmed(
@@ -379,6 +384,7 @@ def _finished(
     settings: Settings,
     trace: ResearchTrace,
 ) -> Evidence | AssessmentFailed:
+    trace.record = stored.record
     own = [page.document() for page in stored.pages]
     # The agent may have opened a page the first pass did not.
     excluded = _excluded(own, domain, settings)
@@ -470,6 +476,7 @@ async def gather_with_agent(
         save=save,
     )
     trace.credits = credits.used
+    trace.agent_requests = result.requests
     await save(result)
     return _finished(to_store(result), domain, settings, trace)
 
@@ -493,5 +500,6 @@ __all__ = [
     "SITE_UNREACHABLE",
     "AssessmentFailed",
     "Evidence",
+    "Gather",
     "gather_evidence",
 ]

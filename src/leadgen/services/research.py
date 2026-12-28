@@ -23,6 +23,7 @@ from leadgen.domain.research import (
     map_credits,
     search_credits,
 )
+from leadgen.domain.research_schemas import ResearchRecord
 from leadgen.domain.schemas import NormalizedDomain
 from leadgen.services.deps import SearchClient
 from leadgen.utils.domains import domains_of_urls
@@ -71,6 +72,9 @@ class ResearchTrace:
     # Set once the documents for the model are chosen.
     homepage_used: bool = False
     page_types: tuple[PageType, ...] = ()
+    # In agent mode: what the research agent did, and its model requests (LG-020).
+    record: ResearchRecord | None = field(default=None, repr=False)
+    agent_requests: int = 0
     # Registrable domains the homepage links to, the company's own included.
     linked_domains: frozenset[NormalizedDomain] = field(
         default_factory=frozenset, repr=False
