@@ -112,6 +112,8 @@ preflight.
 
 ### Before deploying LG-016: the Tavily cap
 
+The numbers in this section are for LG-016. Since LG-020 the value is 150, see below.
+
 `LEADGEN_BUDGET__TAVILY_DAILY` now counts Tavily **credits** per UTC day, not
 searches. One company costs at most 5 credits and discovery at most 20 per run, so
 a run of 20 companies needs up to 120. With the old value of 60 a run can stop
@@ -205,6 +207,76 @@ of older runs.
 Follow [`gemini_cutover.md`](gemini_cutover.md). Its first step is a check of `.env`
 **before** this version is deployed, whether or not you switch the model.
 
+### LG-020: the research agent and "Research again"
+
+Two steps, never in one: first the code with today's research, then the switch.
+
+**Before deploying**, check `.env` on the VM. Each command prints one number and no value,
+and each must print `0`:
+
+```bash
+# Older, shorter time limits: the new version would refuse to start.
+grep -ciE 'stream_idle_timeout_s|enriching_stale_s|run_stale_s' ~/Lead_Gen/.env
+# Fewer than ten model slots: ten companies would wait for each other.
+grep -ciE '^LEADGEN_LLM__MAX_CONCURRENCY=[1-9][[:space:]]*$' ~/Lead_Gen/.env
+```
+
+What to do about another number is in [`gemini_cutover.md`](gemini_cutover.md), section 1.
+
+**1. Deploy the code**, when no run is active.
+
+1. In `~/Lead_Gen/.env` on the VM, set the daily Tavily credits. Do **not** set any
+   `LEADGEN_RESEARCH__` line yet: without one the research stays as it is (`pages`).
+
+   ```dotenv
+   LEADGEN_BUDGET__TAVILY_DAILY=150
+   ```
+
+2. Run `bash scripts/deploy.sh --yes`. The `--yes` is for migration `0008`: the new table
+   `lead_research` and five columns on `leads`. It changes no stored lead.
+
+New at once, in both modes: a run holds at most 10 companies, every lead page has "Research
+again", and the budgets in the console show dollars per model and what is left at Tavily and
+Hunter. Stored runs with 20 companies still load.
+
+**2. Switch to the agent**, only after the evaluation has passed (`eval/README.md`,
+"LG-020 the research agent").
+
+1. Set these lines in `~/Lead_Gen/.env`:
+
+   ```dotenv
+   LEADGEN_RESEARCH__MODE=agent
+   # Only if the evaluation passed with this model too:
+   # LEADGEN_RESEARCH__MODEL=openai:gemini-4-neon
+   ```
+
+   `LEADGEN_RESEARCH__MODEL` uses the key and address of `LEADGEN_LLM__*`. Without it the
+   agent runs on `LEADGEN_LLM__MODEL`. `LEADGEN_RESEARCH__MAX_CREDITS` is 12 (5 to 20).
+
+2. Test the models with the new lines, while the services still use the old ones:
+
+   ```bash
+   cd ~/Lead_Gen
+   docker compose -p lead_gen run --rm --no-deps -T api leadgen preflight --only chat
+   ```
+
+   With a model of its own for research there are two `ok` lines. This is also the first
+   proof that our Google key may use `gemini-4-neon`.
+
+3. `docker compose -p lead_gen up -d api worker scheduler`
+
+From now on `robots.txt` is read first, and a site that refuses us fails as `SiteRefused`
+("Site refused, check by hand") instead of being read through Tavily.
+
+One company costs at most 12 credits, so a run of ten costs at most 120 plus its
+discovery. Little is left of 150 for "Research again" that day: a company then waits and
+starts by itself after the reset at 00:00 UTC. Credits are checked before a company starts,
+not reserved, so ten starting together can pass the cap by at most 108.
+
+After the first run, compare the credits in the console with Tavily's own page. Tavily does
+not say whether a search that returns whole pages costs more; we count the larger of its
+reported number and our own rule.
+
 ## 3. Rollback
 
 ```bash
@@ -226,7 +298,61 @@ cd ~/Lead_Gen && docker compose -p lead_gen run --rm --no-deps migrate alembic d
 ```
 
 Only one step back is kept. Running `--rollback` twice returns to the version
-you rolled back from.
+you rolled back from, except across migration `0008` (below).
+
+### Going back from LG-020
+
+**The research only.** Set `LEADGEN_RESEARCH__MODE=pages` in `~/Lead_Gen/.env`, or delete
+the line, and run `docker compose -p lead_gen up -d api worker scheduler`. Nothing else is
+needed, and this is the normal way.
+
+**The code too.** Migration `0008` stays in the database: the old code does not see the
+new table and columns, and no data is lost. Only the recorded number has to change, or the
+rollback refuses. With the new version **still in place**, and no run active:
+
+1. On the VM:
+
+   ```bash
+   cd ~/Lead_Gen
+   docker compose -p lead_gen run --rm --no-deps -T migrate alembic stamp 0007
+   ```
+
+2. On your machine:
+
+   ```bash
+   bash scripts/deploy.sh --rollback
+   ```
+
+It also brings back the `.env` from before the deploy. The old code refuses every
+`LEADGEN_RESEARCH__MODE`, `__MODEL` and `__MAX_CREDITS` line; when you deploy an older
+commit instead of using `--rollback`, delete them first.
+
+**Forward again.** Do not use a second `--rollback`: its migration would try to create the
+table again and fail. Put the number back with the new version's own migration files, which
+the rollback left in `~/Lead_Gen.prev`, and deploy as usual **right after it**:
+
+1. On the VM:
+
+   ```bash
+   ls ~/Lead_Gen.prev/migrations/versions/0008_lead_research.py
+   cd ~/Lead_Gen
+   docker compose -p lead_gen run --rm --no-deps -T \
+     -v ~/Lead_Gen.prev/migrations:/app/migrations:ro migrate alembic stamp 0008
+   ```
+
+   If `ls` finds no file, another deploy has replaced that folder: stop and ask the
+   Architect.
+
+2. On your machine:
+
+   ```bash
+   bash scripts/deploy.sh --yes
+   ```
+
+3. Set the `LEADGEN_RESEARCH__` lines again; the restored `.env` does not have them.
+
+If that deploy fails before it switches folders, run the command of step 1 again with
+`0007`, so that the database matches the running version.
 
 ## 4. The console
 

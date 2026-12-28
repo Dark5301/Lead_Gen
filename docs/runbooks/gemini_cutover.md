@@ -15,7 +15,7 @@ Run everything on the VM, from `~/Lead_Gen`, unless a step says otherwise
 - Type keys only into `nano`, never on a command line.
 - `docker compose restart` does **not** read a changed `.env`. Always use `up -d`.
 
-## 1. Before deploying: check two time limits
+## 1. Before deploying: check the time limits and the model slots
 
 The new code gives slow models more time and refuses to start when the server's
 `.env` holds an older, shorter limit. This prints one number and no value:
@@ -25,12 +25,22 @@ grep -ciE 'stream_idle_timeout_s|enriching_stale_s|run_stale_s' ~/Lead_Gen/.env
 ```
 
 It must print `0`: the server then uses the new defaults. **For anything else, stop
-and ask the Architect.** The rules behind it: `stream_idle_timeout_s` must be over
-1500, `enriching_stale_s` at least 3000, and `run_stale_s` must stay over 1200, which
-the code does not check.
+and ask the Architect.** The rules behind it, since LG-020: `stream_idle_timeout_s` must
+be over 2700, `enriching_stale_s` at least 5400, and `run_stale_s` must stay over 1200,
+which the code does not check.
+
+The second check prints a number too, and no value:
+
+```bash
+grep -ciE '^LEADGEN_LLM__MAX_CONCURRENCY=[1-9][[:space:]]*$' ~/Lead_Gen/.env
+```
+
+It must print `0`: ten companies are researched at once, and with fewer than ten model
+slots they wait for each other until their time runs out. If it prints `1`, set the
+variable to 10 with `nano`, or delete the line.
 
 Deploy when no run is active. Work that a restart interrupts continues by itself, but
-only after 30 to 60 minutes.
+only after 30 to 90 minutes.
 
 ## 2. Deploy, still with the old model
 

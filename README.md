@@ -31,12 +31,15 @@ services that can scale to zero.
 |---|---|
 | **Discovery** | A pydantic-ai discovery agent turns a run's brief into candidate company domains, using basic Tavily web searches. Platforms, known giants, marketplaces, directories and automation vendors (`utils/blocked_domains.py`) and the configured exclusion list are dropped before any research. In each search round one model call then reads the titles and snippets of the new domains and names those that clearly are not distributors or lie outside the region. Python drops one only when its evidence is really in that domain's results; if the call fails, every domain is kept. Sector runs look for independent companies of roughly 20 to 250 employees. |
 | **Identity checks** | Before any paid search, a host probe rejects parked domains and domains that redirect elsewhere (`ParkedDomain`, `DomainRedirected`). |
-| **Company research** | The worker reads the company's homepage, picks at most five telling pages from its links (quote request, ordering, credit, careers, contact, about, integration) and fetches them with one Tavily Extract call. Tavily Map and one basic search step in only when the site gives too little. Pages are trimmed to the passages about orders, quotes and accounts, with a `[…]` line at every cut. `SiteUnreachable` and `NoEvidence` mark leads with nothing to read. |
+| **Company research** | With `LEADGEN_RESEARCH__MODE=pages` (the default) the worker reads the company's homepage, picks at most five telling pages from its links (quote request, ordering, credit, careers, contact, about, integration) and fetches them with one Tavily Extract call. Tavily Map and one basic search step in only when the site gives too little. Pages are trimmed to the passages about orders, quotes and accounts, with a `[…]` line at every cut. `SiteUnreachable` and `NoEvidence` mark leads with nothing to read. |
+| **Research agent** *(optional, `LEADGEN_RESEARCH__MODE=agent`)* | After the same first pages, an agent looks for seven things: how the company handles quotes and orders, online ordering, its software, staff and locations, ownership, hiring and signs of change. It has no tools: each turn it returns facts with quotes and one next step, and code carries the step out within 10 turns, 20 minutes and `LEADGEN_RESEARCH__MAX_CREDITS` Tavily credits. Code checks every quote, every outside page must be about the same company, and a second model call checks that the quote supports the claim. Each piece ends as found, sources disagree or not found, stored in `lead_research`. |
+| **Sites that refuse us** *(agent mode)* | `robots.txt` is read before any page. A site that forbids or refuses our visitor is left alone, also through Tavily, and the lead fails as `SiteRefused`. |
+| **Research again** | One click on a finished lead researches and scores it again. The old result stays until the new one is stored; at most 10 leads at a time, and a lead waits when the day's credits are used up. |
 | **Enrichment & qualification** | A qualification agent scores each lead against the profile. Prompts are versioned (`agents/prompts/qualification_v{1..5}.md`). The default is `v3`; every version since `v2` stores cited quotes and marks which ones are first-party. `v5` also records the business type and the size the company states, and Python rejects manufacturers, automation vendors and companies that are too big. Use it only after it passes the evaluation. Leads that match configured disqualifier tokens are rejected. |
 | **Semantic indexing** | `QUALIFIED` leads are embedded (OpenAI `text-embedding-3-small` by default) into Qdrant. Each collection records the model, dimension, distance and embedding host that built it, and the service will not start if those records don't match its settings. Postgres is the source of truth, so the index can always be rebuilt. |
 | **Possible duplicates** | A lead that qualifies is compared with earlier ones. Two of three signals (same phone, same name, a link to the other lead's domain) mark it as a possible duplicate. Both leads stay, but the automatic, paid contact search is skipped for the marked one; the operator can still start it. |
 | **Contact enrichment** *(optional, off by default)* | Hunter.io domain search for the decision makers of a small business (owner, president, general manager and similar), and email verification with daily credit budgets, a cap on queued requests, and automatic purging after the retention period. Contact data never appears in logs, CLI output, error text or CSV exports. |
-| **Budgets** | Daily (UTC) meters for `tavily`, `llm`, `hunter_search` and `hunter_verify`, which can be capped, halted and resumed from the CLI. |
+| **Budgets** | Daily (UTC) meters for `tavily`, `llm`, `hunter_search` and `hunter_verify`, which can be capped, halted and resumed from the CLI. The console also shows today's cost per model in dollars and the credits left this month at Tavily and Hunter. |
 | **Recovery** | A scheduled sweeper re-queues stale work. Because of this the queue keeps no result backend and no persisted retry schedule. |
 | **Operator console** | A single-operator Next.js app for launching runs, watching progress, opening a lead's dossier (quotes and first-party badges), semantic search, CSV export and contact requests. It sits behind Basic Auth with origin and CSRF checks, and the API key never reaches the browser. |
 
@@ -66,7 +69,8 @@ Every `/v1` route needs the `X-API-Key` header. The health routes need no key.
 | `GET /v1/leads/search?q=…` | Semantic search over the active Qdrant collection. |
 | `GET /v1/leads/export` | CSV export of lead columns only, including business type, size, rejection reasons and the possible duplicate (capped by `LEADGEN_API__EXPORT_MAX_ROWS`). |
 | `GET · POST …/request · DELETE …/{contact_id}` under `/v1/leads/{lead_id}/contacts` | Read, request (`202`) or delete contacts. Only available when contacts are enabled. |
-| `GET /v1/meta` | Non-secret system facts: environment, version, models, active collection, contact settings and today's budget usage. |
+| `POST /v1/leads/{lead_id}/research-again` · `GET /v1/research-again` | Research a lead again (`202`, or `409` with the reason), list the leads that wait or run. |
+| `GET /v1/meta` | Non-secret system facts: environment, version, models, active collection, contact settings, today's budget usage and model cost, and the credits left at Tavily and Hunter. |
 
 The OpenAPI document is checked in at `frontend/tests/fixtures/openapi.json`.
 
@@ -147,8 +151,9 @@ The OpenAPI document is checked in at `frontend/tests/fixtures/openapi.json`.
 Lead_Gen/
 ├── src/leadgen/
 │   ├── api/              # FastAPI app: health routes, v1 routers, X-API-Key security
-│   ├── agents/           # pydantic-ai discovery, discovery filter & qualification agents
-│   │   └── prompts/      #   versioned prompts (discovery_v1..v3, discovery_filter_v1, qualification_v1..v5)
+│   ├── agents/           # pydantic-ai discovery, filter, research, fact check & qualification agents
+│   │   └── prompts/      #   versioned prompts (discovery_v1..v3, discovery_filter_v1, research_v1,
+│   │                     #   fact_check_v1, qualification_v1..v5)
 │   ├── services/         # business logic: discovery, qualification, indexing, search,
 │   │                     #   contacts, budget, exports, evaluation, vector admin
 │   ├── workers/          # Taskiq broker, scheduler, stage runner, heartbeat
@@ -164,7 +169,7 @@ Lead_Gen/
 │       ├── app/          #   pages (runs, leads) + BFF routes under api/bff/
 │       ├── lib/          #   API zod schemas, server-only upstream client & guards
 │       └── proxy.ts      #   Basic Auth
-├── migrations/           # Alembic environment and versions (0001 … 0005)
+├── migrations/           # Alembic environment and versions (0001 … 0008)
 ├── scripts/
 │   ├── export_openapi.py #   regenerate / --check the OpenAPI snapshot
 │   └── gate_boot.sh      #   live boot gate for the full stack
@@ -239,6 +244,7 @@ LEADGEN_QDRANT__COLLECTION_NAME=qualified_leads
 LEADGEN_QUALIFICATION__PROMPT_VERSION=v3
 LEADGEN_PIPELINE__HOST_PROBE=true
 LEADGEN_LLM__MODEL=openai:gpt-4o-mini            # reasoning models (o*, gpt-5*, gemini-*): LEADGEN_LLM__TEMPERATURE=null
+LEADGEN_RESEARCH__MODE=pages                     # or agent, after the evaluation passed
 LEADGEN_BUDGET__TAVILY_DAILY=null                # credits per UTC day; null = uncapped
 LEADGEN_BUDGET__LLM_REQUESTS_DAILY=null
 LEADGEN_CONTACTS__ENABLED=false                  # Hunter.io contacts stay off unless enabled
@@ -414,6 +420,7 @@ data.
 | `leadgen contacts purge [--dry-run]` | Deletes contacts older than `LEADGEN_CONTACTS__RETENTION_DAYS`. This also runs daily as `purge_contacts`. |
 | `leadgen eval run --labels <file> [--category C \| --limit N \| --domain D ...] [--record PATH \| --replay PATH[@SHA256] ...]` | Runs the evaluation suite (below). A selection (`--category`, `--limit`, `--domain`) is never scored. `--replay` can be repeated. `--dump-rejections DIR` writes one file per rejected answer for triage. |
 | `leadgen eval compare <report> <report> [<report> ...]` | Counts how often verdicts differ between eval reports on the same evidence. Free: it only reads the files. |
+| `leadgen eval research --replay PATH [...]` | Compares a recorded agent research with the answers in `eval/research_answers.toml`. Free. |
 
 ### Pre-outreach evaluation
 

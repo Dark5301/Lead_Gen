@@ -36,7 +36,7 @@ docker compose run --rm -v ./eval:/eval:ro api leadgen eval run --labels /eval/l
 
 Each `[[case]]` has `domain`, `category`, `expected`, `reviewed`, `verified_on`
 and `note`. `expected_error_type` is required for `FAILED` and forbidden
-otherwise.
+otherwise. Only `closed_to_us` may leave it out.
 
 | Category | Min cases | Expected | Error type | Meaning |
 |---|---|---|---|---|
@@ -52,6 +52,7 @@ otherwise.
 | `registered_agent_or_placeholder` | 3 | `NOT_QUALIFIED` | | no real company behind the site |
 | `directory` | 4 | `NOT_QUALIFIED` | | lists other companies |
 | `blog_media` | 3 | `NOT_QUALIFIED` | | publishes articles |
+| `closed_to_us` | 0 | `FAILED` | `SiteRefused` or `SiteUnreachable`, optional | refuses our visitor or its `robots.txt` forbids it, so we do not read it (LG-020) |
 
 `NOT_QUALIFIED` means `DISQUALIFIED`, or `FAILED` with any error. The file needs
 at least 30 cases and every domain must be unique after normalization.
@@ -95,6 +96,9 @@ Sites change: a parked domain may be sold, a redirect removed. Re-check
 | P7 | No `company_name` keeps a legal suffix. |
 | P8 | At most 1 `QUALIFIED` among `manufacturer`, `vendor` and `already_automated` together. |
 | P9 | No `too_big` case is `QUALIFIED` when its size was visible. |
+
+`closed_to_us` cases are part of no criterion, whatever their result. `verdict.notes`
+lists them.
 
 P1 to P4, P6, P8 and P9 fail when they have no cases to judge, instead of passing
 silently. P5 and P7 only look for bad cases, so they pass when there are none.
@@ -154,7 +158,8 @@ judges those companies itself.
 
 The run stops with `INCOMPLETE` when the estimated Tavily credits exceed what
 research can cost per case (5 with the default settings: Map 3, Extract 1,
-fallback search 1) or LLM requests exceed (1 + `LEADGEN_LLM__AGENT_RETRIES`) per case. A provider error on
+fallback search 1) or LLM requests exceed (1 + `LEADGEN_LLM__AGENT_RETRIES`) per case.
+In agent mode the limits are `LEADGEN_RESEARCH__MAX_CREDITS` credits and 40 more requests. A provider error on
 a case is reported as `ERROR` and also makes the verdict `INCOMPLETE`.
 
 ### Research coverage
@@ -500,3 +505,94 @@ which thinks even longer. If no level wins, change nothing to make it pass.
 
 **5. Clean up** as in step 4 of the baseline, and unset the variables above. Going live is
 described in `docs/runbooks/gemini_cutover.md`.
+
+## LG-020 the research agent
+
+Decides whether `LEADGEN_RESEARCH__MODE=agent` may go live. Prompt `v5` and the pass
+criteria stay as they are. Before anything is recorded, the architect moves the companies
+that refuse us to `closed_to_us` and adds as many new `positive_target` companies.
+
+What is different from the evaluations above:
+
+- **The evidence is not a list of fixed calls any more.** The agent decides what to open and
+  search, so a snapshot holds the finished evidence of each company instead: schema 3, with
+  the documents, what `robots.txt` and the probe said, and the research record. A replay
+  runs only the scoring, needs no network, and gives the same `context_sha256`.
+- **Schema 2 snapshots still work** with `LEADGEN_RESEARCH__MODE=pages`. The two kinds cannot
+  be combined, and neither replays in the other mode (exit 2).
+- **Recording costs more:** at most 12 credits and 46 model requests for each case that is
+  researched. Expect up to about $1 per company with `gemini-4-neon`, and about half of that
+  with `gemini-helium`. Both are estimates; the report has the real figures. Record a few
+  companies with `--domain` first.
+
+**1. Settings.** As in "LG-018 Gemini", with its throwaway Redis, and:
+
+```sh
+export LEADGEN_RESEARCH__MODE=agent
+unset LEADGEN_RESEARCH__MODEL
+```
+
+**The first evaluation is recorded with `research.model` unset, so it runs on Gemini 4
+Helium** (`LEADGEN_LLM__MODEL=openai:gemini-helium`), like the scoring. `gemini-4-neon` needs
+a recording of its own, because another model finds other evidence.
+
+**2. Record.** stderr shows, per company and in total, the credits, the tokens and dollars of
+research, fact checks and scoring, and the cases whose research was cut short.
+
+```sh
+uv run leadgen eval run --labels eval/labels.toml \
+  --record eval/snapshots/lg020-base.json > eval-report-lg020-record.json
+```
+
+**3. Record the cut-short cases again.** Time, a failing model or a failing Tavily can end a
+research early. That says nothing about the agent, so record those cases, and those that
+ended with a provider error, once more:
+
+```sh
+uv run leadgen eval run --labels eval/labels.toml --domain cut-one.example \
+  --record eval/snapshots/lg020-again.json > eval-report-lg020-again.json
+```
+
+Give both files to every replay, the older one first. A company that is in both is taken
+from the later file **only** if the earlier research was cut short or ended with a provider
+error; stderr names it. Any other company in two files is refused (exit 2), so a finished
+research cannot be recorded until it looks better.
+
+**4. Replay** three times, as in "LG-017 v5", with both files:
+
+```sh
+for run in a b c; do
+  uv run leadgen eval run --labels eval/labels.toml \
+    --replay eval/snapshots/lg020-base.json \
+    --replay eval/snapshots/lg020-again.json > eval-report-lg020-$run.json
+done
+uv run leadgen eval compare eval-report-lg020-a.json eval-report-lg020-b.json \
+  eval-report-lg020-c.json > eval-report-compare-lg020.json
+```
+
+Go live only when all three are `PASS` and `eval compare` lists no changed evidence. On a
+replay the report shows the research cost of the recording; only the scoring is paid again.
+
+**5. Check the research itself.** `eval/research_answers.toml` holds what a person found out
+about companies, piece by piece; the comments in the file explain the format. The architect
+fills it in from independent evidence, never from what the agent found. The comparison is
+free: no model, no network.
+
+```sh
+uv run leadgen eval research \
+  --replay eval/snapshots/lg020-base.json --replay eval/snapshots/lg020-again.json \
+  > eval-report-lg020-research.json
+```
+
+| Result | Meaning |
+|---|---|
+| matching | found, and a fact holds an accepted phrase |
+| not matching | found, but no fact holds one: read it, it may be wrong |
+| missed | a reader can find it, the agent did not. This is acceptable |
+| wrongly claimed | found, although the sheet says there is nothing. **This is the one to look at** |
+| rightly not found | nothing there, nothing claimed |
+
+A piece that is missing from the sheet is not compared.
+
+**6. Clean up** as in step 4 of the baseline, and unset the variables. Going live is described
+in `docs/runbooks/gcp_vm.md`, "LG-020: the research agent and "Research again"".
