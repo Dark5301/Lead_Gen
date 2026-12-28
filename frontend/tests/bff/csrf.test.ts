@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DELETE as removeContact } from "@/app/api/bff/leads/[leadId]/contacts/[contactId]/route";
 import { DELETE as removeSiteContact } from "@/app/api/bff/leads/[leadId]/contacts/site/[itemId]/route";
 import { POST as requestContacts } from "@/app/api/bff/leads/[leadId]/contacts/request/route";
+import { POST as researchAgain } from "@/app/api/bff/leads/[leadId]/research-again/route";
 import { POST as createRun } from "@/app/api/bff/runs/route";
 import {
   CONTACT_ID,
@@ -21,6 +22,8 @@ const routes = {
     createRun(browserRequest("/x", { method: "POST", headers, body: "{}" })),
   requestContacts: (headers: Record<string, string>) =>
     requestContacts(browserRequest("/x", { method: "POST", headers }), params({ leadId: LEAD_ID })),
+  researchAgain: (headers: Record<string, string>) =>
+    researchAgain(browserRequest("/x", { method: "POST", headers }), params({ leadId: LEAD_ID })),
   removeContact: (headers: Record<string, string>) =>
     removeContact(
       browserRequest("/x", { method: "DELETE", headers }),

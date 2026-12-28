@@ -31,6 +31,22 @@ export const REJECTION_REASONS = [
   "few_own_quotes",
 ] as const;
 
+// "Research again" and what the research agent found (LG-020). Codes, never shown.
+export const RESEARCH_STATUSES = ["IDLE", "WAITING", "RUNNING", "FAILED"] as const;
+export const RESEARCH_PIECES = [
+  "quoting_ordering",
+  "online_ordering",
+  "software",
+  "staff_locations",
+  "ownership",
+  "hiring",
+  "signs_of_change",
+] as const;
+export const PIECE_STATES = ["found_own_site", "found_outside", "conflicting", "not_found"] as const;
+
+export type ResearchStatus = (typeof RESEARCH_STATUSES)[number];
+export type ResearchPiece = (typeof RESEARCH_PIECES)[number];
+export type PieceState = (typeof PIECE_STATES)[number];
 export type BusinessType = (typeof BUSINESS_TYPES)[number];
 export type RejectionReason = (typeof REJECTION_REASONS)[number];
 export type LeadStatus = (typeof LEAD_STATUSES)[number];
@@ -151,14 +167,25 @@ export const isSearchingContacts = (status: ContactStatus): boolean =>
 export const isActiveLead = (status: LeadStatus): boolean =>
   status === "DISCOVERED" || status === "ENRICHING";
 
+export const isResearchingAgain = (status: ResearchStatus): boolean =>
+  status === "WAITING" || status === "RUNNING";
+
 const ERROR_TYPE_LABELS: Readonly<Record<string, string>> = {
   DomainRedirected: "Redirects to another domain",
   ParkedDomain: "Parked or for-sale domain",
   DomainUnresolvable: "Domain does not resolve",
   UnsafeAddress: "Non-public address",
+  SiteRefused: "Site refused, check by hand",
   SiteUnreachable: "Site could not be reached",
   NoEvidence: "No usable pages found",
 };
 
 /** Plain-language label for the error types that end a lead before scoring; others stay raw. */
 export const errorTypeLabel = (errorType: string): string => ERROR_TYPE_LABELS[errorType] ?? errorType;
+
+/** Why "Research again" gave no result. Unknown types are never shown as codes. */
+export function researchErrorLabel(errorType: string | null): string {
+  if (errorType === "ComplianceExcluded") return "the company is excluded";
+  const known = errorType === null ? undefined : ERROR_TYPE_LABELS[errorType];
+  return known === undefined ? "a technical problem" : known.charAt(0).toLowerCase() + known.slice(1);
+}

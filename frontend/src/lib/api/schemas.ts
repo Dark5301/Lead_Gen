@@ -8,7 +8,10 @@ import {
   CONTACT_STATUSES,
   LEAD_STATUSES,
   MATURITIES,
+  PIECE_STATES,
   REJECTION_REASONS,
+  RESEARCH_PIECES,
+  RESEARCH_STATUSES,
   RUN_STATUSES,
   SENIORITIES,
   SIZE_LABELS,
@@ -28,6 +31,12 @@ export const senioritySchema = z.enum(SENIORITIES);
 export const businessTypeSchema = z.enum(BUSINESS_TYPES);
 export const sizeLabelSchema = z.enum(SIZE_LABELS);
 export const rejectionReasonSchema = z.enum(REJECTION_REASONS);
+export const researchStatusSchema = z.enum(RESEARCH_STATUSES);
+export const researchPieceSchema = z.enum(RESEARCH_PIECES);
+export const failureKindSchema = z.enum(["site_refused", "other"]);
+export const pieceStateSchema = z.enum(PIECE_STATES);
+export const researchModeSchema = z.enum(["pages", "agent"]);
+export const researchTriggerSchema = z.enum(["run", "again"]);
 export const contactProviderSchema = z.enum(["hunter"]);
 
 export const sourceQuoteSchema = z.object({
@@ -146,6 +155,38 @@ export const leadReadSchema = z.object({
   stated_locations: z.number().int().nullable(),
   rejection_reasons: z.array(rejectionReasonSchema).nullable(),
   possible_duplicate_of: possibleDuplicateSchema.nullable(),
+  research_status: researchStatusSchema,
+  // null unless the lead FAILED (LG-020).
+  failure_kind: failureKindSchema.nullable(),
+});
+
+export const researchFactSchema = z.object({
+  claim: z.string(),
+  quote: z.string(),
+  url: z.string(),
+  own_site: z.boolean(),
+  date: z.string().nullable(),
+  estimate: z.boolean(),
+  old: z.boolean(),
+});
+
+export const researchPieceResultSchema = z.object({
+  piece: researchPieceSchema,
+  state: pieceStateSchema,
+  facts: z.array(researchFactSchema),
+});
+
+export const leadResearchSchema = z.object({
+  created_at: timestamp,
+  trigger: researchTriggerSchema,
+  mode: researchModeSchema,
+  pieces: z.array(researchPieceResultSchema),
+  credits_used: count.nullable(),
+  cut_short: z.boolean(),
+  status_before: leadStatusSchema,
+  score_before: score.nullable(),
+  status_after: leadStatusSchema,
+  score_after: score.nullable(),
 });
 
 export const leadDetailSchema = leadReadSchema.extend({
@@ -155,6 +196,23 @@ export const leadDetailSchema = leadReadSchema.extend({
   error_logs: z.array(errorLogEntrySchema),
   stated_employees_quote: statedSizeQuoteSchema.nullable(),
   stated_locations_quote: statedSizeQuoteSchema.nullable(),
+  research: leadResearchSchema.nullable(),
+  research_error_type: z.string().nullable(),
+});
+
+export const researchAgainResponseSchema = z.object({ lead_id: id, research_status: researchStatusSchema });
+
+export const researchAgainItemSchema = z.object({
+  id,
+  domain: z.string(),
+  research_status: researchStatusSchema,
+});
+
+export const researchAgainQueueSchema = z.object({
+  limit: count,
+  max_credits: count,
+  credits_short: z.boolean(),
+  items: z.array(researchAgainItemSchema),
 });
 
 export const contactReadSchema = z.object({
@@ -220,6 +278,21 @@ export const budgetUsageSchema = z.object({
   resets_at: timestamp,
 });
 
+/** Today's tokens of one model, with an estimate of what they cost. */
+export const modelSpendSchema = z.object({
+  model: z.string(),
+  input_tokens: count,
+  output_tokens: count,
+  dollars: z.number().min(0).nullable(),
+});
+
+export const monthlyBalanceSchema = z.object({
+  service: z.enum(["tavily", "hunter"]),
+  known: z.boolean(),
+  // null while known: the plan has no limit.
+  credits_left: z.number().min(0).nullable(),
+});
+
 export const systemMetaSchema = z.object({
   environment: z.enum(["local", "staging", "production"]),
   version: z.string(),
@@ -230,6 +303,8 @@ export const systemMetaSchema = z.object({
   contacts_verifier: z.enum(["hunter", "none"]),
   contacts_retention_days: count.nullable(),
   budgets: z.array(budgetUsageSchema).nullable(),
+  llm_spend: z.array(modelSpendSchema).nullable(),
+  balances: z.array(monthlyBalanceSchema),
 });
 
 /** Produced by the BFF itself, so it has no OpenAPI counterpart. */
@@ -256,6 +331,10 @@ export type RunListItem = z.infer<typeof runListItemSchema>;
 export type RunPage = z.infer<typeof runPageSchema>;
 export type RunCreateResponse = z.infer<typeof runCreateResponseSchema>;
 export type LeadRead = z.infer<typeof leadReadSchema>;
+export type ResearchFact = z.infer<typeof researchFactSchema>;
+export type ResearchPieceResult = z.infer<typeof researchPieceResultSchema>;
+export type LeadResearch = z.infer<typeof leadResearchSchema>;
+export type ResearchAgainQueue = z.infer<typeof researchAgainQueueSchema>;
 export type LeadDetail = z.infer<typeof leadDetailSchema>;
 export type LeadPage = z.infer<typeof leadPageSchema>;
 export type ContactRead = z.infer<typeof contactReadSchema>;
@@ -264,5 +343,6 @@ export type SiteChannel = z.infer<typeof siteChannelSchema>;
 export type SitePerson = z.infer<typeof sitePersonSchema>;
 export type WebsiteContacts = z.infer<typeof websiteContactsSchema>;
 export type BudgetUsage = z.infer<typeof budgetUsageSchema>;
+export type MonthlyBalance = z.infer<typeof monthlyBalanceSchema>;
 export type SystemMeta = z.infer<typeof systemMetaSchema>;
 export type SystemStatus = z.infer<typeof systemStatusSchema>;

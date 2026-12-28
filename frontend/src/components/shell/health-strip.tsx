@@ -6,8 +6,9 @@ import { cn } from "@/components/ui/cn";
 import { Popover } from "@/components/ui/popover";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useSystem } from "@/lib/api/queries";
-import type { BudgetUsage, SystemStatus } from "@/lib/api/schemas";
+import type { BudgetUsage, MonthlyBalance, SystemStatus } from "@/lib/api/schemas";
 import { formatDateTime } from "@/lib/format";
+import { creditsText, dollarsText } from "@/lib/research";
 
 type Level = "ok" | "warn" | "down" | "off" | "unknown";
 
@@ -21,10 +22,33 @@ const LEVEL_CLASS: Record<Level, string> = {
 
 const METER_LABELS: Record<BudgetUsage["meter"], string> = {
   hunter_search: "Hunter search credits",
-  hunter_verify: "Hunter verifications",
-  tavily: "Tavily",
-  llm: "LLM requests",
+  hunter_verify: "Hunter verification credits",
+  tavily: "Tavily credits",
+  llm: "AI model requests",
 };
+
+const BALANCE_LABELS: Record<MonthlyBalance["service"], string> = { tavily: "Tavily", hunter: "Hunter" };
+
+// The meter counts verifications; Hunter charges half a credit for one.
+const UNIT: Partial<Record<BudgetUsage["meter"], number>> = { hunter_verify: 0.5 };
+
+function balanceText(balance: MonthlyBalance): string {
+  if (!balance.known) return "unknown";
+  return balance.credits_left === null ? "no limit" : creditsText(balance.credits_left);
+}
+
+function Line({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <li className="flex items-center justify-between gap-3">
+      <span className="min-w-0 break-words">{label}</span>
+      <span className="shrink-0 font-mono text-[13px]">{children}</span>
+    </li>
+  );
+}
+
+function Heading({ children }: { children: React.ReactNode }) {
+  return <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{children}</p>;
+}
 
 export function contactsHealth(data: SystemStatus | undefined): { level: Level; text: string } {
   const meta = data?.meta;
@@ -51,29 +75,42 @@ function HealthDot({ name, level, text }: { name: string; level: Level; text: st
 }
 
 function BudgetList({ data }: { data: SystemStatus | undefined }) {
-  const budgets = data?.meta?.budgets;
-  if (!budgets) return <p className="text-muted-foreground">Budgets are not available.</p>;
+  const meta = data?.meta;
+  if (!meta) return <p className="text-muted-foreground">Budgets are not available.</p>;
+  const budgets = meta.budgets ?? [];
   return (
     <div className="space-y-3">
-      <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-        Daily budgets (UTC)
-      </p>
+      <Heading>Used today (UTC)</Heading>
+      {meta.budgets ? null : <p className="text-muted-foreground">Budgets are not available.</p>}
       <ul className="space-y-2">
-        {budgets.map((budget) => (
-          <li key={budget.meter} className="flex items-center justify-between gap-3">
-            <span>{METER_LABELS[budget.meter]}</span>
-            <span className="font-mono text-[13px]">
-              {budget.used} / {budget.cap ?? "∞"}
+        {budgets.map((budget) => {
+          const unit = UNIT[budget.meter] ?? 1;
+          return (
+            <Line key={budget.meter} label={METER_LABELS[budget.meter]}>
+              {budget.used * unit} / {budget.cap === null ? "∞" : budget.cap * unit}
               {budget.halted ? <span className="ml-2 text-amber-500">halted</span> : null}
-            </span>
-          </li>
+            </Line>
+          );
+        })}
+        {(meta.llm_spend ?? []).map((spend) => (
+          <Line key={spend.model} label={`Cost of ${spend.model}`}>
+            {dollarsText(spend.dollars)}
+          </Line>
         ))}
       </ul>
       {budgets[0] ? (
         <p className="text-xs text-muted-foreground">Resets {formatDateTime(budgets[0].resets_at)}</p>
       ) : null}
+      <Heading>Left this month</Heading>
+      <ul className="space-y-2">
+        {meta.balances.map((balance) => (
+          <Line key={balance.service} label={BALANCE_LABELS[balance.service]}>
+            {balanceText(balance)}
+          </Line>
+        ))}
+      </ul>
       <p className="break-all text-xs text-muted-foreground">
-        {data.meta?.environment} · v{data.meta?.version} · {data.meta?.llm_model}
+        {meta.environment} · v{meta.version} · {meta.llm_model}
       </p>
     </div>
   );

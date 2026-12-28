@@ -8,7 +8,7 @@ import { cn } from "@/components/ui/cn";
 import type { LeadRead } from "@/lib/api/schemas";
 import { sizeText } from "@/lib/company";
 import { domainHref, formatDateTime } from "@/lib/format";
-import { CONTACT_TOKENS } from "@/lib/status";
+import { CONTACT_TOKENS, isResearchingAgain } from "@/lib/status";
 
 const COLUMNS = [
   "Company",
@@ -83,6 +83,12 @@ function LeadRow({ lead, rank, onOpen }: { lead: LeadRead; rank: number | null; 
       </td>
       <td className="px-2.5">
         <LeadStatusBadge status={lead.status} />
+        {lead.failure_kind === "site_refused" ? (
+          <span className="block text-xs text-muted-foreground">Site refused, check by hand</span>
+        ) : null}
+        {isResearchingAgain(lead.research_status) ? (
+          <span className="block text-xs text-muted-foreground">Researching again</span>
+        ) : null}
       </td>
       <td className="px-2.5">
         <ScoreBadge score={lead.ai_readiness_score} />

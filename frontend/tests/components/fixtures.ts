@@ -35,12 +35,16 @@ export const lead: LeadDetail = {
   stated_locations: null,
   rejection_reasons: null,
   possible_duplicate_of: null,
+  research_status: "IDLE",
+  failure_kind: null,
   attempt_count: 1,
   prompt_version: "v1",
   model_name: "openai:gpt-4o-mini",
   error_logs: [],
   stated_employees_quote: null,
   stated_locations_quote: null,
+  research: null,
+  research_error_type: null,
 };
 
 export const EMPTY_WEBSITE: WebsiteContacts = { channels: [], people: [] };
@@ -140,6 +144,8 @@ export function systemStatus(contactsEnabled: boolean): SystemStatus {
       contacts_verifier: "hunter",
       contacts_retention_days: 365,
       budgets: null,
+      llm_spend: null,
+      balances: [],
     },
   };
 }

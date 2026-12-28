@@ -11,6 +11,7 @@ import { useCallback, useState } from "react";
 import {
   isActiveLead,
   isActiveRun,
+  isResearchingAgain,
   isSearchingContacts,
   type ContactStatus,
   type LeadStatus,
@@ -22,6 +23,8 @@ import {
   contactRequestResponseSchema,
   leadDetailSchema,
   leadPageSchema,
+  researchAgainQueueSchema,
+  researchAgainResponseSchema,
   runCreateResponseSchema,
   runPageSchema,
   runReadSchema,
@@ -40,6 +43,9 @@ export const LEADS_ACTIVE_MS = 5_000;
 export const LEADS_CONTACTS_MS = 15_000;
 export const LEAD_DETAIL_ACTIVE_MS = 3_000;
 export const CONTACT_POLL_MS = 5_000;
+export const RESEARCH_RUNNING_MS = 5_000;
+export const RESEARCH_QUEUE_ACTIVE_MS = 5_000;
+export const RESEARCH_QUEUE_IDLE_MS = 30_000;
 export const MAX_CONTACT_POLLS = 36;
 
 // A run completes at the end of discovery, while its leads are still being
@@ -65,6 +71,7 @@ export const queryKeys = {
   run: (runId: string) => ["run", runId] as const,
   leads: ["leads"] as const,
   lead: (leadId: string) => ["lead", leadId] as const,
+  researchAgain: ["research-again"] as const,
   contacts: (leadId: string) => ["contacts", leadId] as const,
 };
 
@@ -140,7 +147,9 @@ export function useLeads(filters: LeadFilters, cursor: string | null, enabled: b
     refetchInterval: (query) => {
       const items = query.state.data?.items ?? [];
       if (items.some((l) => isActiveLead(l.status))) return LEADS_ACTIVE_MS;
-      if (items.some((l) => isSearchingContacts(l.contacts_status))) return LEADS_CONTACTS_MS;
+      if (items.some((l) => isSearchingContacts(l.contacts_status) || isResearchingAgain(l.research_status))) {
+        return LEADS_CONTACTS_MS;
+      }
       return false;
     },
   });
@@ -164,8 +173,40 @@ export function useLeadDetail(leadId: string) {
   return useQuery({
     queryKey: queryKeys.lead(leadId),
     queryFn: ({ signal }) => apiFetch(`/api/bff/leads/${leadId}/detail`, leadDetailSchema, { signal }),
+    refetchInterval: (query) => {
+      const lead = query.state.data;
+      if (!lead) return false;
+      if (isActiveLead(lead.status)) return LEAD_DETAIL_ACTIVE_MS;
+      if (lead.research_status === "RUNNING") return RESEARCH_RUNNING_MS;
+      // Waiting for credits can take until the daily reset.
+      return lead.research_status === "WAITING" ? LEADS_CONTACTS_MS : false;
+    },
+  });
+}
+
+/** Every lead that is being researched again. Shared by the top bar and the lead page. */
+export function useResearchAgainQueue() {
+  return useQuery({
+    queryKey: queryKeys.researchAgain,
+    queryFn: ({ signal }) => apiFetch("/api/bff/research-again", researchAgainQueueSchema, { signal }),
     refetchInterval: (query) =>
-      query.state.data && isActiveLead(query.state.data.status) ? LEAD_DETAIL_ACTIVE_MS : false,
+      query.state.data?.items.length ? RESEARCH_QUEUE_ACTIVE_MS : RESEARCH_QUEUE_IDLE_MS,
+    retry: false,
+  });
+}
+
+export function useRequestResearchAgain(leadId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      apiFetch(`/api/bff/leads/${leadId}/research-again`, researchAgainResponseSchema, { method: "POST" }),
+    // After a refusal too: the page showed something that is no longer true.
+    onSettled: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: queryKeys.researchAgain }),
+        client.invalidateQueries({ queryKey: queryKeys.lead(leadId) }),
+        client.invalidateQueries({ queryKey: queryKeys.leads }),
+      ]),
   });
 }
 

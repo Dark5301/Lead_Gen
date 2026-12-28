@@ -20,8 +20,8 @@ from leadgen.domain.schemas import MonthlyBalance
 
 BALANCE_TTL_S: Final[int] = 600
 FAILURE_TTL_S: Final[int] = 60
-# The whole answer waits for this, so a slow provider may not hold up the console.
-BALANCE_TIMEOUT_S: Final[float] = 4.0
+# The console gives the whole answer 3 seconds, so this has to be less.
+BALANCE_TIMEOUT_S: Final[float] = 2.0
 
 type BalanceService = Literal["tavily", "hunter"]
 # Credits left, or None when the plan has no limit.

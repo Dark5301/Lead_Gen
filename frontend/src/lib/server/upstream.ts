@@ -26,6 +26,8 @@ export type UpstreamTemplate =
   | "/v1/leads/search"
   | "/v1/leads/export"
   | "/v1/leads/{lead_id}/detail"
+  | "/v1/leads/{lead_id}/research-again"
+  | "/v1/research-again"
   | "/v1/leads/{lead_id}/contacts"
   | "/v1/leads/{lead_id}/contacts/request"
   | "/v1/leads/{lead_id}/contacts/{contact_id}"

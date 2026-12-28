@@ -10,6 +10,8 @@ import { domainHref, formatDateTime } from "@/lib/format";
 import { CompanySection, RejectionReasons } from "./company-section";
 import { ContactsPanel } from "./contacts-panel";
 import { ErrorLogs } from "./error-logs";
+import { ResearchAgain } from "./research-again";
+import { ResearchSection } from "./research-section";
 import { PainPoints, PitchCard, Reasoning, SourceQuotes } from "./qualification-sections";
 
 function Header({ lead }: { lead: LeadDetail }) {
@@ -56,8 +58,15 @@ export function LeadDossier({ leadId }: { leadId: string }) {
   return (
     <article className="space-y-4">
       <Header lead={lead} />
+      {lead.failure_kind === "site_refused" ? (
+        <p role="note" className="rounded-lg border border-amber-400/40 bg-amber-400/10 p-3">
+          <strong>Site refused, check by hand.</strong> This company&apos;s website does not let us read it.
+        </p>
+      ) : null}
+      <ResearchAgain lead={lead} />
       <RejectionReasons lead={lead} />
       <CompanySection lead={lead} />
+      <ResearchSection lead={lead} />
       {qualification ? (
         <>
           {qualification.personalized_pitch_angle !== null ? (

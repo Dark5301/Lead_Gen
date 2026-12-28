@@ -31,8 +31,8 @@ describe("T8 parseSeeds", () => {
   });
 
   it.each([
-    [20, false],
-    [21, true],
+    [10, false],
+    [11, true],
   ])("flags %i entries over the run limit: %s", (size, over) => {
     const parsed = parseSeeds(Array.from({ length: size }, (_, i) => `d${i}.com`).join("\n"));
 

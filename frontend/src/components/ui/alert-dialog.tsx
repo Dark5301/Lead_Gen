@@ -8,11 +8,20 @@ interface ConfirmDialogProps {
   title: string;
   description: React.ReactNode;
   confirmLabel: string;
+  /** "default" for an action that destroys nothing. */
+  confirmVariant?: "destructive" | "default";
   onConfirm: () => void;
 }
 
-/** A destructive confirmation. Focus starts on Cancel. */
-export function ConfirmDialog({ trigger, title, description, confirmLabel, onConfirm }: ConfirmDialogProps) {
+/** A confirmation. Focus starts on Cancel. */
+export function ConfirmDialog({
+  trigger,
+  title,
+  description,
+  confirmLabel,
+  confirmVariant = "destructive",
+  onConfirm,
+}: ConfirmDialogProps) {
   return (
     <AlertDialog.Root>
       <AlertDialog.Trigger asChild>{trigger}</AlertDialog.Trigger>
@@ -28,7 +37,7 @@ export function ConfirmDialog({ trigger, title, description, confirmLabel, onCon
               <Button variant="outline">Cancel</Button>
             </AlertDialog.Cancel>
             <AlertDialog.Action asChild>
-              <Button variant="destructive" onClick={onConfirm}>
+              <Button variant={confirmVariant} onClick={onConfirm}>
                 {confirmLabel}
               </Button>
             </AlertDialog.Action>

@@ -10,10 +10,11 @@ import {
   useCreateRun,
   useLeadDetail,
   useLeads,
+  useResearchAgainQueue,
   type LeadFilters,
 } from "@/lib/api/queries";
 import type { LeadDetail } from "@/lib/api/schemas";
-import type { ContactStatus, LeadStatus } from "@/lib/status";
+import type { ContactStatus, LeadStatus, ResearchStatus } from "@/lib/status";
 import { contacts, lead, LEAD_ID } from "../components/fixtures";
 import { json, mockBff } from "../components/harness";
 
@@ -128,6 +129,45 @@ describe("useLeadDetail polling", () => {
     await advance(60_000);
 
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe("polling while a lead is researched again", () => {
+  const again = (research_status: ResearchStatus) => json({ ...lead, research_status } satisfies LeadDetail);
+
+  it.each<[ResearchStatus, number]>([
+    ["RUNNING", 5_000],
+    ["WAITING", 15_000],
+  ])("asks for a %s lead every %i ms, until it is done", async (status, interval) => {
+    let finished = false;
+    const calls = mockBff(() => again(finished ? "IDLE" : status));
+    renderDetail();
+    await advance(0);
+
+    await advance(interval - 1);
+    expect(calls).toHaveLength(1);
+    finished = true;
+    await advance(1);
+    expect(calls).toHaveLength(2);
+    await advance(60_000);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("asks for the queue every 5 s while it holds a lead, else every 30 s", async () => {
+    const item = { id: LEAD_ID, domain: "acme.com", research_status: "RUNNING" as const };
+    let items = [item];
+    const calls = mockBff(() => json({ limit: 10, max_credits: 12, credits_short: false, items }));
+    renderHook(() => useResearchAgainQueue(), { wrapper: wrapperFor(createQueryClient()) });
+    await advance(0);
+
+    items = [];
+    await advance(5_000);
+    expect(calls).toHaveLength(2);
+    await advance(10); // React Query notifies observers on a timer
+    await advance(29_000);
+    expect(calls).toHaveLength(2);
+    await advance(1_000);
+    expect(calls).toHaveLength(3);
   });
 });
 
