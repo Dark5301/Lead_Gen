@@ -57,24 +57,21 @@ Details = Annotated[list[Detail], Field(max_length=MAX_CARD_ENTRIES)]
 class CompanyCard(LLMContract):
     """Who the company is, from its own pages. In memory only: never stored."""
 
-    names: Annotated[
-        Details,
-        Field(default_factory=list, description="Company name first, then other names"),
-    ]
-    towns: Annotated[Details, Field(default_factory=list)]
-    phones: Annotated[Details, Field(default_factory=list)]
-    streets: Annotated[
-        Details,
-        Field(default_factory=list, description="Street and number, without the town"),
-    ]
+    names: Details = Field(
+        default_factory=list, description="Company name first, then other names"
+    )
+    towns: Details = Field(default_factory=list)
+    phones: Details = Field(default_factory=list)
+    streets: Details = Field(
+        default_factory=list, description="Street and number, without the town"
+    )
     line_of_business: Annotated[
         Detail | None,
         Field(description="Copied from the page in a few words, for example bearings"),
     ] = None
-    people: Annotated[
-        Details,
-        Field(default_factory=list, description="Names of owners or managers"),
-    ]
+    people: Details = Field(
+        default_factory=list, description="Names of owners or managers"
+    )
 
 
 class PageNote(LLMContract):
@@ -92,9 +89,7 @@ class PageNote(LLMContract):
     phone: Detail | None = None
     address: Detail | None = None
     website: Detail | None = None
-    people: Annotated[
-        list[Detail], Field(max_length=MAX_OPEN_LINKS, default_factory=list)
-    ]
+    people: list[Detail] = Field(max_length=5, default_factory=list)
     line_of_business: Detail | None = None
     business: Literal["same", "different", "unclear"]
 
@@ -108,60 +103,61 @@ class FoundFact(LLMContract):
         Annotated[str, StringConstraints(max_length=MAX_PAGE_DATE_CHARS)] | None,
         Field(description="The page's own date, exactly as written there, or null"),
     ] = None
-    contradicts: Annotated[
-        list[Annotated[int, Field(ge=1, le=999)]],
+    contradicts: list[Annotated[int, Field(ge=1, le=999)]] = Field(
+        max_length=10,
+        default_factory=list,
+        description="Numbers of accepted facts this one contradicts",
+    )
+
+
+class Move(LLMContract):
+    """
+    What to do next. One flat shape on purpose: not every provider accepts a tool
+    schema that is a choice between several objects.
+    """
+
+    kind: Annotated[
+        Literal["open", "search", "list_site", "finish"],
         Field(
-            max_length=10,
-            default_factory=list,
-            description="Numbers of accepted facts this one contradicts",
+            description="open needs links; search needs piece, words and depth; "
+            "list_site and finish need nothing else"
         ),
     ]
-
-
-class OpenMove(LLMContract):
-    kind: Literal["open"]
-    links: Annotated[
-        list[Annotated[int, Field(ge=1, le=999)]],
-        Field(min_length=1, max_length=MAX_OPEN_LINKS),
-    ]
-
-
-class SearchMove(LLMContract):
-    kind: Literal["search"]
-    piece: ResearchPiece
+    links: list[Annotated[int, Field(ge=1, le=999)]] = Field(
+        max_length=MAX_OPEN_LINKS,
+        default_factory=list,
+        description="Numbers of listed links to open",
+    )
+    piece: ResearchPiece | None = None
     # Longer words are refused by the loop, which tells the agent why; the schema
     # only stops an absurd answer.
-    words: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
-    ]
-    depth: SearchDepth
+    words: (
+        Annotated[
+            str,
+            StringConstraints(strip_whitespace=True, min_length=1, max_length=1000),
+        ]
+        | None
+    ) = None
+    depth: SearchDepth | None = None
 
-
-class ListSiteMove(LLMContract):
-    kind: Literal["list_site"]
-
-
-class FinishMove(LLMContract):
-    kind: Literal["finish"]
-
-
-type Move = Annotated[
-    OpenMove | SearchMove | ListSiteMove | FinishMove, Field(discriminator="kind")
-]
+    @model_validator(mode="after")
+    def has_what_its_kind_needs(self) -> Self:
+        if self.kind == "open" and not self.links:
+            raise ValueError("open needs at least one link number")
+        if self.kind == "search" and None in (self.piece, self.words, self.depth):
+            raise ValueError("search needs piece, words and depth")
+        return self
 
 
 class ResearchTurn(LLMContract):
     card: CompanyCard
-    page_notes: Annotated[
-        list[PageNote], Field(max_length=MAX_NOTES_PER_TURN, default_factory=list)
-    ]
-    facts: Annotated[
-        list[FoundFact], Field(max_length=MAX_FACTS_PER_TURN, default_factory=list)
-    ]
-    not_found: Annotated[
-        list[ResearchPiece],
-        Field(max_length=len(RESEARCH_PIECES), default_factory=list),
-    ]
+    page_notes: list[PageNote] = Field(
+        max_length=MAX_NOTES_PER_TURN, default_factory=list
+    )
+    facts: list[FoundFact] = Field(max_length=MAX_FACTS_PER_TURN, default_factory=list)
+    not_found: list[ResearchPiece] = Field(
+        max_length=len(RESEARCH_PIECES), default_factory=list
+    )
     move: Move
 
 
@@ -265,11 +261,8 @@ __all__ = [
     "CompanyCard",
     "FactChecks",
     "FactVerdict",
-    "FinishMove",
     "FoundFact",
-    "ListSiteMove",
     "Move",
-    "OpenMove",
     "OpenedDomain",
     "PageNote",
     "ResearchFact",
@@ -278,6 +271,5 @@ __all__ = [
     "ResearchTokens",
     "ResearchTurn",
     "ResearchedPiece",
-    "SearchMove",
     "TokenCount",
 ]

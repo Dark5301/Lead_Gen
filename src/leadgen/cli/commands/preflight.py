@@ -43,6 +43,7 @@ from leadgen.config.settings import (
     LLMConfig,
     Settings,
     embedding_host,
+    research_llm,
 )
 from leadgen.domain.errors import DomainError, UpstreamError
 from leadgen.services.vector_admin import check_provenance, expected_provenance
@@ -168,7 +169,14 @@ async def _check_retry(cfg: LLMConfig) -> None:
 
 
 async def _chat(settings: Settings) -> str:
-    cfg = settings.llm
+    return await _check_model(settings.llm)
+
+
+async def _research_chat(settings: Settings) -> str:
+    return await _check_model(research_llm(settings))
+
+
+async def _check_model(cfg: LLMConfig) -> str:
     provider, _, name = cfg.model.partition(":")
     if provider != "openai":
         raise ValueError("unsupported LLM provider")
@@ -263,6 +271,12 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
             out("skip  chat: --skip-chat")
             continue
         passed = await _run_check(name, check, settings) and passed
+        # Another model on the same key: it may be missing from the plan, or answer
+        # differently, so it is proven the same way (LG-020).
+        if name == "chat" and research_llm(settings) != settings.llm:
+            passed = (
+                await _run_check("chat (research)", _research_chat, settings) and passed
+            )
     return EXIT_OK if passed else EXIT_FAILED
 
 

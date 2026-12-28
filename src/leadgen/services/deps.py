@@ -18,6 +18,10 @@ from leadgen.agents.discovery_filter import (
     DiscoveryFilterDeps,
     build_discovery_filter_agent,
 )
+from leadgen.agents.fact_check import (
+    FACT_CHECK_PROMPT_VERSION,
+    build_fact_check_agent,
+)
 from leadgen.agents.models import build_chat_model
 from leadgen.agents.prompts import load_prompt
 from leadgen.agents.qualification import (
@@ -26,6 +30,7 @@ from leadgen.agents.qualification import (
     build_qualification_agent_v3,
     build_qualification_agent_v5,
 )
+from leadgen.agents.research import RESEARCH_PROMPT_VERSION, build_research_agent
 from leadgen.agents.site_people import (
     SITE_PEOPLE_PROMPT_VERSION,
     SitePeopleDeps,
@@ -40,18 +45,25 @@ from leadgen.clients.qdrant import (
     build_vector_store,
 )
 from leadgen.clients.redis import build_redis_client
-from leadgen.clients.tavily import ExtractResult, SearchResult, build_tavily_client
-from leadgen.config.settings import Settings
+from leadgen.clients.tavily import (
+    ExtractResult,
+    MappedUrls,
+    SearchResult,
+    build_tavily_client,
+)
+from leadgen.config.settings import Settings, research_llm
 from leadgen.db.engine import build_engine, build_session_factory
 from leadgen.domain.contacts import ContactVerificationStatus
 from leadgen.domain.personas import PersonaSpec
 from leadgen.domain.research import (
     ExtractDepth,
     SearchDepth,
+    billed,
     extract_credits,
     map_credits,
     search_credits,
 )
+from leadgen.domain.research_schemas import FactChecks, ResearchTurn
 from leadgen.domain.schemas import (
     CompanyQualification,
     CompanyQualificationV2Output,
@@ -64,6 +76,7 @@ from leadgen.domain.schemas import (
     SitePeopleOutput,
 )
 from leadgen.services.budget import BudgetGuard
+from leadgen.services.robots import RobotsGate
 from leadgen.services.vector_admin import expected_provenance, verify_provenance
 from leadgen.utils.domains import warm_psl
 
@@ -146,12 +159,22 @@ class EmailVerifier(Protocol):
     async def aclose(self) -> None: ...
 
 
+def billed_map(urls: Sequence[str]) -> int:
+    reported = urls.credits if isinstance(urls, MappedUrls) else None
+    return billed(map_credits(len(urls)), reported)
+
+
+def billed_extract(result: ExtractResult) -> int:
+    return billed(extract_credits(result.succeeded), result.credits)
+
+
 class MeteredTavilyClient:
     """
     Counts the Tavily credits of every call against the daily budget (LG-016).
 
     A search is counted before the call, because a failed one may still be
-    billed. Map and Extract are billed by result, so they are counted after.
+    billed. Map and Extract are billed by result, so they are counted after. When
+    Tavily reports more than our rule, its figure counts (LG-020).
     """
 
     def __init__(self, inner: SearchClient, budget: BudgetGuard) -> None:
@@ -166,10 +189,14 @@ class MeteredTavilyClient:
         raw: bool,
         include_domains: Sequence[NormalizedDomain] = (),
     ) -> SearchResult:
-        await self._budget.record("tavily", search_credits(depth))
-        return await self._inner.search(
+        rule = search_credits(depth)
+        await self._budget.record("tavily", rule)
+        result = await self._inner.search(
             query, depth=depth, raw=raw, include_domains=include_domains
         )
+        if (more := billed(rule, result.credits) - rule) > 0:
+            await self._budget.record("tavily", more)
+        return result
 
     async def map(
         self,
@@ -191,7 +218,7 @@ class MeteredTavilyClient:
             timeout_s=timeout_s,
             allow_external=allow_external,
         )
-        await self._budget.record("tavily", map_credits(len(urls)))
+        await self._budget.record("tavily", billed_map(urls))
         return urls
 
     async def extract(
@@ -202,7 +229,7 @@ class MeteredTavilyClient:
         depth: ExtractDepth = "basic",
     ) -> ExtractResult:
         result = await self._inner.extract(urls, timeout_s=timeout_s, depth=depth)
-        await self._budget.record("tavily", extract_credits(result.succeeded))
+        await self._budget.record("tavily", billed_extract(result))
         return result
 
     async def aclose(self) -> None:
@@ -236,6 +263,18 @@ class QualifierV5:
     agent: Agent[QualificationDeps, CompanyQualificationV5Output]
 
 
+@dataclass(frozen=True, slots=True)
+class Researcher:
+    """What ``research.mode=agent`` needs on top of the rest (LG-020)."""
+
+    agent: Agent[None, ResearchTurn]
+    # Maybe another model than the one that scores: research.model.
+    model: Model
+    # The fact check runs on llm.model.
+    checker: Agent[None, FactChecks]
+    robots: RobotsGate
+
+
 type Qualifier = QualifierV1 | QualifierV2 | QualifierV3 | QualifierV5
 
 
@@ -261,6 +300,8 @@ class PipelineDeps:
     discovery_filter_agent: Agent[DiscoveryFilterDeps, DiscoveryFilterOutput] | None = (
         None
     )
+    # Set in agent mode only (LG-020).
+    researcher: Researcher | None = None
     _closer: AsyncExitStack = field(default_factory=AsyncExitStack, repr=False)
 
 
@@ -286,6 +327,16 @@ async def build_pipeline_deps(
     site_people_prompt = load_prompt("site_people", SITE_PEOPLE_PROMPT_VERSION)
     discovery_filter_prompt = load_prompt(
         "discovery_filter", DISCOVERY_FILTER_PROMPT_VERSION
+    )
+
+    # Before any client is opened, like the others, but only when they are used.
+    agent_prompts = (
+        (
+            load_prompt("research", RESEARCH_PROMPT_VERSION),
+            load_prompt("fact_check", FACT_CHECK_PROMPT_VERSION),
+        )
+        if settings.research.mode == "agent"
+        else None
     )
 
     async with AsyncExitStack() as stack:
@@ -366,6 +417,21 @@ async def build_pipeline_deps(
             settings.llm, discovery_filter_prompt
         )
         llm_semaphore = asyncio.Semaphore(settings.llm.max_concurrency)
+        researcher: Researcher | None = None
+        # Settings refuse agent mode without the probe.
+        if agent_prompts is not None and host_probe is not None:
+            research_prompt, fact_check_prompt = agent_prompts
+            research_cfg = research_llm(settings)
+            researcher = Researcher(
+                agent=build_research_agent(research_cfg, research_prompt),
+                model=(
+                    model
+                    if research_cfg == settings.llm
+                    else build_chat_model(research_cfg)
+                ),
+                checker=build_fact_check_agent(settings.llm, fact_check_prompt),
+                robots=RobotsGate(host_probe),
+            )
 
         closer = stack.pop_all()
 
@@ -386,6 +452,7 @@ async def build_pipeline_deps(
             email_verifier=email_verifier,
             site_people_agent=site_people_agent,
             discovery_filter_agent=discovery_filter_agent,
+            researcher=researcher,
             _closer=closer,
         )
 

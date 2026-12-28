@@ -53,6 +53,13 @@ _SHA256 = {
     "site_people_v1.md": (
         "451e333294d6b3b00a5130a8419f6aed57bce53b1dfe3053e968bbe0f1b47d3f"
     ),
+    # LG-020: the research agent and its fact check.
+    "research_v1.md": (
+        "792d83393797b52cb6a8b35ea3f9cac2de40514bd3c1aef49eb644601465a87d"
+    ),
+    "fact_check_v1.md": (
+        "98dca1a268d157b393f953ee78802882cd042b037d7a95309d25a81508b860e6"
+    ),
 }
 
 

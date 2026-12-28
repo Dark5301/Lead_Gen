@@ -11,6 +11,10 @@ never followed. Network trouble is "unreachable", which callers treat as
 fail-open. The three URLs tried (https apex, https www, http apex) are
 fallbacks, each tried once; Taskiq stays the only retry layer.
 
+The same client reads robots.txt files (LG-020), with the same address check at
+every hop. Those alone follow a redirect to another site, as RFC 9309 says. Their
+text goes to ``utils.robots`` only: never to a model or a log.
+
 Residual risk, accepted: DNS rebinding between the address check and the
 connection. The probe only sends GETs.
 """
@@ -19,8 +23,9 @@ import asyncio
 import contextlib
 import ipaddress
 import socket
+import zlib
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Final, Literal
 from urllib.parse import urljoin, urlsplit
 
@@ -38,6 +43,9 @@ ProbeKind = Literal["ok", "redirected", "unresolvable", "unsafe", "unreachable"]
 _USER_AGENT: Final[str] = "Mozilla/5.0 (compatible; leadgen-probe/1.0)"
 _IDENTITY_ENCODINGS: Final[frozenset[str]] = frozenset({"", "identity"})
 _ALLOWED_PORTS: Final[frozenset[int]] = frozenset({80, 443})
+_DEFLATE_ENCODINGS: Final[frozenset[str]] = frozenset({"gzip", "x-gzip", "deflate"})
+# zlib finds out by itself whether the data has a gzip or a zlib header.
+_ANY_ZLIB_HEADER: Final[int] = zlib.MAX_WBITS | 32
 _REDIRECT_STATUS: Final[frozenset[int]] = frozenset({301, 302, 303, 307, 308})
 
 
@@ -49,6 +57,17 @@ class ProbeResult:
     body: str  # at most the configured limit, decoded; "" unless "ok"
     hops: int  # redirect responses seen
     final_url: str | None = None  # set for "ok": the URL that served the body
+
+
+RobotsKind = Literal["rules", "no_rules", "no_answer", "unresolvable", "unsafe"]
+
+
+@dataclass(frozen=True, slots=True)
+class RobotsAnswer:
+    """What a host said when asked for its robots.txt."""
+
+    kind: RobotsKind
+    text: str = field(default="", repr=False)  # only for "rules"
 
 
 def _result(kind: ProbeKind, hops: int = 0) -> ProbeResult:
@@ -73,6 +92,9 @@ class HostProbe:
     DEFAULT_BODY_BYTES: Final = 1_048_576
     # The part of the total time kept back, so a slow body cannot use it all up.
     BODY_MARGIN_S: Final = 1.0
+    # For all the addresses tried for one robots.txt, together.
+    ROBOTS_TIMEOUT_S: Final = 20.0
+    ROBOTS_MAX_BYTES: Final = 500 * 1024
 
     def __init__(
         self,
@@ -114,6 +136,87 @@ class HostProbe:
         if all(outcome.kind == "unresolvable" for outcome in outcomes):
             return _result("unresolvable")
         return _result("unreachable")
+
+    async def robots(self, host: str) -> RobotsAnswer:
+        """
+        The robots.txt of ``host``. Never raises for network trouble.
+
+        A company's domain is tried at the same three addresses as its homepage,
+        any other host over https and http. The first real answer counts.
+        """
+        starts: tuple[str, ...]
+        if normalize_domain(host) == host:
+            starts = (f"https://{host}", f"https://www.{host}", f"http://{host}")
+        else:
+            starts = (f"https://{host}", f"http://{host}")
+        kinds: list[RobotsKind] = []
+        try:
+            async with asyncio.timeout(self.ROBOTS_TIMEOUT_S):
+                for start in starts:
+                    answer = await self._robots_at(f"{start}/robots.txt")
+                    if answer.kind in ("rules", "no_rules", "unsafe"):
+                        return answer
+                    kinds.append(answer.kind)
+        except TimeoutError:
+            return RobotsAnswer("no_answer")
+        if all(kind == "unresolvable" for kind in kinds):
+            return RobotsAnswer("unresolvable")
+        return RobotsAnswer("no_answer")
+
+    async def _robots_at(self, url: str) -> RobotsAnswer:
+        for _ in range(self.MAX_HOPS + 1):
+            checked = await self._check_target(url)
+            if checked is not None:
+                match checked.kind:
+                    case "unresolvable" | "unsafe":
+                        return RobotsAnswer(checked.kind)
+                    case _:
+                        return RobotsAnswer("no_answer")
+            try:
+                async with self._client.stream("GET", url) as response:
+                    status = response.status_code
+                    location = response.headers.get("location")
+                    if status in _REDIRECT_STATUS and location:
+                        url = urljoin(url, location)
+                        continue
+                    if 200 <= status < 300:
+                        text = await self._read_robots(response)
+                        if text is None:
+                            return RobotsAnswer("no_answer")
+                        return RobotsAnswer("rules", text)
+                    # RFC 9309: "unavailable" (4xx) means there are no rules,
+                    # "unreachable" (5xx) means nothing may be read for now.
+                    if status < 500:
+                        return RobotsAnswer("no_rules")
+                    return RobotsAnswer("no_answer")
+            except httpx.HTTPError, httpx.InvalidURL, ValueError:
+                return RobotsAnswer("no_answer")
+        # RFC 9309: after five redirects the file counts as unavailable.
+        return RobotsAnswer("no_rules")
+
+    async def _read_robots(self, response: httpx.Response) -> str | None:
+        """
+        The start of the file, or None when it cannot be read.
+
+        Raw bytes, as for a page: a compressed file is opened here, up to the same
+        limit. An unread file must not look like one without rules.
+        """
+        limit = self.ROBOTS_MAX_BYTES
+        body = bytearray()
+        async for chunk in response.aiter_raw():
+            body += chunk
+            if len(body) >= limit:
+                break
+        data = bytes(body[:limit])
+        encoding = response.headers.get("content-encoding", "").strip().lower()
+        if encoding in _DEFLATE_ENCODINGS:
+            try:
+                data = zlib.decompressobj(_ANY_ZLIB_HEADER).decompress(data, limit)
+            except zlib.error:
+                return None
+        elif encoding not in _IDENTITY_ENCODINGS:
+            return None
+        return data.decode("utf-8", errors="replace")
 
     async def _follow(
         self, start: str, domain: NormalizedDomain, body_deadline: float
@@ -245,5 +348,7 @@ __all__ = [
     "ProbeKind",
     "ProbeResult",
     "Resolver",
+    "RobotsAnswer",
+    "RobotsKind",
     "build_host_probe",
 ]

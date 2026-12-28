@@ -29,6 +29,7 @@ from leadgen.config.settings import (
     QdrantConfig,
     QualificationConfig,
     RedisConfig,
+    ResearchConfig,
     Settings,
     TavilyConfig,
 )
@@ -65,6 +66,7 @@ def _settings(
     *,
     llm: LLMConfig | None = None,
     qualification: QualificationConfig | None = None,
+    research: ResearchConfig | None = None,
 ) -> Settings:
     return Settings(
         _env_file=None,
@@ -77,6 +79,7 @@ def _settings(
             url=HttpUrl("http://localhost:6333"), api_key=SecretStr("q-test")
         ),
         qualification=qualification or QualificationConfig(),
+        research=research or ResearchConfig(),
     )
 
 
@@ -210,6 +213,27 @@ async def test_each_prompt_version_gets_its_qualifier(
         assert deps.site_people_agent is not None
         # LG-017-F1: and the discovery filter.
         assert deps.discovery_filter_agent is not None
+        # LG-020: nothing of the research agent exists in pages mode.
+        assert deps.researcher is None
+    finally:
+        await close_pipeline_deps(deps)
+
+
+@pytest.mark.parametrize("model", [None, "openai:gpt-4o"])
+async def test_agent_mode_wires_the_research_agent(
+    prompts_loaded: list[tuple[str, str]], model: str | None
+) -> None:
+    deps = await build_pipeline_deps(
+        _settings(
+            qualification=QualificationConfig(prompt_version="v5"),
+            research=ResearchConfig(mode="agent", model=model),
+        )
+    )
+    try:
+        assert prompts_loaded[-2:] == [("research", "v1"), ("fact_check", "v1")]
+        assert deps.researcher is not None
+        # The scoring model is shared unless research.model names another one.
+        assert (deps.researcher.model is deps.model) is (model is None)
     finally:
         await close_pipeline_deps(deps)
 

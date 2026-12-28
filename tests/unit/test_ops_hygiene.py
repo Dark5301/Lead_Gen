@@ -10,6 +10,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SRC = _REPO_ROOT / "src" / "leadgen"
 _FILES = sorted(_SRC.rglob("*.py"))
 _HUNTER = _SRC / "clients" / "contacts" / "hunter.py"
+_TAVILY = _SRC / "clients" / "tavily.py"
 _REQUEST_METHODS = frozenset(
     {"get", "post", "put", "patch", "delete", "head", "request", "send", "stream"}
 )
@@ -73,7 +74,8 @@ def test_secrets_are_unwrapped_only_at_the_allowed_places() -> None:
     assert seen == set(_SECRET_ALLOWLIST)
 
 
-def test_http_requests_are_made_only_inside_the_hunter_get() -> None:
+def test_http_requests_are_made_only_by_hunter_and_the_tavily_usage_call() -> None:
+    """The host probe streams through its own client; see test_probe."""
     sites: list[tuple[str, str | None]] = []
     for path in _FILES:
         for owner, node in _functions_with_nodes(_tree(path)):
@@ -84,12 +86,20 @@ def test_http_requests_are_made_only_inside_the_hunter_get() -> None:
             ):
                 continue
             target = ast.unparse(node.func.value)
-            if target == "httpx" or (path == _HUNTER and target == "self._client"):
+            if (
+                target == "httpx"
+                or (path == _HUNTER and target == "self._client")
+                or (path == _TAVILY and target == "self._account")
+            ):
                 sites.append((_relative(path), owner))
-    assert sites == [("clients/contacts/hunter.py", "_get")]
+    assert sites == [
+        ("clients/contacts/hunter.py", "_get"),
+        # LG-020: GET /usage, which the SDK has no call for.
+        ("clients/tavily.py", "credits_left"),
+    ]
 
 
-def test_only_hunter_and_the_host_probe_build_an_http_client() -> None:
+def test_only_three_clients_build_an_http_client() -> None:
     builders = {
         _relative(path)
         for path in _FILES
@@ -97,7 +107,11 @@ def test_only_hunter_and_the_host_probe_build_an_http_client() -> None:
         if isinstance(node, ast.Call)
         and ast.unparse(node.func) in {"httpx.AsyncClient", "httpx.Client"}
     }
-    assert builders == {"clients/contacts/hunter.py", "clients/probe.py"}
+    assert builders == {
+        "clients/contacts/hunter.py",
+        "clients/probe.py",
+        "clients/tavily.py",
+    }
 
 
 def test_openai_instrumentation_is_gated_on_content_capture() -> None:

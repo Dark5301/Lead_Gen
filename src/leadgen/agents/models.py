@@ -111,8 +111,11 @@ def model_settings(cfg: LLMConfig, *, max_output_tokens: int) -> ModelSettings:
     return settings
 
 
-def usage_limits(cfg: LLMConfig, *, total_tokens: int) -> UsageLimits:
-    request_limit = 1 + cfg.agent_retries
+def usage_limits(
+    cfg: LLMConfig, *, total_tokens: int, retries: int | None = None
+) -> UsageLimits:
+    """``retries`` is for an agent that is not built with ``cfg.agent_retries``."""
+    request_limit = 1 + (cfg.agent_retries if retries is None else retries)
     # Every request may spend the whole headroom on hidden reasoning.
     total_tokens += request_limit * reasoning_headroom(cfg.model)
     return UsageLimits(request_limit=request_limit, total_tokens_limit=total_tokens)

@@ -361,6 +361,7 @@ async def test_map_sends_its_limits_and_returns_urls() -> None:
             "exclude_paths": ["/login"],
             "allow_external": False,
             "timeout": 30.0,
+            "include_usage": True,
         }
     ]
 
