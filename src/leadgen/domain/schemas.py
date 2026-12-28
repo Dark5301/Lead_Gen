@@ -30,8 +30,14 @@ from leadgen.domain.contacts import (
     ContactSeniority,
     ContactVerificationStatus,
 )
-from leadgen.domain.enums import LeadStatus, RunStatus
+from leadgen.domain.enums import LeadStatus, ResearchStatus, RunStatus
 from leadgen.domain.quotes import select_display_quotes
+from leadgen.domain.research import (
+    PieceState,
+    ResearchMode,
+    ResearchPiece,
+    ResearchTrigger,
+)
 
 MAX_DISCOVERY_QUERIES: Final[int] = 5
 # One drop per candidate at most: a round has 5 queries of 5 results (LG-017-F1).
@@ -1451,6 +1457,11 @@ class StatedSizeQuote(ApiResponse):
     url: SourceUrl
 
 
+# Why a lead FAILED, as far as the operator can act on it: a site that refuses us has
+# to be looked at by hand (LG-020).
+type FailureKind = Literal["site_refused", "other"]
+
+
 class LeadRead(ApiResponse):
     """
     A standardized business card summarizing a single company lead.
@@ -1466,6 +1477,8 @@ class LeadRead(ApiResponse):
     updated_at: AwareDatetime
     indexed_at: AwareDatetime | None
     contacts_status: ContactSearchStatus
+    # "Research again" (LG-020); the lead's own status stays while it runs.
+    research_status: ResearchStatus
 
     # Worked out on read by services.leads (LG-017), so they are not columns. All
     # null for a lead judged by prompt v1 to v4, which is not the same as "unknown".
@@ -1476,6 +1489,8 @@ class LeadRead(ApiResponse):
     # Empty when the lead passed.
     rejection_reasons: list[RejectionReason] | None = None
     possible_duplicate_of: PossibleDuplicate | None = None
+    # Null unless the lead is FAILED.
+    failure_kind: FailureKind | None = None
 
     @field_validator("qualification")
     @classmethod
@@ -1499,6 +1514,42 @@ def _keep_last_errors(v: object) -> object:
     return v
 
 
+class ResearchFactRead(ApiResponse):
+    """One checked fact with the words that prove it."""
+
+    claim: str
+    quote: str
+    url: SourceUrl
+    own_site: bool
+    # As exact as the page is: 2024-03-05, 2024-03 or 2024.
+    date: str | None
+    estimate: bool
+    old: bool
+
+
+class ResearchPieceRead(ApiResponse):
+    piece: ResearchPiece
+    state: PieceState
+    facts: list[ResearchFactRead]
+
+
+class LeadResearchRead(ApiResponse):
+    """The latest finished research of a lead."""
+
+    created_at: AwareDatetime
+    trigger: ResearchTrigger
+    mode: ResearchMode
+    # In the order of the checklist; empty for a research without the agent.
+    pieces: list[ResearchPieceRead]
+    credits_used: int | None
+    # It did not end by itself, so doing it again may find more.
+    cut_short: bool
+    status_before: LeadStatus
+    score_before: int | None
+    status_after: LeadStatus
+    score_after: int | None
+
+
 class LeadDetail(LeadRead):
     """
     A full dossier for a single lead, including attempt history and recent errors.
@@ -1514,6 +1565,11 @@ class LeadDetail(LeadRead):
 
     stated_employees_quote: StatedSizeQuote | None = None
     stated_locations_quote: StatedSizeQuote | None = None
+
+    # Null for a lead that was never researched by the agent or again.
+    research: LeadResearchRead | None = None
+    # Why the last "Research again" gave no result.
+    research_error_type: str | None = None
 
 
 class ContactCandidate(InternalContract):
@@ -1730,6 +1786,34 @@ class ContactRequestResponse(ApiResponse):
     contacts_status: ContactSearchStatus
 
 
+class ResearchAgainResponse(ApiResponse):
+    """
+    The receipt for an operator's request to research a lead again.
+    """
+
+    lead_id: uuid.UUID
+    research_status: ResearchStatus
+
+
+class ResearchAgainItem(ApiResponse):
+    id: uuid.UUID
+    domain: NormalizedDomain
+    research_status: ResearchStatus
+
+
+class ResearchAgainQueue(ApiResponse):
+    """
+    Every lead that is being researched again, and what one more may cost.
+    """
+
+    limit: int
+    # The most Tavily credits one lead can use.
+    max_credits: int
+    # Too few are left today, so waiting leads start after the reset.
+    credits_short: bool
+    items: list[ResearchAgainItem]
+
+
 class BudgetUsage(ApiResponse):
     """
     Today's usage of one daily budget meter.
@@ -1861,6 +1945,7 @@ __all__ = [
     "DropReason",
     "E164Phone",
     "ErrorLogEntry",
+    "FailureKind",
     "InternalContract",
     "LLMContract",
     "LeadCounts",
@@ -1868,6 +1953,7 @@ __all__ = [
     "LeadExportParams",
     "LeadListParams",
     "LeadRead",
+    "LeadResearchRead",
     "LeadSearchParams",
     "LinkedInUrl",
     "LongText",
@@ -1882,6 +1968,11 @@ __all__ = [
     "QuoteCitation",
     "QuoteText",
     "RejectionReason",
+    "ResearchAgainItem",
+    "ResearchAgainQueue",
+    "ResearchAgainResponse",
+    "ResearchFactRead",
+    "ResearchPieceRead",
     "RunCreateRequest",
     "RunCreateResponse",
     "RunListItem",

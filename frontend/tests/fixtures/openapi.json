@@ -338,6 +338,13 @@
         "title": "ErrorLogEntry",
         "type": "object"
       },
+      "FailureKind": {
+        "enum": [
+          "site_refused",
+          "other"
+        ],
+        "type": "string"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -451,6 +458,16 @@
             "title": "Error Logs",
             "type": "array"
           },
+          "failure_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FailureKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -529,6 +546,30 @@
               }
             ],
             "title": "Rejection Reasons"
+          },
+          "research": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LeadResearchRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "research_error_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Research Error Type"
+          },
+          "research_status": {
+            "$ref": "#/components/schemas/ResearchStatus"
           },
           "run_id": {
             "anyOf": [
@@ -614,6 +655,7 @@
           "updated_at",
           "indexed_at",
           "contacts_status",
+          "research_status",
           "attempt_count",
           "prompt_version",
           "model_name",
@@ -663,6 +705,16 @@
             "pattern": "^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9-]{2,63}$",
             "title": "Domain",
             "type": "string"
+          },
+          "failure_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FailureKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "id": {
             "format": "uuid",
@@ -714,6 +766,9 @@
               }
             ],
             "title": "Rejection Reasons"
+          },
+          "research_status": {
+            "$ref": "#/components/schemas/ResearchStatus"
           },
           "run_id": {
             "anyOf": [
@@ -778,9 +833,91 @@
           "created_at",
           "updated_at",
           "indexed_at",
-          "contacts_status"
+          "contacts_status",
+          "research_status"
         ],
         "title": "LeadRead",
+        "type": "object"
+      },
+      "LeadResearchRead": {
+        "additionalProperties": false,
+        "description": "The latest finished research of a lead.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "credits_used": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credits Used"
+          },
+          "cut_short": {
+            "title": "Cut Short",
+            "type": "boolean"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ResearchMode"
+          },
+          "pieces": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchPieceRead"
+            },
+            "title": "Pieces",
+            "type": "array"
+          },
+          "score_after": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score After"
+          },
+          "score_before": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score Before"
+          },
+          "status_after": {
+            "$ref": "#/components/schemas/LeadStatus"
+          },
+          "status_before": {
+            "$ref": "#/components/schemas/LeadStatus"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/ResearchTrigger"
+          }
+        },
+        "required": [
+          "created_at",
+          "trigger",
+          "mode",
+          "pieces",
+          "credits_used",
+          "cut_short",
+          "status_before",
+          "score_before",
+          "status_after",
+          "score_after"
+        ],
+        "title": "LeadResearchRead",
         "type": "object"
       },
       "LeadStatus": {
@@ -856,6 +993,15 @@
         ],
         "title": "Page[RunListItem]",
         "type": "object"
+      },
+      "PieceState": {
+        "enum": [
+          "found_own_site",
+          "found_outside",
+          "conflicting",
+          "not_found"
+        ],
+        "type": "string"
       },
       "PossibleDuplicate": {
         "additionalProperties": false,
@@ -959,6 +1105,202 @@
           "no_manual_work",
           "low_score",
           "few_own_quotes"
+        ],
+        "type": "string"
+      },
+      "ResearchAgainItem": {
+        "additionalProperties": false,
+        "properties": {
+          "domain": {
+            "maxLength": 253,
+            "minLength": 4,
+            "pattern": "^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9-]{2,63}$",
+            "title": "Domain",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "research_status": {
+            "$ref": "#/components/schemas/ResearchStatus"
+          }
+        },
+        "required": [
+          "id",
+          "domain",
+          "research_status"
+        ],
+        "title": "ResearchAgainItem",
+        "type": "object"
+      },
+      "ResearchAgainQueue": {
+        "additionalProperties": false,
+        "description": "Every lead that is being researched again, and what one more may cost.",
+        "properties": {
+          "credits_short": {
+            "title": "Credits Short",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchAgainItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "max_credits": {
+            "title": "Max Credits",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "limit",
+          "max_credits",
+          "credits_short",
+          "items"
+        ],
+        "title": "ResearchAgainQueue",
+        "type": "object"
+      },
+      "ResearchAgainResponse": {
+        "additionalProperties": false,
+        "description": "The receipt for an operator's request to research a lead again.",
+        "properties": {
+          "lead_id": {
+            "format": "uuid",
+            "title": "Lead Id",
+            "type": "string"
+          },
+          "research_status": {
+            "$ref": "#/components/schemas/ResearchStatus"
+          }
+        },
+        "required": [
+          "lead_id",
+          "research_status"
+        ],
+        "title": "ResearchAgainResponse",
+        "type": "object"
+      },
+      "ResearchFactRead": {
+        "additionalProperties": false,
+        "description": "One checked fact with the words that prove it.",
+        "properties": {
+          "claim": {
+            "title": "Claim",
+            "type": "string"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          },
+          "estimate": {
+            "title": "Estimate",
+            "type": "boolean"
+          },
+          "old": {
+            "title": "Old",
+            "type": "boolean"
+          },
+          "own_site": {
+            "title": "Own Site",
+            "type": "boolean"
+          },
+          "quote": {
+            "title": "Quote",
+            "type": "string"
+          },
+          "url": {
+            "maxLength": 2048,
+            "pattern": "^https?://",
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "claim",
+          "quote",
+          "url",
+          "own_site",
+          "date",
+          "estimate",
+          "old"
+        ],
+        "title": "ResearchFactRead",
+        "type": "object"
+      },
+      "ResearchMode": {
+        "enum": [
+          "pages",
+          "agent"
+        ],
+        "type": "string"
+      },
+      "ResearchPiece": {
+        "enum": [
+          "quoting_ordering",
+          "online_ordering",
+          "software",
+          "staff_locations",
+          "ownership",
+          "hiring",
+          "signs_of_change"
+        ],
+        "type": "string"
+      },
+      "ResearchPieceRead": {
+        "additionalProperties": false,
+        "properties": {
+          "facts": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchFactRead"
+            },
+            "title": "Facts",
+            "type": "array"
+          },
+          "piece": {
+            "$ref": "#/components/schemas/ResearchPiece"
+          },
+          "state": {
+            "$ref": "#/components/schemas/PieceState"
+          }
+        },
+        "required": [
+          "piece",
+          "state",
+          "facts"
+        ],
+        "title": "ResearchPieceRead",
+        "type": "object"
+      },
+      "ResearchStatus": {
+        "description": "Where \"Research again\" stands for one lead (LG-020). Not the lead's status.",
+        "enum": [
+          "IDLE",
+          "WAITING",
+          "RUNNING",
+          "FAILED"
+        ],
+        "title": "ResearchStatus",
+        "type": "string"
+      },
+      "ResearchTrigger": {
+        "enum": [
+          "run",
+          "again"
         ],
         "type": "string"
       },
@@ -2412,6 +2754,62 @@
         "summary": "Read Lead Detail"
       }
     },
+    "/v1/leads/{lead_id}/research-again": {
+      "post": {
+        "operationId": "research_again_route_v1_leads__lead_id__research_again_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lead_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Lead Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchAgainResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Research Again Route"
+      }
+    },
     "/v1/meta": {
       "get": {
         "operationId": "read_meta_v1_meta_get",
@@ -2456,6 +2854,53 @@
           }
         },
         "summary": "Read Meta"
+      }
+    },
+    "/v1/research-again": {
+      "get": {
+        "description": "The leads that are being researched again, and what one may cost.",
+        "operationId": "read_research_again_v1_research_again_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchAgainQueue"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read Research Again"
       }
     },
     "/v1/runs": {

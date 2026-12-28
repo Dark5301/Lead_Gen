@@ -99,6 +99,11 @@ async def index_lead(deps: PipelineDeps, lead_id: uuid.UUID) -> IndexOutcome:
     )
 
     async with session_scope(deps.session_factory) as session:
+        current = await LeadRepository(session).get_many([lead_id])
+        if not current or current[0].context_sha256 != lead.context_sha256:
+            # "Research again" replaced the result in the meantime; its own index task
+            # writes the new one.
+            return IndexOutcome(lead_id=lead_id, indexed=False, skipped=True)
         try:
             await LeadRepository(session).mark_indexed(
                 lead_id, qdrant_point_id=point_id

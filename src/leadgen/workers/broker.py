@@ -27,12 +27,14 @@ from leadgen.workers.names import (
     PURGE_CRON,
     PURGE_TIMEOUT_S,
     QUALIFY_TIMEOUT_S,
+    RESEARCH_AGAIN_TIMEOUT_S,
     SWEEP_TIMEOUT_S,
     TASK_CONTACTS,
     TASK_DISCOVER,
     TASK_INDEX,
     TASK_PURGE,
     TASK_QUALIFY,
+    TASK_RESEARCH_AGAIN,
     TASK_SWEEP,
     sweep_cron,
 )
@@ -42,6 +44,7 @@ from leadgen.workers.tasks.discovery import discover_run_task
 from leadgen.workers.tasks.indexing import index_lead_task
 from leadgen.workers.tasks.purge import purge_contacts_task
 from leadgen.workers.tasks.qualification import enrich_and_qualify_task
+from leadgen.workers.tasks.research_again import research_again_task
 from leadgen.workers.tasks.sweeper import sweep_stale
 
 # redis-py defaults to a 5 s socket timeout, shorter than a blocking XREADGROUP.
@@ -93,6 +96,13 @@ def register_tasks(broker: AsyncBroker, settings: Settings | None = None) -> Non
         retry_on_error=True,
         max_retries=cfg.worker.max_retries,
         timeout=QUALIFY_TIMEOUT_S,
+    )
+    broker.register_task(
+        research_again_task,
+        task_name=TASK_RESEARCH_AGAIN,
+        retry_on_error=True,
+        max_retries=cfg.worker.max_retries,
+        timeout=RESEARCH_AGAIN_TIMEOUT_S,
     )
     broker.register_task(
         index_lead_task,

@@ -17,6 +17,8 @@ _BFF_OPERATIONS = {
     ("/v1/leads/search", "get"),
     ("/v1/leads/export", "get"),
     ("/v1/leads/{lead_id}/detail", "get"),
+    ("/v1/leads/{lead_id}/research-again", "post"),
+    ("/v1/research-again", "get"),
     ("/v1/leads/{lead_id}/contacts", "get"),
     ("/v1/leads/{lead_id}/contacts/request", "post"),
     ("/v1/leads/{lead_id}/contacts/{contact_id}", "delete"),

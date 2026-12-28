@@ -9,6 +9,7 @@ from taskiq.kicker import AsyncKicker
 from leadgen.db.engine import session_scope
 from leadgen.db.repositories.contacts import ContactRepository
 from leadgen.db.repositories.leads import LeadRepository
+from leadgen.db.repositories.research import ResearchAgainRepository
 from leadgen.db.repositories.runs import RunRepository
 from leadgen.domain.contacts import ContactSearchStatus, hunter_search_credits
 from leadgen.domain.enums import LeadStatus, RunStatus
@@ -16,7 +17,13 @@ from leadgen.domain.schemas import MAX_ATTEMPT, ErrorLogEntry
 from leadgen.services.deps import PipelineDeps
 from leadgen.services.failures import fail_contacts, fail_lead
 from leadgen.workers.lifecycle import get_pipeline
-from leadgen.workers.names import TASK_CONTACTS, TASK_DISCOVER, TASK_INDEX, TASK_QUALIFY
+from leadgen.workers.names import (
+    TASK_CONTACTS,
+    TASK_DISCOVER,
+    TASK_INDEX,
+    TASK_QUALIFY,
+    TASK_RESEARCH_AGAIN,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -136,6 +143,41 @@ async def _sweep_contacts(
     )
 
 
+async def _sweep_research_again(
+    context: Context, pipeline: PipelineDeps, *, blocked: bool
+) -> None:
+    """
+    Recover leads that are researched again (LG-020).
+
+    One whose worker is lost waits again, or fails after too many attempts. Waiting
+    for credits is no attempt: nothing is started before they are back.
+    """
+    sweeper = pipeline.settings.sweeper
+    async with session_scope(pipeline.session_factory) as session:
+        repo = ResearchAgainRepository(session)
+        waiting, failed = await repo.recover_running(
+            older_than_s=sweeper.enriching_stale_s,
+            limit=sweeper.batch_size,
+            max_attempts=sweeper.max_enrich_attempts,
+        )
+        if not blocked:
+            waiting += await repo.claim_waiting(
+                older_than_s=sweeper.discovered_stale_s, limit=sweeper.batch_size
+            )
+    kicked = 0
+    if not blocked:
+        for lead_id in waiting:
+            if await _safe_kick(context.broker, TASK_RESEARCH_AGAIN, lead_id):
+                kicked += 1
+    if waiting or failed:
+        _logger.info(
+            "sweeper research_again waiting=%d kicked=%d failed=%d",
+            len(waiting),
+            kicked,
+            failed,
+        )
+
+
 async def sweep_stale(
     context: Annotated[Context, TaskiqDepends()],
     pipeline: Annotated[PipelineDeps, TaskiqDepends(get_pipeline)],
@@ -206,6 +248,8 @@ async def sweep_stale(
                 )
         elif await _safe_kick(context.broker, TASK_QUALIFY, lead_id):
             enriching_retried += 1
+
+    await _sweep_research_again(context, pipeline, blocked=research_blocked)
 
     async with session_scope(pipeline.session_factory) as session:
         stale_qualified = await LeadRepository(session).claim_stale(

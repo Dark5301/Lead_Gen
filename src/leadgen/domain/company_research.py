@@ -8,37 +8,20 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from types import MappingProxyType
-from typing import Final, Literal, get_args
+from typing import Final
 
+from leadgen.domain.research import (
+    RESEARCH_PIECES,
+    STOP_REASONS,
+    DomainResult,
+    PieceState,
+    ResearchMode,
+    ResearchPiece,
+    ResearchTrigger,
+    StopReason,
+)
 from leadgen.utils.page_dates import PageDate
 
-type ResearchMode = Literal["pages", "agent"]
-type ResearchTrigger = Literal["run", "again"]
-type ResearchPiece = Literal[
-    "quoting_ordering",
-    "online_ordering",
-    "software",
-    "staff_locations",
-    "ownership",
-    "hiring",
-    "signs_of_change",
-]
-type PieceState = Literal["found_own_site", "found_outside", "conflicting", "not_found"]
-type DomainResult = Literal["useful", "nothing_useful", "wrong_company", "unreadable"]
-type StopReason = Literal[
-    "settled",
-    "finished",
-    "no_credits",
-    "turn_limit",
-    "time",
-    "refused_moves",
-    "tavily_errors",
-    "model_error",
-    "interrupted",
-]
-
-RESEARCH_PIECES: Final[tuple[ResearchPiece, ...]] = get_args(ResearchPiece.__value__)
-STOP_REASONS: Final[tuple[StopReason, ...]] = get_args(StopReason.__value__)
 # The research did not end by itself: doing it again may find more.
 CUT_SHORT_REASONS: Final[frozenset[StopReason]] = frozenset(
     {"time", "model_error", "tavily_errors", "interrupted"}

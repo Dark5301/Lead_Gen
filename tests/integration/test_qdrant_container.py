@@ -199,6 +199,21 @@ async def test_upsert_then_search_round_trip(store: LeadVectorStore) -> None:
     assert hits[0].score == pytest.approx(1.0, abs=1e-3)
 
 
+async def test_a_deleted_lead_is_gone_and_deleting_again_is_fine(
+    store: LeadVectorStore,
+) -> None:
+    await store.upsert_lead(
+        domain="gone.com", vector=_vec(0), payload=_payload("gone.com")
+    )
+    before = await store.points_count()
+
+    await store.delete_lead("gone.com")
+    await store.delete_lead("gone.com")
+
+    assert await store.points_count() == before - 1
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_upserting_same_domain_overwrites(store: LeadVectorStore) -> None:
     await store.upsert_lead(
         domain="acme.com", vector=_vec(0), payload=_payload("acme.com")

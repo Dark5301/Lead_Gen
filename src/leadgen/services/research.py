@@ -218,6 +218,15 @@ def distinct(documents: Iterable[SourceDocument]) -> list[SourceDocument]:
     return list(found.values())
 
 
+def max_credits_per_company(cfg: ResearchConfig) -> int:
+    """The most Tavily credits ``research_company`` can cost."""
+    return (
+        map_credits(cfg.map_limit)
+        + extract_credits(cfg.max_pages)
+        + search_credits(FALLBACK_SEARCH_DEPTH)
+    )
+
+
 async def research_company(
     client: SearchClient,
     domain: NormalizedDomain,
@@ -286,6 +295,7 @@ __all__ = [
     "distinct",
     "extract_pages",
     "map_pages",
+    "max_credits_per_company",
     "read_homepage",
     "research_company",
 ]

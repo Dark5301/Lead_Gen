@@ -18,6 +18,7 @@ from leadgen.workers.kick import kick_contacts
 _CONFLICTS: Final[dict[str, str]] = {
     "disabled": "contacts disabled",
     "in_flight": "contacts search in progress",
+    "researching": "research in progress",
     "not_eligible": "lead not eligible",
 }
 

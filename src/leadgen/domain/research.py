@@ -8,6 +8,34 @@ type ExtractDepth = Literal["basic", "advanced"]
 type PageType = Literal[
     "quote", "ordering", "credit", "careers", "contact", "about", "integration"
 ]
+# What the research agent works on (LG-020); domain.company_research judges it.
+type ResearchMode = Literal["pages", "agent"]
+type ResearchTrigger = Literal["run", "again"]
+type ResearchPiece = Literal[
+    "quoting_ordering",
+    "online_ordering",
+    "software",
+    "staff_locations",
+    "ownership",
+    "hiring",
+    "signs_of_change",
+]
+type PieceState = Literal["found_own_site", "found_outside", "conflicting", "not_found"]
+type DomainResult = Literal["useful", "nothing_useful", "wrong_company", "unreadable"]
+type StopReason = Literal[
+    "settled",
+    "finished",
+    "no_credits",
+    "turn_limit",
+    "time",
+    "refused_moves",
+    "tavily_errors",
+    "model_error",
+    "interrupted",
+]
+
+RESEARCH_PIECES: Final[tuple[ResearchPiece, ...]] = get_args(ResearchPiece.__value__)
+STOP_REASONS: Final[tuple[StopReason, ...]] = get_args(StopReason.__value__)
 
 # In order of priority: the pages most likely to show manual work come first.
 PAGE_TYPES: Final[tuple[PageType, ...]] = get_args(PageType.__value__)
@@ -50,9 +78,17 @@ __all__ = [
     "FRICTION_PAGE_TYPES",
     "MAP_RESULTS_PER_CREDIT",
     "PAGE_TYPES",
+    "RESEARCH_PIECES",
+    "STOP_REASONS",
+    "DomainResult",
     "ExtractDepth",
     "PageType",
+    "PieceState",
+    "ResearchMode",
+    "ResearchPiece",
+    "ResearchTrigger",
     "SearchDepth",
+    "StopReason",
     "billed",
     "extract_credits",
     "map_credits",

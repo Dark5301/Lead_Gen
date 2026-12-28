@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from leadgen.domain.contacts import ContactSearchStatus
-from leadgen.domain.enums import LeadStatus
+from leadgen.domain.enums import LeadStatus, ResearchStatus
 from leadgen.domain.quotes import clean_quote_text, is_label_only, select_display_quotes
 from leadgen.domain.schemas import LeadRead, QualificationView
 from leadgen.utils.text import normalize_for_quote, quote_in_context
@@ -172,6 +172,7 @@ def test_a_hidden_pitch_does_not_change_the_cleaned_quotes() -> None:
             "updated_at": now,
             "indexed_at": None,
             "contacts_status": ContactSearchStatus.NOT_REQUESTED,
+            "research_status": ResearchStatus.IDLE,
         }
     )
 

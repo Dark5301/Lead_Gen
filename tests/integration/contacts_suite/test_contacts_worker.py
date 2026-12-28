@@ -16,6 +16,7 @@ from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import UpstreamError
 from leadgen.domain.schemas import CompanyQualification
 from leadgen.services import assessment as qualification_service
+from leadgen.services import evidence as evidence_service
 from leadgen.services.qualification import QualifyOutcome, enrich_and_qualify
 from leadgen.workers import names
 from leadgen.workers.exceptions import TerminalTaskError
@@ -375,10 +376,8 @@ def _patch_qualification(monkeypatch: pytest.MonkeyPatch, outcome: LeadStatus) -
             model_name="openai:gpt-test",
         )
 
-    monkeypatch.setattr(qualification_service, "research_company", _research)
-    monkeypatch.setattr(
-        qualification_service, "select_documents", lambda docs, **_k: docs
-    )
+    monkeypatch.setattr(evidence_service, "research_company", _research)
+    monkeypatch.setattr(evidence_service, "select_documents", lambda docs, **_k: docs)
     monkeypatch.setattr(
         qualification_service,
         "QualificationDeps",

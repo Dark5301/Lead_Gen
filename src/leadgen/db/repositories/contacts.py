@@ -35,7 +35,7 @@ from leadgen.domain.contacts import (
     ContactSearchStatus,
     can_transition_contact,
 )
-from leadgen.domain.enums import LeadStatus
+from leadgen.domain.enums import RESEARCH_IN_FLIGHT, LeadStatus
 from leadgen.domain.errors import InvalidTransitionError
 from leadgen.domain.schemas import ErrorLogEntry, VerifiedContact
 
@@ -49,7 +49,7 @@ _IN_FLIGHT: Final[tuple[ContactSearchStatus, ...]] = (
 )
 
 type OperatorRequestResult = Literal[
-    "requested", "reset", "in_flight", "not_eligible", "missing"
+    "requested", "reset", "in_flight", "researching", "not_eligible", "missing"
 ]
 
 
@@ -67,6 +67,14 @@ def _expired_clause(retention_days: int) -> TextClause:
     return text(
         "contacts.created_at < now() - make_interval(days => :retention_days)"
     ).bindparams(retention_days=retention_days)
+
+
+def _not_researched_again() -> ColumnElement[bool]:
+    """
+    A lead that is being researched again may stop qualifying, which would leave its
+    contact search stuck; so neither starts while the other is under way (LG-020).
+    """
+    return Lead.research_status.not_in(list(RESEARCH_IN_FLIGHT))
 
 
 def _require_transition(current: ContactSearchStatus, new: ContactSearchStatus) -> None:
@@ -158,6 +166,7 @@ class ContactRepository:
                     (ContactSearchStatus.NOT_REQUESTED, *OPERATOR_RESET_FROM)
                 ),
                 Lead.status.in_(_ELIGIBLE_LEAD_STATUSES),
+                _not_researched_again(),
             )
             .values(
                 contacts_status=ContactSearchStatus.PENDING,
@@ -177,12 +186,16 @@ class ContactRepository:
 
         row = (
             await self._session.execute(
-                select(Lead.status, Lead.contacts_status).where(Lead.id == lead_id)
+                select(Lead.status, Lead.contacts_status, Lead.research_status).where(
+                    Lead.id == lead_id
+                )
             )
         ).one_or_none()
         if row is None:
             return "missing"
-        status, contacts_status = row
+        status, contacts_status, research_status = row
+        if research_status in RESEARCH_IN_FLIGHT:
+            return "researching"
         if status in _ELIGIBLE_LEAD_STATUSES and contacts_status in _IN_FLIGHT:
             return "in_flight"
         return "not_eligible"
@@ -205,6 +218,7 @@ class ContactRepository:
                 Lead.contacts_status == ContactSearchStatus.NOT_REQUESTED,
                 Lead.status.in_(_ELIGIBLE_LEAD_STATUSES),
                 Lead.duplicate_of.is_(None),
+                _not_researched_again(),
             )
             .values(
                 contacts_status=ContactSearchStatus.PENDING,
@@ -237,6 +251,7 @@ class ContactRepository:
                 Lead.contacts_status == ContactSearchStatus.NOT_REQUESTED,
                 Lead.status.in_(_ELIGIBLE_LEAD_STATUSES),
                 Lead.duplicate_of.is_(None),
+                _not_researched_again(),
             )
             .order_by(
                 Lead.ai_readiness_score.desc(),

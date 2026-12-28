@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from leadgen.domain.contacts import ContactSearchStatus
-from leadgen.domain.enums import LeadStatus
+from leadgen.domain.enums import LeadStatus, ResearchStatus
 from leadgen.domain.schemas import PITCH_STATUSES, LeadDetail, LeadRead
 from leadgen.services.exports import CSV_COLUMNS, render_csv
 
@@ -39,6 +39,7 @@ def _lead(status: LeadStatus, **extra: Any) -> dict[str, Any]:
         "updated_at": _NOW,
         "indexed_at": None,
         "contacts_status": ContactSearchStatus.NOT_REQUESTED,
+        "research_status": ResearchStatus.IDLE,
         **extra,
     }
 
@@ -97,6 +98,7 @@ def _csv_row(status: LeadStatus) -> dict[str, str]:
         "pain_points_detected": '["Quotes by phone"]',
         "personalized_pitch_angle": _PITCH,
         "contacts_status": ContactSearchStatus.NOT_REQUESTED,
+        "research_status": ResearchStatus.IDLE,
         "run_id": None,
         "created_at": _NOW,
         "indexed_at": None,

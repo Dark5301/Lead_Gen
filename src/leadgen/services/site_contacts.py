@@ -124,13 +124,14 @@ async def _find_people(
     deps: PipelineDeps,
     domain: NormalizedDomain,
     documents: Sequence[SourceDocument],
-) -> list[GroundedPerson]:
+) -> list[GroundedPerson] | None:
+    """The people on these pages; None when nobody looked for them."""
     agent = deps.site_people_agent
     if agent is None:
-        return []
+        return None
     if await deps.budget.is_exhausted("llm"):
         _logger.info("site people skipped reason=budget")
-        return []
+        return None
     selected = select_documents(documents, max_documents=MAX_SITE_PEOPLE_DOCUMENTS)
     if not selected:
         return []
@@ -244,21 +245,27 @@ async def _capture(
     lead_id: uuid.UUID,
     domain: NormalizedDomain,
     documents: Sequence[SourceDocument],
-) -> tuple[int, int]:
+    *,
+    keep_old: bool,
+) -> tuple[int, int] | None:
+    """Rows saved (channels, people); None when the old ones were kept."""
     # The caller passes first-party pages only; checked again all the same.
     own = [d for d in documents if normalize_domain(str(d.url)) == domain]
     if not own:
-        return 0, 0
+        return None if keep_old else (0, 0)
 
     channels = _channel_items(own, domain)
 
-    people: list[GroundedPerson] = []
+    people: list[GroundedPerson] | None = None
     try:
         people = await _find_people(deps, domain, own)
     except Exception as exc:
         _logger.warning("site people skipped error_type=%s", type(exc).__name__)
 
-    saved = await _save(deps, lead_id, _checked(_items(channels, people)))
+    items = _checked(_items(channels, people or []))
+    if keep_old and (people is None or not items):
+        return None
+    saved = await _save(deps, lead_id, items)
     return (
         sum(item.kind != "person" for item in saved),
         sum(item.kind == "person" for item in saved),
@@ -270,11 +277,18 @@ async def capture_site_contacts(
     lead_id: uuid.UUID,
     domain: NormalizedDomain,
     documents: Sequence[SourceDocument],
+    *,
+    keep_old: bool = False,
 ) -> None:
-    """Save what the lead's own pages publish. Never raises (except cancellation)."""
+    """
+    Save what the lead's own pages publish. Never raises (except cancellation).
+
+    ``keep_old`` is for a lead that has website contacts already (LG-020): they are
+    replaced only when the people search worked too and something was found.
+    """
     try:
         async with asyncio.timeout(SITE_CONTACTS_TIMEOUT_S):
-            channels, people = await _capture(deps, lead_id, domain, documents)
+            saved = await _capture(deps, lead_id, domain, documents, keep_old=keep_old)
     except Exception as exc:
         _logger.warning(
             "site contacts skipped lead_id=%s error_type=%s",
@@ -282,6 +296,10 @@ async def capture_site_contacts(
             type(exc).__name__,
         )
         return
+    if saved is None:
+        _logger.info("site contacts kept lead_id=%s", lead_id)
+        return
+    channels, people = saved
     _logger.info(
         "site contacts saved lead_id=%s channels=%d people=%d",
         lead_id,

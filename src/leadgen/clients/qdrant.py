@@ -15,6 +15,7 @@ from qdrant_client.models import (
     FieldCondition,
     Filter,
     PayloadSchemaType,
+    PointIdsList,
     PointStruct,
     Range,
     VectorParams,
@@ -274,6 +275,15 @@ class LeadVectorStore:
                 wait=True,
             )
         return point_id
+
+    async def delete_lead(self, domain: NormalizedDomain) -> None:
+        """Remove the point of this domain; fine when there is none."""
+        with _translate_errors():
+            await self._client.delete(
+                collection_name=self._collection_name,
+                points_selector=PointIdsList(points=[str(lead_point_id(domain))]),
+                wait=True,
+            )
 
     async def search(
         self,

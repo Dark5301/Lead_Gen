@@ -3,6 +3,7 @@ from typing import Final
 
 TASK_DISCOVER: Final[str] = "leadgen.discover_run"
 TASK_QUALIFY: Final[str] = "leadgen.enrich_and_qualify"
+TASK_RESEARCH_AGAIN: Final[str] = "leadgen.research_again"
 TASK_INDEX: Final[str] = "leadgen.index_lead"
 TASK_CONTACTS: Final[str] = "leadgen.enrich_contacts"
 TASK_SWEEP: Final[str] = "leadgen.sweep_stale"
@@ -14,6 +15,8 @@ DISCOVER_TIMEOUT_S: Final[int] = 1200
 # In agent mode a company is researched for up to 20 minutes before it is scored
 # (LG-020); tests/unit/test_worker_settings.py adds up every step.
 QUALIFY_TIMEOUT_S: Final[int] = 2700
+# The same steps as the first research of a lead.
+RESEARCH_AGAIN_TIMEOUT_S: Final[int] = QUALIFY_TIMEOUT_S
 INDEX_TIMEOUT_S: Final[int] = 120
 CONTACTS_TIMEOUT_S: Final[int] = 180
 SWEEP_TIMEOUT_S: Final[int] = 120

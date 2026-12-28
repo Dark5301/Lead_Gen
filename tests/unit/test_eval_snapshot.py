@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -1021,6 +1022,12 @@ class _CliPipeline:
         assert kwargs == {"prepare_store": False}
         self.builds += 1
         return _pipeline(settings, search=self.search, probe=self.probe)
+
+
+@pytest.fixture(autouse=True)
+def no_time_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two runs on a busy machine differ in ``llm.seconds``, and in nothing else."""
+    monkeypatch.setattr(evaluation, "time", SimpleNamespace(monotonic=lambda: 0.0))
 
 
 @pytest.fixture

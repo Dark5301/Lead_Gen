@@ -8,22 +8,28 @@ from pydantic import AwareDatetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from leadgen.db.engine import session_scope
-from leadgen.db.models import Lead
+from leadgen.db.models import Lead, LeadResearch
 from leadgen.db.repositories.leads import LeadRepository
+from leadgen.db.repositories.research import ResearchRepository
+from leadgen.domain.company_research import CUT_SHORT_REASONS, RESEARCH_PIECES
 from leadgen.domain.company_size import size_label
+from leadgen.domain.enums import LeadStatus
 from leadgen.domain.errors import InvalidCursorError
 from leadgen.domain.schemas import (
     CheckedSize,
     CompanyQualificationV5,
+    FailureKind,
     InternalContract,
     LeadDetail,
     LeadListParams,
     LeadRead,
+    LeadResearchRead,
     Page,
     PossibleDuplicate,
     StatedSizeQuote,
 )
 from leadgen.services.deps import PipelineDeps
+from leadgen.services.evidence import SITE_REFUSED
 
 _COLUMNS: Final[frozenset[str]] = frozenset(Lead.__table__.columns.keys())
 
@@ -78,13 +84,48 @@ def _judged(lead: Lead, *, quotes: bool) -> dict[str, Any]:
     return fields
 
 
+def _failure_kind(lead: Lead) -> FailureKind | None:
+    if lead.status != LeadStatus.FAILED:
+        return None
+    last = lead.error_logs[-1] if lead.error_logs else {}
+    return "site_refused" if last.get("error_type") == SITE_REFUSED else "other"
+
+
+def _research_view(row: LeadResearch) -> LeadResearchRead:
+    pieces = row.pieces or {}
+    return LeadResearchRead.model_validate(
+        {
+            "created_at": row.created_at,
+            "trigger": row.trigger,
+            "mode": row.mode,
+            "pieces": [
+                {"piece": piece} | pieces[piece]
+                for piece in RESEARCH_PIECES
+                if piece in pieces
+            ],
+            "credits_used": row.credits_used,
+            "cut_short": row.stop_reason in CUT_SHORT_REASONS,
+            "status_before": row.status_before,
+            "score_before": row.score_before,
+            "status_after": row.status_after,
+            "score_after": row.score_after,
+        }
+    )
+
+
 def _view[T: LeadRead](
-    model: type[T], lead: Lead, originals: Mapping[uuid.UUID, str]
+    model: type[T],
+    lead: Lead,
+    originals: Mapping[uuid.UUID, str],
+    research: LeadResearch | None,
 ) -> T:
     fields = {
         name: getattr(lead, name) for name in model.model_fields if name in _COLUMNS
     }
     fields |= _judged(lead, quotes=issubclass(model, LeadDetail))
+    fields["failure_kind"] = _failure_kind(lead)
+    if research is not None:
+        fields["research"] = _research_view(research)
     if lead.duplicate_of is not None and lead.duplicate_of in originals:
         fields["possible_duplicate_of"] = PossibleDuplicate(
             id=lead.duplicate_of, domain=originals[lead.duplicate_of]
@@ -93,18 +134,23 @@ def _view[T: LeadRead](
 
 
 async def lead_views[T: LeadRead](
-    session: AsyncSession, model: type[T], leads: Sequence[Lead]
+    session: AsyncSession,
+    model: type[T],
+    leads: Sequence[Lead],
+    *,
+    research: LeadResearch | None = None,
 ) -> list[T]:
     """
     The leads as the API shows them, in the same order.
 
     One extra query at most, however many leads: the domains of the originals, and
-    only when one of the leads is a possible duplicate.
+    only when one of the leads is a possible duplicate. ``research`` is for the
+    detail of one lead.
     """
     originals = await LeadRepository(session).domains_by_id(
         {lead.duplicate_of for lead in leads if lead.duplicate_of is not None}
     )
-    return [_view(model, lead, originals) for lead in leads]
+    return [_view(model, lead, originals, research) for lead in leads]
 
 
 async def list_leads(deps: PipelineDeps, params: LeadListParams) -> Page[LeadRead]:
@@ -130,18 +176,20 @@ async def list_leads(deps: PipelineDeps, params: LeadListParams) -> Page[LeadRea
     return Page[LeadRead](items=items, next_cursor=next_cursor)
 
 
-async def _get_one[T: LeadRead](
-    deps: PipelineDeps, model: type[T], lead_id: uuid.UUID
-) -> T | None:
+async def get_lead(deps: PipelineDeps, lead_id: uuid.UUID) -> LeadRead | None:
     async with session_scope(deps.session_factory) as session:
         leads = await LeadRepository(session).get_many([lead_id])
-        views = await lead_views(session, model, leads)
+        views = await lead_views(session, LeadRead, leads)
     return views[0] if views else None
 
 
-async def get_lead(deps: PipelineDeps, lead_id: uuid.UUID) -> LeadRead | None:
-    return await _get_one(deps, LeadRead, lead_id)
-
-
 async def get_lead_detail(deps: PipelineDeps, lead_id: uuid.UUID) -> LeadDetail | None:
-    return await _get_one(deps, LeadDetail, lead_id)
+    async with session_scope(deps.session_factory) as session:
+        leads = await LeadRepository(session).get_many([lead_id])
+        views = await lead_views(
+            session,
+            LeadDetail,
+            leads,
+            research=await ResearchRepository(session).latest(lead_id),
+        )
+    return views[0] if views else None

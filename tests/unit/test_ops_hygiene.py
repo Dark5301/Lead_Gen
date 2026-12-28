@@ -174,6 +174,10 @@ def test_cli_never_touches_contact_fields() -> None:
         _SRC / "services" / "fact_checks.py",
         _SRC / "services" / "research_loop.py",
         _SRC / "services" / "robots.py",
+        _SRC / "services" / "evidence.py",
+        _SRC / "services" / "evidence_store.py",
+        _SRC / "services" / "research_again.py",
+        _SRC / "workers" / "tasks" / "research_again.py",
     ],
     ids=_relative,
 )

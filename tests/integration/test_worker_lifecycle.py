@@ -44,6 +44,9 @@ class _NoopVectorStore:
     ) -> uuid.UUID:
         return lead_point_id(domain)
 
+    async def delete_lead(self, domain: NormalizedDomain) -> None:
+        return None
+
     async def search(
         self,
         vector: Sequence[float],

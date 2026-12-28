@@ -14,7 +14,7 @@ from sqlalchemy import CheckConstraint, String
 from leadgen.db.models import Lead, Run
 from leadgen.domain import schemas
 from leadgen.domain.contacts import ContactSearchStatus
-from leadgen.domain.enums import LeadStatus, RunStatus
+from leadgen.domain.enums import LeadStatus, ResearchStatus, RunStatus
 from leadgen.domain.schemas import (
     DOMAIN_MAX_CHARS,
     DOMAIN_PATTERN,
@@ -581,6 +581,7 @@ def test_lead_read_and_detail_from_transient_orm_lead() -> None:
         updated_at=now,
         indexed_at=None,
         contacts_status=ContactSearchStatus.NOT_REQUESTED,
+        research_status=ResearchStatus.IDLE,
     )
     read = LeadRead.model_validate(lead)
     assert read.qualification == QualificationView.model_validate(
@@ -600,6 +601,7 @@ def test_lead_read_and_detail_from_transient_orm_lead() -> None:
         indexed_at=None,
         attempt_count=3,
         contacts_status=ContactSearchStatus.NOT_REQUESTED,
+        research_status=ResearchStatus.IDLE,
         error_logs=[
             _error(attempt=i, message=f"e{i}").model_dump(mode="json")
             for i in range(150)
@@ -630,6 +632,7 @@ def test_lead_detail_keeps_only_last_errors() -> None:
             "prompt_version": None,
             "model_name": None,
             "contacts_status": ContactSearchStatus.NOT_REQUESTED,
+            "research_status": ResearchStatus.IDLE,
             "error_logs": errors,
         }
     )
@@ -732,10 +735,13 @@ def test_lead_models_only_use_existing_lead_columns() -> None:
         "stated_locations",
         "rejection_reasons",
         "possible_duplicate_of",
+        "failure_kind",
     }
     quotes = {"stated_employees_quote", "stated_locations_quote"}
     assert set(LeadRead.model_fields) - columns == derived
-    assert set(LeadDetail.model_fields) - columns == derived | quotes
+    # The latest row of lead_research, on the lead's own page only (LG-020).
+    detail = quotes | {"research"}
+    assert set(LeadDetail.model_fields) - columns == derived | detail
 
 
 def test_error_log_entry_matches_documented_contract() -> None:

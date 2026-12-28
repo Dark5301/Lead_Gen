@@ -248,6 +248,10 @@ class MemoryStore:
         self._server.collections[self._name][point_id] = payload
         return point_id
 
+    async def delete_lead(self, domain: NormalizedDomain) -> None:
+        points = self._server.collections.get(self._name, {})
+        points.pop(lead_point_id(domain), None)
+
     async def search(
         self,
         vector: Sequence[float],
