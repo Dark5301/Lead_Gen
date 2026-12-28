@@ -781,6 +781,47 @@ async def test_a_page_about_another_company_is_marked_as_such(
     assert run.checker.prompts == []
 
 
+async def test_a_neighbours_fact_on_a_page_that_names_us_is_refused(
+    settings: Settings,
+) -> None:
+    """The page passes the company check, so only the fact check can refuse this."""
+    directory = page(
+        "https://directory.example/toledo",
+        "Belt dealers in Toledo. Acme Supply, www.acme.com, sells belts. "
+        "Bolt World, 12 Dock Road. It has 900 staff.",
+    )
+    seen: list[str] = []
+
+    def refuse(prompt: str) -> Json:
+        seen.append(prompt)
+        return verdicts("not_supported")
+
+    run = Run(
+        [
+            turn(search("a b"), card=CARD),
+            turn(open_links(1)),
+            turn(
+                facts=[
+                    fact("staff_locations", "It has 900 staff", 1)
+                    | {"claim": "It has 900 staff"}
+                ],
+                page_notes=[STORY_NOTE],
+            ),
+        ],
+        checks=[refuse],
+        web=FakeWeb(results=[[directory]]),
+    )
+
+    result = await run.result(settings)
+
+    [prompt] = seen
+    assert "web_address: acme.com\nnames: Acme Supply\n</company>" in prompt
+    assert "Bolt World" in prompt
+    assert _facts(result.record) == {}
+    assert result.record.pieces["staff_locations"].state == "not_found"
+    assert result.excerpts == ()
+
+
 async def test_two_sources_that_disagree_are_both_kept(
     settings: Settings,
 ) -> None:

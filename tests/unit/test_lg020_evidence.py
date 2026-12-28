@@ -12,7 +12,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 
 from leadgen.agents.deps import QualificationDeps
 from leadgen.clients.probe import ProbeKind, ProbeResult
-from leadgen.clients.tavily import SourceDocument
+from leadgen.clients.tavily import MAX_PAGE_CHARS, SourceDocument
 from leadgen.config.settings import Settings
 from leadgen.domain.errors import UpstreamError
 from leadgen.services import evidence as evidence_mod
@@ -24,7 +24,6 @@ from leadgen.services.assessment import (
 )
 from leadgen.services.eval_snapshot import EvalSnapshot, replay_deps
 from leadgen.services.evidence_store import (
-    MAX_STORED_PAGE_CHARS,
     MEMORY_TTL_S,
     ResearchMemory,
     StoredPage,
@@ -367,6 +366,20 @@ async def test_a_page_the_agent_opened_can_exclude_the_company_too() -> None:
     assert case.scorer.prompts == []
 
 
+async def test_a_long_page_the_agent_opened_is_checked_to_its_end() -> None:
+    settings = agent_settings(pipeline={"disqualifier_tokens": ["franchise fee"]})
+    text = "We sell belts. " * 6_000 + "Pay the franchise fee and join us."
+    assert 30_000 < len(text) < MAX_PAGE_CHARS
+    case = Case(
+        [turn(open_links(1)), turn()],
+        settings=settings,
+        web=FakeWeb(pages=[RFQ, ABOUT, page("https://acme.com/history", text)]),
+    )
+
+    assert (await case.failure()).error_type == "ComplianceExcluded"
+    assert case.scorer.prompts == []
+
+
 # --- what the scoring model reads --------------------------------------------------
 
 
@@ -584,7 +597,7 @@ def test_a_stored_page_comes_back_as_it_was() -> None:
 
     stored = StoredPage.of(long).document()
 
-    assert stored.text == long.text[:MAX_STORED_PAGE_CHARS]
+    assert stored.text == long.text
     assert StoredPage.of(STORY).document().linked_domains == STORY.linked_domains
     assert isinstance(stored, SourceDocument)
 

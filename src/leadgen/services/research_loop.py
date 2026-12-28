@@ -409,6 +409,8 @@ class _Loop:
                     self._researcher.checker,
                     model=self._deps.model,
                     cfg=self._llm,
+                    domain=self._domain,
+                    names=self._card.names,
                     items=[item for _, item in items],
                     usage=usage,
                 )

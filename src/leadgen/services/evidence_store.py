@@ -17,13 +17,11 @@ from pydantic import ValidationError
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
-from leadgen.clients.tavily import SourceDocument
+from leadgen.clients.tavily import MAX_PAGE_CHARS, SourceDocument
 from leadgen.domain.research_schemas import ResearchRecord
 from leadgen.domain.schemas import InternalContract, NormalizedDomain, SourceUrl
 
 MEMORY_TTL_S: Final[int] = 24 * 3600
-# Enough for every check and for the website contacts, which read less.
-MAX_STORED_PAGE_CHARS: Final[int] = 30_000
 
 _logger = logging.getLogger(__name__)
 
@@ -39,7 +37,8 @@ class StoredPage(InternalContract):
         return cls(
             url=str(document.url),
             title=document.title,
-            text=document.text[:MAX_STORED_PAGE_CHARS],
+            # Whole pages: the disqualifier check reads what is stored here.
+            text=document.text[:MAX_PAGE_CHARS],
             linked_domains=tuple(sorted(document.linked_domains)),
         )
 
@@ -140,7 +139,6 @@ class ResearchMemory:
 
 
 __all__ = [
-    "MAX_STORED_PAGE_CHARS",
     "MEMORY_TTL_S",
     "ResearchMemory",
     "StoredLink",

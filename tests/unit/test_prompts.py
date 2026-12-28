@@ -58,7 +58,7 @@ _SHA256 = {
         "792d83393797b52cb6a8b35ea3f9cac2de40514bd3c1aef49eb644601465a87d"
     ),
     "fact_check_v1.md": (
-        "98dca1a268d157b393f953ee78802882cd042b037d7a95309d25a81508b860e6"
+        "03613e0ae79d9cd1f68f9134708c226b22ebee91fc729020fa96ab25872648ac"
     ),
 }
 

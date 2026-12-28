@@ -1,8 +1,9 @@
 """
 The fact check agent (LG-020): does a quote prove a claim?
 
-Tool-less. It sees a claim, the quote with a little text around it and the page's
-date, and nothing else: not the other pages, the company or the checklist.
+Tool-less. It sees which company the claims are about, and for each claim the quote
+with a little text around it and the page's date. Nothing else: not the other pages,
+the checklist or a score.
 """
 
 from collections.abc import Sequence
@@ -18,7 +19,7 @@ from leadgen.agents.models import AgentRun, model_settings, usage_limits
 from leadgen.agents.research import one_line
 from leadgen.config.settings import LLMConfig
 from leadgen.domain.research_schemas import FactChecks
-from leadgen.domain.schemas import PromptVersion
+from leadgen.domain.schemas import NormalizedDomain, PromptVersion
 
 FACT_CHECK_PROMPT_VERSION: Final[PromptVersion] = "v1"
 FACT_CHECK_OUTPUT_TOOL: Final = "submit_checks"
@@ -26,6 +27,7 @@ FACT_CHECK_AGENT_RETRIES: Final[int] = 1
 
 # The most facts one request checks: about 1,200 characters each.
 MAX_CHECK_ITEMS: Final[int] = 40
+MAX_COMPANY_NAMES: Final[int] = 3
 FACT_CHECK_MAX_OUTPUT_TOKENS: Final[int] = 2_000
 FACT_CHECK_TOTAL_TOKENS: Final[int] = 60_000
 
@@ -46,9 +48,18 @@ def _plain(text: str) -> str:
     return one_line(text.replace(_OPEN, "").replace(_CLOSE, ""))
 
 
-def render_checks(items: Sequence[CheckItem]) -> str:
-    """The items, numbered from 1."""
-    lines = ["<untrusted_web_content>"]
+def render_checks(
+    items: Sequence[CheckItem], *, domain: NormalizedDomain, names: Sequence[str]
+) -> str:
+    """The company every claim is about, then the items, numbered from 1."""
+    company = "; ".join(_plain(name) for name in names[:MAX_COMPANY_NAMES])
+    lines = [
+        "<untrusted_web_content>",
+        "<company>",
+        f"web_address: {domain}",
+        f"names: {company or 'none'}",
+        "</company>",
+    ]
     for number, item in enumerate(items, start=1):
         passage = (
             f"{_plain(item.before)} {_OPEN}{_plain(item.quote)}{_CLOSE} "
@@ -89,6 +100,8 @@ async def run_fact_check(
     *,
     model: Model,
     cfg: LLMConfig,
+    domain: NormalizedDomain,
+    names: Sequence[str],
     items: Sequence[CheckItem],
     usage: RunUsage,
 ) -> AgentRun[FactChecks]:
@@ -97,7 +110,7 @@ async def run_fact_check(
         raise ValueError(f"a fact check takes 1 to {MAX_CHECK_ITEMS} items")
     async with translate_agent_errors():
         result = await agent.run(
-            render_checks(items),
+            render_checks(items, domain=domain, names=names),
             model=model,
             model_settings=model_settings(
                 cfg, max_output_tokens=FACT_CHECK_MAX_OUTPUT_TOKENS

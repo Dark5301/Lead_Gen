@@ -42,7 +42,7 @@ LINK_URL_MAX_CHARS: Final[int] = 300
 
 # Every tag the renderers of both research agents write.
 _TAG_RE: Final = re.compile(
-    r"(?i)<\s*(/?\s*(?:untrusted_web_content|research_state|company_card|"
+    r"(?i)<\s*(/?\s*(?:untrusted_web_content|research_state|company_card|company|"
     r"accepted_facts|dropped_facts|earlier_searches|links?|fact|search|document|"
     r"title|snippet|claim|quote|item|passage)\b)"
 )

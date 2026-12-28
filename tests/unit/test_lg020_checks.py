@@ -22,7 +22,7 @@ from leadgen.services.fact_checks import (
 )
 from leadgen.utils.domains import domains_in_text
 from leadgen.utils.passages import find_passage
-from leadgen.utils.person_names import KnownNames
+from leadgen.utils.person_names import KnownNames, name_words
 from tests.support.research import page
 
 TODAY = date(2026, 12, 28)
@@ -294,6 +294,57 @@ def test_names_are_masked_and_everything_else_stays() -> None:
     )
     assert names.mask("Café №5") == "Café №5"
     assert KnownNames().mask("John Dunlap") == "John Dunlap"
+
+
+@pytest.mark.parametrize(
+    "noted",
+    [
+        "John Smith",
+        "Dr. John Smith",
+        "Mr. John Smith",
+        "MR JOHN SMITH",
+        "Prof. Dr.John Smith",
+        "John Smith Jr.",
+        "John Smith III",
+        "John Smith, Ph.D.",
+        "John Smith M.D.",
+        "John Smith, President",
+        "John Smith (Owner)",
+        "John Smith (Owner",
+        "John Smith - Owner",
+        "John Smith \u2013 Owner",
+        "John Smith \u2014 Owner",
+        "John Smith | Owner",
+        "Smith, John",
+        "Smith, Dr. John A., President",
+        "Smith Jr., John",
+        "Dr. John A. Smith Jr., PE",
+    ],
+)
+def test_a_name_is_found_without_its_title_suffix_and_role(noted: str) -> None:
+    """R6: the agent copies names as written, and a quote may write them plainly."""
+    names = _names(noted, company="John Smith Supply")
+
+    assert name_words(noted) == ("john", "smith")
+    assert names.in_text("founded by John Smith")
+    assert names.mask("founded by John Smith in 1950") == "founded by [name] in 1950"
+    # The company that bears the name is still no person.
+    assert not names.in_text("John Smith Supply opened in 1950")
+
+
+@pytest.mark.parametrize(
+    "noted", ["Dr. Smith", "Smith, President of Acme", "John", "J. Smith, Owner", "Jr."]
+)
+def test_what_is_no_full_name_does_not_become_john_smith(noted: str) -> None:
+    assert name_words(noted) != ("john", "smith")
+    assert not _names(noted).in_text("the Smith family of Toledo")
+
+
+@pytest.mark.parametrize(
+    "noted", ["Smith, John", "Dr. Smith", "John (Jack) Smith", "Mary Drake", "Ian Sirk"]
+)
+def test_a_name_is_still_found_as_it_was_noted(noted: str) -> None:
+    assert _names(noted).in_text(f"founded by {noted} in 1950")
 
 
 def test_a_name_in_an_address_is_found() -> None:
