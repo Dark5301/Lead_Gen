@@ -34,6 +34,7 @@ MAX_OPEN_LINKS: Final[int] = 5
 MAX_FACTS_PER_TURN: Final[int] = 12
 MAX_NOTES_PER_TURN: Final[int] = 10
 MAX_CARD_ENTRIES: Final[int] = 10
+MAX_VERDICTS: Final[int] = 200
 
 Detail = Annotated[
     str,
@@ -170,8 +171,15 @@ class FactVerdict(LLMContract):
 
 
 class FactChecks(LLMContract):
-    # Twice a turn's facts: those of a failed check wait for the next one.
-    verdicts: Annotated[list[FactVerdict], Field(max_length=200)]
+    # No max_length: Gemini refuses maxItems 200 ("too many states for serving").
+    verdicts: list[FactVerdict]
+
+    @field_validator("verdicts")
+    @classmethod
+    def not_too_many(cls, value: list[FactVerdict]) -> list[FactVerdict]:
+        if len(value) > MAX_VERDICTS:
+            raise ValueError(f"at most {MAX_VERDICTS} verdicts")
+        return value
 
 
 # --- The record of one finished research ---------------------------------------

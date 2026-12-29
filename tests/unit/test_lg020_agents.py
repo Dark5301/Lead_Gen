@@ -270,6 +270,16 @@ def test_only_supported_passes(
     assert supported_items(checks, 3) == passed
 
 
+def test_the_limit_of_verdicts_is_not_in_the_schema() -> None:
+    """LG-020-F2: Gemini refuses the schema with it, so Python counts."""
+    assert "maxItems" not in json.dumps(FactChecks.model_json_schema())
+
+    verdict = {"item": 1, "verdict": "supported"}
+    assert len(FactChecks.model_validate({"verdicts": [verdict] * 200}).verdicts) == 200
+    with pytest.raises(ValidationError, match="at most 200 verdicts"):
+        FactChecks.model_validate({"verdicts": [verdict] * 201})
+
+
 async def test_a_check_takes_a_limited_number_of_items(cfg: LLMConfig) -> None:
     agent = build_fact_check_agent(cfg, "p")
     for items in ([], [_item()] * (MAX_CHECK_ITEMS + 1)):

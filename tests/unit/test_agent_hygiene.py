@@ -1,4 +1,7 @@
 import ast
+import importlib
+import inspect
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +19,9 @@ from leadgen.config.settings import LLMConfig
 AGENTS_DIR = Path(agents_pkg.__file__).parent
 SOURCES = {p.name: p.read_text() for p in AGENTS_DIR.rglob("*.py")}
 FORBIDDEN = ("leadgen.db", "leadgen.workers")
+# Gemini answers 400 "too many states for serving" to a schema with a long list:
+# 200 is refused and 25, the longest in use, is accepted.
+MAX_SCHEMA_ITEMS = 25
 
 
 def _imported_modules(path: Path) -> list[str]:
@@ -79,3 +85,44 @@ def test_built_agents_have_zero_function_tools(cfg: LLMConfig) -> None:
     assert _function_tools(build_discovery_filter_agent(cfg, "p")) == []
     assert _function_tools(build_research_agent(cfg, "p")) == []
     assert _function_tools(build_fact_check_agent(cfg, "p")) == []
+
+
+def _builders() -> dict[str, Callable[[LLMConfig, str], Agent[Any, Any]]]:
+    """Every public ``build_*agent*`` function of the package, found by its name."""
+    found: dict[str, Callable[[LLMConfig, str], Agent[Any, Any]]] = {}
+    for path in AGENTS_DIR.glob("*.py"):
+        module = importlib.import_module(f"leadgen.agents.{path.stem}")
+        for name, function in inspect.getmembers(module, inspect.isfunction):
+            if (
+                function.__module__ == module.__name__
+                and name.startswith("build_")
+                and "_agent" in name
+            ):
+                found[f"{path.name}:{name}"] = function
+    return found
+
+
+def _max_items(schema: object) -> Iterator[int]:
+    if isinstance(schema, dict):
+        if isinstance(limit := schema.get("maxItems"), int):
+            yield limit
+        for value in schema.values():
+            yield from _max_items(value)
+    elif isinstance(schema, list):
+        for value in schema:
+            yield from _max_items(value)
+
+
+def test_no_output_schema_has_a_list_too_long_for_gemini(cfg: LLMConfig) -> None:
+    builders = _builders()
+    # A module that makes an agent without a builder found here would go unchecked.
+    assert {key.split(":")[0] for key in builders} == {
+        name for name, text in SOURCES.items() if "ToolOutput(" in text
+    }
+    for name, build in builders.items():
+        longest = max(_max_items(build(cfg, "p").output_json_schema()), default=0)
+        assert longest <= MAX_SCHEMA_ITEMS, (
+            f"{name}: maxItems {longest} is above {MAX_SCHEMA_ITEMS}. Gemini's limit: "
+            'it answers 400 "too many states for serving" to such an output schema. '
+            "Check the length in a field_validator instead, as FactChecks does."
+        )

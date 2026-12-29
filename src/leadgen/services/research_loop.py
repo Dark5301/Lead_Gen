@@ -416,7 +416,11 @@ class _Loop:
                 )
         except (UpstreamError, TimeoutError) as exc:
             error_type = await self._failed_run("checks", usage, exc)
-            _logger.warning("research fact check failed error_type=%s", error_type)
+            _logger.warning(
+                "research fact check failed error_type=%s status=%s",
+                error_type,
+                _status_of(exc),
+            )
             if _may_pass(exc):
                 return None
             return "model_error"
@@ -523,10 +527,11 @@ class _Loop:
         except (UpstreamError, TimeoutError) as exc:
             error_type = await self._failed_run("research", usage, exc)
             _logger.warning(
-                "research turn failed domain=%s turn=%d error_type=%s",
+                "research turn failed domain=%s turn=%d error_type=%s status=%s",
                 self._domain,
                 turn,
                 error_type,
+                _status_of(exc),
             )
             raise
         await self._count("research", usage)
@@ -878,6 +883,11 @@ def _is_unusable(exc: UpstreamError | TimeoutError) -> bool:
 def _may_pass(exc: UpstreamError | TimeoutError) -> bool:
     """Whether a new request may work where this one failed."""
     return isinstance(exc, TimeoutError) or exc.retryable or _is_unusable(exc)
+
+
+def _status_of(exc: UpstreamError | TimeoutError) -> int | None:
+    """The HTTP status code of the answer, if there was one."""
+    return exc.status_code if isinstance(exc, UpstreamError) else None
 
 
 def _as_upstream(exc: UpstreamError | TimeoutError) -> UpstreamError:

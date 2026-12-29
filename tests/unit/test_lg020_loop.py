@@ -7,6 +7,7 @@ from datetime import date
 from typing import Any
 
 import pytest
+from pydantic_ai.exceptions import ModelHTTPError
 
 from leadgen.clients.tavily import SourceDocument
 from leadgen.config.settings import Settings
@@ -583,8 +584,6 @@ async def test_unusable_answers_count_toward_three_in_a_row(
 
 
 async def test_a_refused_key_ends_the_loop_at_once(settings: Settings) -> None:
-    from pydantic_ai.exceptions import ModelHTTPError
-
     run = Run([turn(search("a b"), facts=[QUOTE]), ModelHTTPError(401, "test")])
 
     assert (await run.record(settings)).stop_reason == "model_error"
@@ -592,6 +591,48 @@ async def test_a_refused_key_ends_the_loop_at_once(settings: Settings) -> None:
     first = Run([ModelHTTPError(401, "test")])
     with pytest.raises(UpstreamError):
         await first.record(settings)
+
+
+_PROVIDER_TEXT = "too many states for serving"
+
+
+@pytest.mark.parametrize(
+    ("bad", "logged"),
+    [
+        (
+            [ModelHTTPError(400, "test", {"message": _PROVIDER_TEXT})],
+            "error_type=ModelHTTPError status=400",
+        ),
+        ([TimeoutError(_PROVIDER_TEXT)], "error_type=TimeoutError status=None"),
+        (
+            [{"x": _PROVIDER_TEXT}] * 2,
+            "error_type=UnexpectedModelBehavior status=None",
+        ),
+    ],
+)
+@pytest.mark.parametrize("which", ["turn", "fact check"])
+async def test_a_failed_request_logs_its_status_and_no_provider_text(
+    settings: Settings,
+    caplog: pytest.LogCaptureFixture,
+    which: str,
+    bad: list[Script],
+    logged: str,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    good = turn(search("a b"), facts=[QUOTE])
+    if which == "turn":
+        run = Run([good, *bad, turn()])
+        expected = f"research turn failed domain=acme.com turn=2 {logged}"
+    else:
+        run = Run([good, turn()], checks=bad)
+        expected = f"research fact check failed {logged}"
+
+    await run.record(settings)
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert expected in warnings
+    for secret in (_PROVIDER_TEXT, "Email us for a quote"):
+        assert secret not in caplog.text
 
 
 @pytest.mark.parametrize("bad", [[busy()], [{"x": 1}, {"x": 1}]])

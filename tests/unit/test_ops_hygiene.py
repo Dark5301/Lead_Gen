@@ -240,9 +240,10 @@ def test_site_contacts_service_logs_no_values() -> None:
 
 
 def test_the_research_loop_logs_no_page_text_queries_or_names() -> None:
-    """Only counts, domains, kinds, reasons and error types (LG-020)."""
+    """Only counts, domains, kinds, reasons, error types and status codes (LG-020)."""
     allowed = {
         "error_type",
+        "_status_of(exc)",
         "self._domain",
         "turn",
         "move.kind",
