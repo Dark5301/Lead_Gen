@@ -11,6 +11,8 @@ from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from typing import Final
 
+from leadgen.agents.deps import MAX_CONTEXT_CHARS, render_context
+from leadgen.agents.research import defang
 from leadgen.clients.probe import ProbeResult
 from leadgen.clients.tavily import SourceDocument
 from leadgen.config.settings import ResearchConfig, Settings
@@ -18,6 +20,7 @@ from leadgen.domain.research import PageType, extract_credits, map_credits
 from leadgen.domain.research_schemas import ResearchRecord
 from leadgen.domain.schemas import (
     MAX_ERROR_MESSAGE_CHARS,
+    MAX_EVIDENCE_DOCUMENTS,
     MAX_SOURCE_URL_CHARS,
     NormalizedDomain,
 )
@@ -42,6 +45,7 @@ from leadgen.services.research import (
     research_company,
 )
 from leadgen.services.research_loop import (
+    EXCERPT_SIDE_CHARS,
     LoopResult,
     LoopStart,
     run_research_loop,
@@ -49,7 +53,13 @@ from leadgen.services.research_loop import (
 from leadgen.utils.domains import domains_of_urls, normalize_domain
 from leadgen.utils.html_text import Link
 from leadgen.utils.page_picker import PickedPage, page_type, pick_pages
-from leadgen.utils.text import truncate
+from leadgen.utils.passages import find_passage
+from leadgen.utils.text import (
+    GAP_MARKER,
+    normalize_for_quote,
+    quote_in_context,
+    truncate,
+)
 from leadgen.utils.trim import strip_gap_markers, trim_pages
 from leadgen.utils.urls import url_key
 
@@ -353,28 +363,93 @@ def _loaded_first_pass(stored: StoredResearch) -> _FirstPass:
     )
 
 
+def _own_quotes(record: ResearchRecord | None) -> dict[str, list[str]]:
+    """The quotes of the accepted facts on the company's own pages, by page."""
+    quotes: dict[str, list[str]] = {}
+    if record is not None:
+        for piece in record.pieces.values():
+            for fact in piece.facts:
+                if fact.own_site:
+                    quotes.setdefault(url_key(fact.url), []).append(fact.quote)
+    return quotes
+
+
+def _with_quotes(page: SourceDocument, text: str, quotes: Sequence[str]) -> str:
+    """``text``, and each quote of the page it lacks with the words around it."""
+    # The agent quoted from the page as it saw it.
+    source = defang(strip_gap_markers(page.text))
+    for quote in quotes:
+        if quote_in_context(quote, normalize_for_quote(text)):
+            continue
+        passage = find_passage(source, quote, side_chars=EXCERPT_SIDE_CHARS)
+        if passage is None:
+            continue
+        before = text.removesuffix(GAP_MARKER).rstrip()
+        text = f"{before}\n{GAP_MARKER}\n{passage.text()}" if before else passage.text()
+    return text
+
+
+def _fits(documents: Sequence[SourceDocument]) -> bool:
+    return (
+        len(documents) <= MAX_EVIDENCE_DOCUMENTS
+        and len(render_context(documents)) <= MAX_CONTEXT_CHARS
+    )
+
+
 def _for_scoring(
     own: Sequence[SourceDocument],
     excerpts: Sequence[SourceDocument],
+    record: ResearchRecord | None,
     domain: NormalizedDomain,
     settings: Settings,
 ) -> list[SourceDocument]:
     """
-    The company's homepage, quote, ordering and credit pages, then what outside pages
-    say, then the rest of its own pages, as far as they fit.
+    The company's homepage, quote, ordering and credit pages, then its pages that
+    back a fact, then what outside pages say, as far as they fit. The rest of its own
+    pages only fill up to ``enrichment_max_documents``.
     """
-    pages = _trimmed(own, domain, settings.research)
+    quotes = _own_quotes(record)
     first = url_key(str(own[0].url)) if own else None
-    core = [
-        page
-        for page in pages
-        if url_key(str(page.url)) == first
-        or page_type(str(page.url), page.title, domain=domain) in _CORE_PAGES
-    ]
-    rest = [page for page in pages if page not in core]
+    core: list[SourceDocument] = []
+    proven: list[SourceDocument] = []
+    rest: list[SourceDocument] = []
+    for page in own:
+        key = url_key(str(page.url))
+        if key == first or page_type(str(page.url), page.title, domain=domain) in (
+            _CORE_PAGES
+        ):
+            core.append(page)
+        elif key in quotes:
+            proven.append(page)
+        else:
+            rest.append(page)
+
+    # A line that several pages share stays on the first of them, so the pages that
+    # matter most come first here too.
+    trimmed = {
+        url_key(str(page.url)): page
+        for page in _trimmed([*core, *proven, *rest], domain, settings.research)
+    }
+    chosen: list[SourceDocument] = []
+    for page in [*core, *proven]:
+        key = url_key(str(page.url))
+        text = trimmed[key].text if key in trimmed else ""
+        # A page too long for the room that is left still gives its quotes.
+        for start in (text, ""):
+            read = page.revised(
+                title=strip_gap_markers(page.title),
+                text=_with_quotes(page, start, quotes.get(key, ())),
+            )
+            if read.text and _fits([*chosen, read]):
+                chosen.append(read)
+                break
+    chosen = select_documents(
+        [*chosen, *excerpts], max_documents=MAX_EVIDENCE_DOCUMENTS
+    )
+    fillers = [trimmed[key] for p in rest if (key := url_key(str(p.url))) in trimmed]
     return select_documents(
-        [*core, *excerpts, *rest],
-        max_documents=settings.pipeline.enrichment_max_documents,
+        [*chosen, *fillers],
+        max_documents=max(len(chosen), settings.pipeline.enrichment_max_documents),
     )
 
 
@@ -391,7 +466,11 @@ def _finished(
     if excluded is not None:
         return excluded
     documents = _for_scoring(
-        own, [page.document() for page in stored.excerpts], domain, settings
+        own,
+        [page.document() for page in stored.excerpts],
+        stored.record,
+        domain,
+        settings,
     )
     if not documents:
         return AssessmentFailed("NoEvidence", "no usable documents")

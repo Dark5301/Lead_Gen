@@ -10,11 +10,25 @@ import pytest
 from redis.asyncio import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 
-from leadgen.agents.deps import QualificationDeps
+from leadgen.agents.deps import (
+    MAX_CONTEXT_CHARS,
+    QualificationDeps,
+    evidence_documents,
+    render_context,
+)
 from leadgen.clients.probe import ProbeKind, ProbeResult
 from leadgen.clients.tavily import MAX_PAGE_CHARS, SourceDocument
 from leadgen.config.settings import Settings
+from leadgen.domain.company_research import RESEARCH_PIECES
 from leadgen.domain.errors import UpstreamError
+from leadgen.domain.research_schemas import (
+    ResearchedPiece,
+    ResearchFact,
+    ResearchRecord,
+    ResearchTokens,
+    TokenCount,
+)
+from leadgen.domain.schemas import MAX_EVIDENCE_DOCUMENTS
 from leadgen.services import evidence as evidence_mod
 from leadgen.services.assessment import (
     Assessment,
@@ -33,6 +47,7 @@ from leadgen.services.qualification import must_wait_for_budget
 from leadgen.services.research import ResearchTrace
 from leadgen.services.robots import HostRules
 from leadgen.utils.robots import parse_robots
+from leadgen.utils.text import GAP_MARKER, quote_in_context
 from tests.support.infra import MemoryRedis, UnlimitedBudget
 from tests.support.pipeline import SessionFactory, make_deps
 from tests.support.research import (
@@ -440,8 +455,159 @@ async def test_outside_facts_alone_never_qualify_a_lead() -> None:
     assert not seen.documents[2].is_first_party
 
 
+def _record(*facts: tuple[str, str]) -> ResearchRecord:
+    """A finished research whose accepted own-site facts are (url, quote)."""
+    tokens = TokenCount(model="openai:test", input=0, output=0)
+    pieces = {piece: ResearchedPiece(state="not_found") for piece in RESEARCH_PIECES}
+    if facts:
+        pieces["quoting_ordering"] = ResearchedPiece(
+            state="found_own_site",
+            facts=tuple(
+                ResearchFact(
+                    claim="a claim",
+                    quote=quote,
+                    url=url,
+                    own_site=True,
+                    date=None,
+                    estimate=False,
+                    old=False,
+                )
+                for url, quote in facts
+            ),
+        )
+    return ResearchRecord(
+        pieces=pieces,
+        credits_used=1,
+        credits_at_last_fact=None,
+        stop_reason="finished",
+        model="openai:test",
+        prompt_version="v1",
+        tokens=ResearchTokens(research=tokens, checks=tokens),
+    )
+
+
+def _choose(
+    own: Sequence[SourceDocument],
+    *facts: tuple[str, str],
+    excerpts: Sequence[SourceDocument] = (),
+) -> dict[str, SourceDocument]:
+    """What the scoring model reads, by address and in order."""
+    chosen = evidence_mod._for_scoring(
+        own, excerpts, _record(*facts), "acme.com", agent_settings()
+    )
+    assert len(chosen) <= MAX_EVIDENCE_DOCUMENTS
+    assert len(render_context(chosen)) <= MAX_CONTEXT_CHARS
+    return {str(d.url): d for d in chosen}
+
+
+def _reads(chosen: dict[str, SourceDocument], url: str, quote: str) -> bool:
+    """Whether the scorer finds the quote on that very page."""
+    if url not in chosen:
+        return False
+    [seen] = evidence_documents("acme.com", [chosen[url]])
+    return quote_in_context(quote, seen.normalized_text)
+
+
+HOME = page("https://acme.com/", "Acme Supply of Toledo.")
+
+
+def _plain(count: int, text: str = "") -> list[SourceDocument]:
+    """Own pages of no special type."""
+    return [
+        page(f"https://acme.com/p{n}", f"Page number {n} says this. {text}")
+        for n in range(count)
+    ]
+
+
+def test_pages_that_back_a_fact_are_read_before_pages_without_one() -> None:
+    plain = _plain(20)
+    proven = [str(d.url) for d in plain[10:20]]
+    facts = [(url, f"Page number {n} says this") for n, url in enumerate(proven, 10)]
+
+    chosen = _choose([HOME, *plain], *facts)
+
+    # Ten proven pages are more than enrichment_max_documents, so nothing fills up.
+    assert list(chosen) == [str(HOME.url), *proven]
+
+
+def test_pages_without_a_fact_only_fill_up_to_the_setting() -> None:
+    plain = _plain(20)
+    story = page("https://site.example.org/a", "Acme runs Prophet 21.")
+
+    chosen = _choose(
+        [HOME, *plain],
+        (str(plain[15].url), "Page number 15 says this"),
+        excerpts=[story],
+    )
+
+    limit = agent_settings().pipeline.enrichment_max_documents
+    assert list(chosen) == [
+        str(d.url) for d in [HOME, plain[15], story, *plain[: limit - 3]]
+    ]
+
+
+def test_a_proven_page_keeps_the_text_it_shares_with_an_unproven_one() -> None:
+    shared = "Our counter staff take every order by telephone."
+    unproven = page("https://acme.com/p1", f"{shared}\nFirst.")
+    proven = page("https://acme.com/p2", f"{shared}\nSecond.")
+
+    chosen = _choose(
+        [HOME, unproven, proven], (str(proven.url), "take every order by telephone")
+    )
+
+    assert list(chosen) == [str(d.url) for d in (HOME, proven, unproven)]
+    assert chosen[str(proven.url)].text == proven.text
+    assert shared not in chosen[str(unproven.url)].text
+
+
+def _long_page(name: str, quote: str) -> SourceDocument:
+    """Far longer than a page may be, with the quote where nothing points to it."""
+    filler = "\n".join(f"{name} filler line {n} about bearings" for n in range(600))
+    return page(
+        f"https://acme.com/{name}",
+        f"{filler}\nWords before it. {quote}. Words after it.\n{filler} end",
+    )
+
+
+def test_a_quote_cut_away_from_a_long_page_comes_back_with_its_context() -> None:
+    quote = "Two people at the counter key in each sheet"
+    long = _long_page("p1", quote)
+    url = str(long.url)
+    before = _choose([HOME, long])[url].text
+    assert quote not in before
+
+    chosen = _choose([HOME, long], (url, quote), (url, quote.upper()))
+
+    text = chosen[url].text
+    head, _, passage = text.rpartition(f"\n{GAP_MARKER}\n")
+    assert head == before.removesuffix(GAP_MARKER).rstrip()
+    assert f"Words before it. {quote}. Words after it." in passage
+    # Twice the same quote is one passage.
+    assert text.count(quote) == 1
+
+
+def test_a_quote_also_on_an_earlier_page_stays_on_the_page_of_its_fact() -> None:
+    quote = "Two people at the counter key in each sheet"
+    home = page("https://acme.com/", f"Acme Supply.\n{quote}")
+    copy = page("https://acme.com/p1", quote)
+
+    chosen = _choose([home, copy], (str(copy.url), quote))
+
+    assert _reads(chosen, str(copy.url), quote)
+
+
+def test_every_accepted_quote_is_read_when_the_long_pages_do_not_all_fit() -> None:
+    """Twelve pages of 8,000 characters would be far over the limit."""
+    facts = {f"p{n}": f"Clerk {n} keys in each sheet twice" for n in range(12)}
+    own = [HOME, *(_long_page(name, quote) for name, quote in facts.items())]
+    backed = [(f"https://acme.com/{name}", quote) for name, quote in facts.items()]
+
+    chosen = _choose(own, *backed)
+
+    assert [quote for url, quote in backed if not _reads(chosen, url, quote)] == []
+
+
 def test_there_is_always_room_for_the_company_s_own_core_pages() -> None:
-    settings = agent_settings()
     long = "We quote by hand. " * 2_000
     own = [page("https://acme.com/", f"Home. {long}")] + [
         page(f"https://acme.com/{name}", f"{title}. {long}", title=title)
@@ -451,10 +617,15 @@ def test_there_is_always_room_for_the_company_s_own_core_pages() -> None:
         page(f"https://site{n}.example.org/a", f"{n} " + "x" * 8_000) for n in range(20)
     ]
 
-    chosen = evidence_mod._for_scoring(own, excerpts, "acme.com", settings)
+    chosen = _choose(own, excerpts=excerpts)
 
-    assert [str(d.url) for d in chosen[:3]] == [str(d.url) for d in own]
-    assert len(chosen) <= settings.pipeline.enrichment_max_documents
+    assert list(chosen)[:3] == [str(d.url) for d in own]
+    # Short excerpts may use every place that is left, but no more.
+    short = [page(f"https://site{n}.example.org/a", f"Story {n}") for n in range(20)]
+    chosen = _choose(own, excerpts=short)
+    assert list(chosen) == [
+        str(d.url) for d in [*own, *short[: MAX_EVIDENCE_DOCUMENTS - 3]]
+    ]
 
 
 # --- what a retry keeps ------------------------------------------------------------

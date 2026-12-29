@@ -147,6 +147,8 @@ WEAK_SOURCES: Final[frozenset[str]] = frozenset(
         "cbinsights.com",
         "6sense.com",
         "enlyft.com",
+        "tavily.com",
+        "all.biz",
     }
 )
 
