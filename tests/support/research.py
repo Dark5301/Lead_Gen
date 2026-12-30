@@ -25,7 +25,12 @@ from leadgen.config.settings import Settings
 from leadgen.domain.errors import UpstreamError
 from leadgen.domain.research import ExtractDepth, SearchDepth
 from leadgen.domain.schemas import DiscoveryQuery, NormalizedDomain
-from leadgen.services.deps import PipelineDeps, QualifierV5, Researcher
+from leadgen.services.deps import (
+    PageVisitor,
+    PipelineDeps,
+    QualifierV5,
+    Researcher,
+)
 from leadgen.services.robots import HostRules, RobotsGate, RobotsVerdict
 from leadgen.utils.domains import domains_in_text
 from leadgen.utils.robots import parse_robots
@@ -140,13 +145,13 @@ class FakeWeb(StubSearch):
         *,
         results: Sequence[Sequence[SourceDocument] | Exception] = (),
         pages: Sequence[SourceDocument] = (),
-        mapped: Sequence[str] = (),
+        mapped: Sequence[str] | Exception = (),
         credits: int | None = None,
         extract_error: Exception | None = None,
     ) -> None:
         self.results = list(results)
         self.pages = {str(p.url): p for p in pages}
-        self.mapped = list(mapped)
+        self.mapped = mapped
         self.credits = credits
         self.extract_error = extract_error
         self.calls: list[tuple[str, Any]] = []
@@ -176,7 +181,9 @@ class FakeWeb(StubSearch):
 
     async def map(self, url: str, **kwargs: Any) -> list[str]:
         self.calls.append(("map", url))
-        return self.mapped
+        if isinstance(self.mapped, Exception):
+            raise self.mapped
+        return list(self.mapped)
 
     async def extract(
         self, urls: Sequence[str], *, timeout_s: float, depth: ExtractDepth = "basic"
@@ -217,6 +224,17 @@ class FakeRobots:
             verdict = [v for key, v in self.refused.items() if key in url]
             found[url] = verdict[0] if verdict else "allowed"
         return found
+
+
+class FakePages:
+    """The company's site, which still serves every page."""
+
+    def __init__(self) -> None:
+        self.visited: list[str] = []
+
+    async def visit(self, url: str, domain: NormalizedDomain) -> ProbeResult:
+        self.visited.append(url)
+        return homepage(url=url)
 
 
 def agent_settings(**overrides: Any) -> Settings:
@@ -307,6 +325,7 @@ def agent_deps(
     checker: Checker | None = None,
     web: StubSearch | None = None,
     robots: Any | None = None,
+    pages: PageVisitor | None = None,
     scorer: ScriptedAgent | None = None,
     **more: Any,
 ) -> PipelineDeps:
@@ -316,6 +335,7 @@ def agent_deps(
         model=(agent or ScriptedAgent()).model(),
         checker=build_fact_check_agent(settings.llm, "fact check prompt"),
         robots=cast(RobotsGate, robots or FakeRobots()),
+        pages=pages or FakePages(),
     )
     return make_deps(
         settings,

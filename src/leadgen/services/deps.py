@@ -123,6 +123,10 @@ class Prober(Protocol):
     async def aclose(self) -> None: ...
 
 
+class PageVisitor(Protocol):
+    async def visit(self, url: str, domain: NormalizedDomain) -> ProbeResult: ...
+
+
 class VectorStore(Protocol):
     async def upsert_lead(
         self,
@@ -276,6 +280,8 @@ class Researcher:
     # The fact check runs on llm.model.
     checker: Agent[None, FactChecks]
     robots: RobotsGate
+    # Whether the company's site still serves a page (LG-020-F4).
+    pages: PageVisitor
 
 
 type Qualifier = QualifierV1 | QualifierV2 | QualifierV3 | QualifierV5
@@ -441,6 +447,7 @@ async def build_pipeline_deps(
                 ),
                 checker=build_fact_check_agent(settings.llm, fact_check_prompt),
                 robots=RobotsGate(host_probe),
+                pages=host_probe,
             )
 
         closer = stack.pop_all()

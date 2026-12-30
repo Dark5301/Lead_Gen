@@ -207,9 +207,11 @@ def test_one_company_with_the_research_agent_fits_the_task_timeout() -> None:
 def test_the_steps_of_the_research_loop_fit_its_limit() -> None:
     settings = _base_settings()
     margin = 5
-    # A move asks for every robots.txt at the same time, and then extracts.
+    # A move asks for every robots.txt at the same time, visits the company's own
+    # pages at the same time, and then extracts.
     move = (
         HostProbe.ROBOTS_TIMEOUT_S
+        + HostProbe.PAGE_TIMEOUT_S
         + max(settings.research.extract_timeout_s, settings.research.map_timeout_s)
         + margin
     )

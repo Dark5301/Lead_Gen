@@ -2,13 +2,15 @@
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import date
 from typing import Any
 
+import httpx
 import pytest
 from pydantic_ai.exceptions import ModelHTTPError
 
+from leadgen.clients.probe import HostProbe
 from leadgen.clients.tavily import SourceDocument
 from leadgen.config.settings import Settings
 from leadgen.domain.company_research import RESEARCH_PIECES
@@ -16,6 +18,7 @@ from leadgen.domain.errors import UpstreamError
 from leadgen.domain.research_schemas import ResearchFact, ResearchRecord
 from leadgen.services import research_loop
 from leadgen.services.credits import Credits
+from leadgen.services.deps import PageVisitor
 from leadgen.services.research_loop import (
     LoopResult,
     LoopStart,
@@ -26,6 +29,7 @@ from leadgen.utils.html_text import Link
 from tests.support.research import (
     FINISH,
     Checker,
+    FakePages,
     FakeRobots,
     FakeWeb,
     Json,
@@ -89,6 +93,7 @@ class Run:
         web: FakeWeb | None = None,
         checks: Sequence[Script] = (),
         robots: FakeRobots | None = None,
+        pages: PageVisitor | None = None,
         limit: int = 12,
         used: int = 0,
         documents: Sequence[SourceDocument] = (HOME,),
@@ -99,6 +104,7 @@ class Run:
         self.checker = Checker(checks)
         self.web = web or FakeWeb()
         self.robots = robots or FakeRobots()
+        self.pages = pages
         self.credits = Credits(limit, used=used)
         self.saved: list[LoopResult] = []
         self._start = LoopStart(
@@ -112,6 +118,7 @@ class Run:
             checker=self.checker,
             web=self.web,
             robots=self.robots,
+            pages=self.pages,
         )
 
         async def save(result: LoopResult) -> None:
@@ -445,6 +452,194 @@ async def test_disallowed_paths_of_the_own_site_are_not_listed(
     assert "/quotes" not in run.agent.prompts[1]
 
 
+# --- old copies of the company's own pages --------------------------------------
+
+type Site = Callable[[httpx.Request], httpx.Response | Awaitable[httpx.Response]]
+
+OLD_TEXT = "We still take every order by fax."
+OLD = page("https://acme.com/orders", OLD_TEXT)
+
+
+def _site(handler: Site, *, address: str = "93.184.216.34") -> HostProbe:
+    """The company's site behind the real probe."""
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        answer = handler(request)
+        return answer if isinstance(answer, httpx.Response) else await answer
+
+    async def resolve(host: str) -> list[str]:
+        return [address]
+
+    return HostProbe(
+        httpx.AsyncClient(transport=httpx.MockTransport(handle)),
+        timeout_s=5.0,
+        resolver=resolve,
+    )
+
+
+def _moved(url: str) -> httpx.Response:
+    return httpx.Response(301, headers={"Location": url})
+
+
+def _reads_orders(site: HostProbe, web: FakeWeb | None = None) -> Run:
+    return Run(
+        [turn(open_links(1)), turn()],
+        web=web or FakeWeb(pages=[OLD]),
+        pages=site,
+        links=[Link("https://acme.com/orders", "Orders")],
+    )
+
+
+def _missing(_: httpx.Request) -> httpx.Response:
+    return httpx.Response(404, text="Not here")
+
+
+def _to_the_homepage(request: httpx.Request) -> httpx.Response:
+    if request.url.path == "/orders":
+        return _moved("https://acme.com/")
+    return httpx.Response(200)
+
+
+def _to_another_site(_: httpx.Request) -> httpx.Response:
+    return _moved("https://parent.example/orders")
+
+
+def _silent(_: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectTimeout("secret provider text")
+
+
+@pytest.mark.parametrize(
+    ("handler", "reason"),
+    [
+        (_missing, "its site answered 404"),
+        (_to_the_homepage, "its site sends visitors to another page"),
+        (_to_another_site, "its site sends visitors to another page"),
+        (_silent, "its site did not answer"),
+    ],
+)
+async def test_an_own_page_the_site_no_longer_serves_is_not_read(
+    settings: Settings, handler: Site, reason: str
+) -> None:
+    run = _reads_orders(_site(handler))
+
+    result = await run.result(settings)
+
+    assert run.web.calls == []
+    assert run.credits.used == 0
+    assert f"last_move: link 1 was not opened: {reason}" in run.agent.prompts[1]
+    assert OLD_TEXT not in run.agent.prompts[1]
+    assert [str(d.url) for d in result.own_documents] == ["https://acme.com/"]
+
+
+async def test_an_own_page_at_a_private_address_is_not_visited_or_read(
+    settings: Settings,
+) -> None:
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(str(request.url))
+        return httpx.Response(200)
+
+    run = _reads_orders(_site(handler, address="10.0.0.5"))
+
+    await run.record(settings)
+
+    assert asked == []
+    assert run.web.calls == []
+
+
+async def test_an_old_copy_that_came_with_a_search_is_not_read_either(
+    settings: Settings,
+) -> None:
+    run = Run(
+        [turn(search("acme orders")), turn(open_links(1)), turn()],
+        web=FakeWeb(results=[[OLD]]),
+        pages=_site(_missing),
+    )
+
+    await run.record(settings)
+
+    assert "its site answered 404" in run.agent.prompts[2]
+    assert "<document" not in run.agent.prompts[2]
+    assert run.credits.used == 1
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "https://acme.com/orders",
+        "https://www.acme.com/orders",
+        "https://www.acme.com/orders/",
+    ],
+)
+async def test_an_own_page_that_only_moves_to_https_or_www_is_read(
+    settings: Settings, target: str
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == target:
+            return httpx.Response(200)
+        return _moved(target)
+
+    run = Run(
+        [turn(open_links(1)), turn()],
+        web=FakeWeb(pages=[page("http://acme.com/orders", OLD_TEXT)]),
+        pages=_site(handler),
+        links=[Link("http://acme.com/orders", "Orders")],
+    )
+
+    await run.record(settings)
+
+    assert run.web.asked("extract") == [["http://acme.com/orders"]]
+    assert OLD_TEXT in run.agent.prompts[1]
+    assert run.credits.used == 1
+
+
+async def test_own_pages_are_visited_together_and_outside_pages_never(
+    settings: Settings,
+) -> None:
+    paths = ["/a-quote", "/b-quote", "/c-quote"]
+    asked: list[str] = []
+    all_here = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(str(request.url))
+        if len(asked) == len(paths):
+            all_here.set()
+        # One after the other, the first would wait here for ever.
+        await asyncio.wait_for(all_here.wait(), timeout=5)
+        return httpx.Response(404 if request.url.path == "/b-quote" else 200)
+
+    own = [page(f"https://acme.com{path}", f"Page {path}") for path in paths]
+    run = Run(
+        [turn(search("acme erp")), turn(open_links(1, 2, 3, 4)), turn()],
+        web=FakeWeb(results=[[STORY]], pages=own),
+        pages=_site(handler),
+        links=[Link(str(d.url), "Quote") for d in own],
+    )
+
+    await run.record(settings)
+
+    assert sorted(asked) == [f"https://acme.com{path}" for path in paths]
+    assert run.web.asked("extract") == [
+        ["https://acme.com/a-quote", "https://acme.com/c-quote"]
+    ]
+    assert "Prophet 21" in run.agent.prompts[2]
+
+
+async def test_a_page_robots_may_not_read_is_not_visited(settings: Settings) -> None:
+    pages = FakePages()
+    run = Run(
+        [turn(open_links(1)), turn()],
+        pages=pages,
+        robots=FakeRobots(acme_com__orders="disallowed"),
+        links=[Link("https://acme.com/orders", "Orders")],
+    )
+
+    await run.record(settings)
+
+    assert pages.visited == []
+
+
 # --- credits ------------------------------------------------------------------
 
 
@@ -747,6 +942,86 @@ async def test_two_tavily_errors_in_a_row_end_the_loop(
     # A failed search may be billed, so it counts.
     assert record.credits_used == 2
     assert record.searches == ()
+
+
+LIST_SITE: Json = {"kind": "list_site"}
+NOT_LISTED = "last_move: failed: this site cannot be listed; search or open links"
+
+
+@pytest.mark.parametrize("mapped", [tavily_error(), TimeoutError(), []])
+async def test_a_site_that_cannot_be_listed_is_tried_once_and_the_loop_goes_on(
+    settings: Settings, mapped: list[str] | Exception
+) -> None:
+    run = Run(
+        [
+            turn(LIST_SITE, card=CARD),
+            turn(LIST_SITE),
+            turn(search("acme erp")),
+            turn(open_links(1)),
+            turn(facts=[P21], page_notes=[STORY_NOTE]),
+        ],
+        web=FakeWeb(mapped=mapped, results=[[STORY]]),
+    )
+
+    record = await run.record(settings)
+
+    assert run.web.asked("map") == ["https://acme.com/"]
+    assert NOT_LISTED in run.agent.prompts[1]
+    assert "last_move: refused: this site was already listed" in run.agent.prompts[2]
+    assert record.stop_reason == "finished"
+    assert list(_facts(record)) == ["software"]
+
+
+async def test_a_refused_account_in_list_site_stops_everything(
+    settings: Settings,
+) -> None:
+    run = Run(
+        [turn(LIST_SITE)],
+        web=FakeWeb(mapped=tavily_error("InvalidAPIKeyError", retryable=False)),
+    )
+
+    with pytest.raises(UpstreamError, match="InvalidAPIKeyError"):
+        await run.record(settings)
+
+
+@pytest.mark.parametrize("mapped", [tavily_error(), []])
+async def test_a_failed_list_site_neither_counts_as_a_tavily_error_nor_resets_them(
+    settings: Settings, mapped: list[str] | Exception
+) -> None:
+    run = Run(
+        [turn(search("a b")), turn(LIST_SITE), turn(search("c d"))],
+        web=FakeWeb(results=[tavily_error(), tavily_error()], mapped=mapped),
+    )
+
+    assert (await run.record(settings)).stop_reason == "tavily_errors"
+    # All three moves were made: the failed list_site was not the second error.
+    assert [name for name, _ in run.web.calls] == ["search", "map", "search"]
+
+
+@pytest.mark.parametrize("move", [search("secret words"), LIST_SITE, open_links(1)])
+async def test_a_failed_move_logs_its_status_and_no_provider_text(
+    settings: Settings, caplog: pytest.LogCaptureFixture, move: Json
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    failed = UpstreamError(
+        service="tavily", retryable=True, status_code=432, error_type="HTTPStatusError"
+    )
+    failed.__cause__ = RuntimeError(_PROVIDER_TEXT)
+    run = Run(
+        [turn(move, facts=[QUOTE]), turn()],
+        web=FakeWeb(results=[failed], mapped=failed, extract_error=failed),
+        links=[Link("https://acme.com/orders?token=1", "Orders")],
+    )
+
+    await run.record(settings)
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert warnings == [
+        f"research move failed domain=acme.com kind={move['kind']} "
+        "error_type=HTTPStatusError status=432"
+    ]
+    for secret in (_PROVIDER_TEXT, "Email us for a quote", "secret words", "token"):
+        assert secret not in caplog.text
 
 
 async def test_a_failed_extract_is_given_back_and_ready_pages_are_read(

@@ -2,6 +2,7 @@
 
 import asyncio
 import gzip
+import logging
 import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
 
@@ -446,6 +447,119 @@ async def test_the_total_timeout_makes_it_unreachable() -> None:
         await probe.aclose()
 
     assert result.kind == "unreachable"
+
+
+# --- the log of an unreachable homepage --------------------------------------------
+
+
+def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "leadgen.clients.probe" and r.levelno >= logging.WARNING
+    ]
+
+
+async def test_an_unreachable_homepage_logs_the_error_type_of_each_address(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.scheme == "https":
+            raise httpx.ConnectTimeout("secret provider text")
+        if request.url.path == "/":
+            return _redirect("/start?token=secret")
+        raise httpx.ReadError("secret provider text")
+
+    net = _Net(handler, dns={"www.acme.com": _gai(socket.EAI_AGAIN)})
+
+    assert (await _probe(net)).kind == "unreachable"
+
+    assert _warnings(caplog) == [
+        "homepage unreachable domain=acme.com errors=https://acme.com/ ConnectTimeout, "
+        "https://www.acme.com/ gaierror, http://acme.com/ ReadError"
+    ]
+    # httpx logs its own requests; the worker keeps those off.
+    ours = "".join(r.getMessage() for r in caplog.records if r.name != "httpx")
+    assert "secret" not in ours
+
+
+async def test_time_that_runs_out_is_logged_for_the_addresses_tried(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def slow(_r: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(30)
+        return _ok()
+
+    probe = _Net(slow).probe(timeout_s=0.05)
+    try:
+        await probe.probe(_DOMAIN)
+    finally:
+        await probe.aclose()
+
+    assert _warnings(caplog) == [
+        "homepage unreachable domain=acme.com errors=https://acme.com/ TimeoutError"
+    ]
+
+
+@pytest.mark.parametrize("dns", [None, _gai(socket.EAI_NONAME), ["10.0.0.5"]])
+async def test_other_answers_log_no_warning(
+    caplog: pytest.LogCaptureFixture, dns: list[str] | OSError | None
+) -> None:
+    await _probe(_Net(lambda _r: _ok("nope", 500), default_dns=dns))
+
+    assert _warnings(caplog) == []
+
+
+# --- one page of the company -------------------------------------------------------
+
+
+async def _visit(net: _Net, url: str) -> ProbeResult:
+    probe = net.probe()
+    try:
+        return await probe.visit(url, _DOMAIN)
+    finally:
+        await probe.aclose()
+
+
+async def test_a_visit_tries_one_address_and_reads_no_body() -> None:
+    wire = _Wire(b"x" * 100)
+    net = _Net(lambda _r: httpx.Response(200, stream=wire))
+
+    result = await _visit(net, "https://acme.com/orders?page=2")
+
+    assert (result.kind, result.status_code, result.body) == ("ok", 200, "")
+    assert result.final_url == "https://acme.com/orders?page=2"
+    assert net.urls == ["https://acme.com/orders?page=2"]
+    assert wire.reads == 0
+
+
+async def test_a_visit_never_follows_to_a_private_address(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    net = _Net(
+        lambda _r: _redirect("https://intern.acme.com/orders"),
+        dns={"intern.acme.com": ["10.0.0.5"]},
+    )
+
+    assert (await _visit(net, "https://acme.com/orders")).kind == "unsafe"
+    assert net.urls == ["https://acme.com/orders"]
+    assert _warnings(caplog) == []
+
+
+async def test_a_visit_has_a_short_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def slow(_r: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(30)
+        return _ok()
+
+    monkeypatch.setattr(HostProbe, "PAGE_TIMEOUT_S", 0.05)
+
+    result = await asyncio.wait_for(
+        _visit(_Net(slow), "https://acme.com/orders"), timeout=5
+    )
+
+    assert (result.kind, result.error_type) == ("unreachable", "TimeoutError")
 
 
 async def test_an_ip_literal_redirect_target_is_unreachable_and_not_fetched() -> None:

@@ -15,6 +15,9 @@ The same client reads robots.txt files (LG-020), with the same address check at
 every hop. Those alone follow a redirect to another site, as RFC 9309 says. Their
 text goes to ``utils.robots`` only: never to a model or a log.
 
+It also visits single pages of the company (LG-020-F4), to learn whether the site
+still serves them. The body of such a page is not read.
+
 Residual risk, accepted: DNS rebinding between the address check and the
 connection. The probe only sends GETs.
 """
@@ -22,6 +25,7 @@ connection. The probe only sends GETs.
 import asyncio
 import contextlib
 import ipaddress
+import logging
 import socket
 import zlib
 from collections.abc import Awaitable, Callable
@@ -48,6 +52,8 @@ _DEFLATE_ENCODINGS: Final[frozenset[str]] = frozenset({"gzip", "x-gzip", "deflat
 _ANY_ZLIB_HEADER: Final[int] = zlib.MAX_WBITS | 32
 _REDIRECT_STATUS: Final[frozenset[int]] = frozenset({301, 302, 303, 307, 308})
 
+_logger = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True, slots=True)
 class ProbeResult:
@@ -57,6 +63,8 @@ class ProbeResult:
     body: str  # at most the configured limit, decoded; "" unless "ok"
     hops: int  # redirect responses seen
     final_url: str | None = None  # set for "ok": the URL that served the body
+    # Why one address gave no answer: a type or a word of ours, never a message.
+    error_type: str | None = None
 
 
 RobotsKind = Literal["rules", "no_rules", "no_answer", "unresolvable", "unsafe"]
@@ -70,9 +78,16 @@ class RobotsAnswer:
     text: str = field(default="", repr=False)  # only for "rules"
 
 
-def _result(kind: ProbeKind, hops: int = 0) -> ProbeResult:
+def _result(
+    kind: ProbeKind, hops: int = 0, *, error_type: str | None = None
+) -> ProbeResult:
     return ProbeResult(
-        kind=kind, final_domain=None, status_code=None, body="", hops=hops
+        kind=kind,
+        final_domain=None,
+        status_code=None,
+        body="",
+        hops=hops,
+        error_type=error_type,
     )
 
 
@@ -95,6 +110,8 @@ class HostProbe:
     # For all the addresses tried for one robots.txt, together.
     ROBOTS_TIMEOUT_S: Final = 20.0
     ROBOTS_MAX_BYTES: Final = 500 * 1024
+    # For one visit to one page, redirects included.
+    PAGE_TIMEOUT_S: Final = 10.0
 
     def __init__(
         self,
@@ -113,15 +130,37 @@ class HostProbe:
         body_deadline = (
             asyncio.get_running_loop().time() + self._timeout_s - self.BODY_MARGIN_S
         )
+        errors: dict[str, str] = {}
         try:
             async with asyncio.timeout(self._timeout_s):
-                return await self._probe(domain, body_deadline)
+                result = await self._probe(domain, body_deadline, errors)
         except TimeoutError:
-            return _result("unreachable")
+            result = _result("unreachable")
+        if result.kind == "unreachable":
+            _logger.warning(
+                "homepage unreachable domain=%s errors=%s",
+                domain,
+                ", ".join(f"{url} {error}" for url, error in errors.items()),
+            )
+        return result
+
+    async def visit(self, url: str, domain: NormalizedDomain) -> ProbeResult:
+        """
+        What a page of ``domain`` answers now, without its body.
+
+        Addresses are checked and redirects followed as for the homepage, but only
+        this one address is tried.
+        """
+        try:
+            async with asyncio.timeout(self.PAGE_TIMEOUT_S):
+                return await self._follow(url, domain, None)
+        except TimeoutError:
+            return _result("unreachable", error_type="TimeoutError")
 
     async def _probe(
-        self, domain: NormalizedDomain, body_deadline: float
+        self, domain: NormalizedDomain, body_deadline: float, errors: dict[str, str]
     ) -> ProbeResult:
+        """``errors`` gets the error type of each address that was tried."""
         candidates = (
             f"https://{domain}/",
             f"https://www.{domain}/",
@@ -129,7 +168,10 @@ class HostProbe:
         )
         outcomes: list[ProbeResult] = []
         for url in candidates:
+            # Stays when the total time runs out during this address.
+            errors[url] = "TimeoutError"
             outcome = await self._follow(url, domain, body_deadline)
+            errors[url] = outcome.error_type or outcome.kind
             if outcome.kind in ("ok", "redirected", "unsafe"):
                 return outcome
             outcomes.append(outcome)
@@ -219,8 +261,9 @@ class HostProbe:
         return data.decode("utf-8", errors="replace")
 
     async def _follow(
-        self, start: str, domain: NormalizedDomain, body_deadline: float
+        self, start: str, domain: NormalizedDomain, body_deadline: float | None
     ) -> ProbeResult:
+        """Without a ``body_deadline`` the body is not read."""
         url = start
         hops = 0
         while True:
@@ -236,9 +279,13 @@ class HostProbe:
                             target = urljoin(url, location)
                             final = normalize_domain(target)
                         except ValueError:
-                            return _result("unreachable", hops)
+                            return _result(
+                                "unreachable", hops, error_type="BadRedirect"
+                            )
                         if final is None:
-                            return _result("unreachable", hops)
+                            return _result(
+                                "unreachable", hops, error_type="BadRedirect"
+                            )
                         if final != domain:
                             # Never fetched: it is another site's business.
                             return ProbeResult(
@@ -249,10 +296,16 @@ class HostProbe:
                                 hops=hops,
                             )
                         if hops > self.MAX_HOPS:
-                            return _result("unreachable", hops)
+                            return _result(
+                                "unreachable", hops, error_type="TooManyRedirects"
+                            )
                         url = target
                         continue
-                    body = await self._read_body(response, body_deadline)
+                    body = (
+                        ""
+                        if body_deadline is None
+                        else await self._read_body(response, body_deadline)
+                    )
                     return ProbeResult(
                         kind="ok",
                         final_domain=None,
@@ -261,8 +314,8 @@ class HostProbe:
                         hops=hops,
                         final_url=url,
                     )
-            except httpx.HTTPError, httpx.InvalidURL:
-                return _result("unreachable", hops)
+            except (httpx.HTTPError, httpx.InvalidURL) as exc:
+                return _result("unreachable", hops, error_type=type(exc).__name__)
 
     async def _check_target(self, url: str) -> ProbeResult | None:
         """None when the URL may be fetched; otherwise the result to return."""
@@ -271,25 +324,26 @@ class HostProbe:
             port = parts.port
             host = parts.hostname
         except ValueError:
-            return _result("unreachable")
+            return _result("unreachable", error_type="BadAddress")
         if parts.scheme not in ("http", "https") or not host:
-            return _result("unreachable")
+            return _result("unreachable", error_type="BadAddress")
         if port is not None and port not in _ALLOWED_PORTS:
-            return _result("unreachable")
+            return _result("unreachable", error_type="BadAddress")
         try:
             addresses = await self._resolver(host)
         except socket.gaierror as exc:
+            error_type = type(exc).__name__
             if exc.errno == socket.EAI_NONAME:
-                return _result("unresolvable")
-            return _result("unreachable")
-        except OSError:
-            return _result("unreachable")
+                return _result("unresolvable", error_type=error_type)
+            return _result("unreachable", error_type=error_type)
+        except OSError as exc:
+            return _result("unreachable", error_type=type(exc).__name__)
         if not addresses:
-            return _result("unreachable")
+            return _result("unreachable", error_type="NoAddress")
         try:
             public = all(ipaddress.ip_address(a).is_global for a in addresses)
         except ValueError:
-            return _result("unreachable")
+            return _result("unreachable", error_type="BadAddress")
         return None if public else _result("unsafe")
 
     async def _read_body(self, response: httpx.Response, deadline: float) -> str:

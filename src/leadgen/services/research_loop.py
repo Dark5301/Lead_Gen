@@ -31,6 +31,7 @@ from leadgen.agents.research import (
     render_turn,
     run_research_turn,
 )
+from leadgen.clients.probe import ProbeResult
 from leadgen.clients.tavily import TITLE_MAX_CHARS, SourceDocument
 from leadgen.config.settings import research_llm
 from leadgen.domain.company_research import (
@@ -97,7 +98,7 @@ REQUESTS_PER_RUN: Final[int] = 2
 LOOP_TIMEOUT_S: Final[float] = 1_200.0
 TURN_TIMEOUT_S: Final[float] = 300.0
 CHECK_TIMEOUT_S: Final[float] = 150.0
-MOVE_TIMEOUT_S: Final[float] = 60.0
+MOVE_TIMEOUT_S: Final[float] = 70.0
 
 # The next turn after a busy moment at the model waits this long, by failures in a row.
 RETRY_PAUSES_S: Final[tuple[float, ...]] = (20.0, 60.0)
@@ -112,6 +113,9 @@ MAX_LINKS: Final[int] = 999
 EXCERPT_SIDE_CHARS: Final[int] = 400
 
 UNUSABLE_ANSWER: Final = "UnexpectedModelBehavior"
+SITE_NOT_LISTED: Final = (
+    "failed: this site cannot be listed; search or open links instead"
+)
 
 _ADDRESS_RE: Final = re.compile(r"://|\bwww\.", re.IGNORECASE)
 _OPERATOR_RE: Final = re.compile(r"(?<!\w)[a-z]+:\S|(?:^|\s)-\w", re.IGNORECASE)
@@ -172,6 +176,19 @@ def _titled(link: _Link, document: SourceDocument | None) -> SourceDocument | No
     if document is None or document.title:
         return document
     return document.revised(title=truncate(link.title, TITLE_MAX_CHARS))
+
+
+def _not_served(url: str, answer: ProbeResult) -> str | None:
+    """Why a page of the company's own site may be an old copy, or None."""
+    if answer.kind == "redirected":
+        return "its site sends visitors to another page"
+    if answer.kind != "ok" or answer.final_url is None or answer.status_code is None:
+        return "its site did not answer"
+    if url_key(answer.final_url) != url_key(url):
+        return "its site sends visitors to another page"
+    if not 200 <= answer.status_code < 300:
+        return f"its site answered {answer.status_code}"
+    return None
 
 
 def refused_words(words: str) -> str | None:
@@ -619,12 +636,17 @@ class _Loop:
             if error_type in ACCOUNT_ERRORS:
                 raise
             _logger.warning(
-                "research move failed domain=%s kind=%s error_type=%s",
+                "research move failed domain=%s kind=%s error_type=%s status=%s",
                 self._domain,
                 move.kind,
                 error_type,
+                _status_of(exc),
             )
             self._refused_in_a_row = 0
+            if move.kind == "list_site":
+                # Says something about this site, not about Tavily.
+                self._notices.append(SITE_NOT_LISTED)
+                return None
             self._notices.append("failed: the search service had an error")
             self._tavily_errors_in_a_row += 1
             if self._tavily_errors_in_a_row >= MAX_TAVILY_ERRORS:
@@ -666,7 +688,25 @@ class _Loop:
                 else "its site did not say whether robots may read it"
             )
             self._notices.append(f"link {link.number} was not opened: {reason}")
-        await self._fetch(allowed)
+        await self._fetch(await self._still_served(allowed))
+
+    async def _still_served(self, links: Sequence[_Link]) -> list[_Link]:
+        """
+        Without the company's own pages that its site no longer serves.
+
+        Tavily can hold an old copy of those. All are visited at the same time.
+        """
+        own = [link for link in links if link.own_site]
+        answers = await asyncio.gather(
+            *(self._researcher.pages.visit(link.url, self._domain) for link in own)
+        )
+        gone: set[int] = set()
+        for link, answer in zip(own, answers, strict=True):
+            reason = _not_served(link.url, answer)
+            if reason is not None:
+                gone.add(link.number)
+                self._notices.append(f"link {link.number} was not opened: {reason}")
+        return [link for link in links if link.number not in gone]
 
     async def _fetch(self, links: Sequence[_Link]) -> None:
         """Read the pages the search brought already, and extract the others."""
@@ -724,8 +764,10 @@ class _Loop:
 
     async def _list_site(self) -> None:
         if self._site_listed:
-            raise _RefusedError("the pages of this site were already listed")
+            raise _RefusedError("this site was already listed, or cannot be listed")
         self._must_afford(map_credits(self._cfg.map_limit))
+        # Tried once, whatever comes of it.
+        self._site_listed = True
         urls = await self._tavily.map(
             f"https://{self._domain}/",
             max_depth=self._cfg.map_depth,
@@ -734,9 +776,11 @@ class _Loop:
             exclude_paths=MAP_EXCLUDE_PATHS,
             timeout_s=self._cfg.map_timeout_s,
         )
-        self._tavily_errors_in_a_row = 0
-        self._site_listed = True
+        if not urls:
+            self._notices.append(SITE_NOT_LISTED)
+            return
         verdicts = await self._researcher.robots.check(urls)
+        self._tavily_errors_in_a_row = 0
         new = self._list_own(
             [Link(url, "") for url in urls if verdicts[url] == "allowed"]
         )
