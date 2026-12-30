@@ -330,18 +330,19 @@ def test_the_repository_labels_file_validates() -> None:
     eval_set = load_eval_set(_REPO / "eval" / "labels.toml")
 
     assert Counter(c.category for c in eval_set.cases) == {
-        "positive_target": 15,
+        "positive_target": 14,
         "mid_size": 2,
         "too_big": 9,
         "manufacturer": 5,
         "vendor": 4,
         "already_automated": 2,
-        "not_a_fit": 7,
-        "blog_media": 7,
-        "directory": 5,
+        "not_a_fit": 4,
+        "blog_media": 3,
+        "directory": 4,
         "parked": 3,
         "redirect": 3,
         "registered_agent_or_placeholder": 3,
+        "closed_to_us": 5,
     }
     assert all(c.note and c.verified_on <= date.today() for c in eval_set.cases)
     companyname = next(c for c in eval_set.cases if c.domain == "companyname.com")

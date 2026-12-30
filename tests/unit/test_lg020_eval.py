@@ -806,8 +806,14 @@ note = "No careers page."
     assert "stranger.com" in capsys.readouterr().err
 
 
-def test_the_labels_file_has_no_closed_case_yet() -> None:
-    """The architect moves companies there; this ticket must not (R1)."""
+def test_the_labels_file_names_the_sites_that_refuse_us() -> None:
+    """Only the architect moves a company there, on evidence from a visit (R1)."""
     cases = load_eval_set(_REPO / "eval" / "labels.toml").cases
 
-    assert not [c for c in cases if c.category == "closed_to_us"]
+    assert {c.domain for c in cases if c.category == "closed_to_us"} == {
+        "bartlettbearing.com",
+        "blackandco.com",
+        "bolt.com.au",
+        "inlandindustrial.ca",
+        "teamarg.com",
+    }

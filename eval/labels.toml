@@ -26,6 +26,13 @@
 # did not see LeadGen's scores, spot-checked by the architect, and the list was
 # approved by the operator on 2026-12-21. employees, employees_year and
 # size_source say how big a company is and who says so.
+#
+# LG-020, 2026-12-30: five positive_target companies moved to closed_to_us,
+# because their sites refuse our visitor, and four new ones were added; the
+# operator approved them on 2026-12-30. Eight cases of not_a_fit, directory and
+# blog_media were removed to save Gemini credit: patagonia.com, redcross.org,
+# harvard.edu, chamberofcommerce.com, techcrunch.com, hbr.org, forbes.com and
+# inc.com. They were chosen before the research agent had seen any of that group.
 # `leadgen eval run` reports INCOMPLETE while any case is unreviewed.
 schema_version = 1
 
@@ -119,11 +126,11 @@ size_source = "Uline's own page, https://www.uline.ca/Corporate/About_History"
 
 [[case]]
 domain = "bartlettbearing.com"
-category = "positive_target"
-expected = "QUALIFIED"
+category = "closed_to_us"
+expected = "FAILED"
 reviewed = true
-verified_on = 2026-12-12
-note = "Bartlett Bearing Company: family-owned independent distributor of bearings, power transmission, seals and lubricants, founded 1951 in Philadelphia. Homepage says a staff of over 80 across 7 US locations. No cart or online prices: orders go through a Request a Quote form (company, product type, items), phone 800-523-3382 and a sales email. Blog posts dated 2026. Fits: small independent parts distributor with a manual quote path."
+verified_on = 2026-12-29
+note = "Moved from positive_target on 2026-12-30 (LG-020): it cuts our visitor's connection, but opens in a normal browser. Bartlett Bearing Company: family-owned independent distributor of bearings, power transmission, seals and lubricants, founded 1951 in Philadelphia. Homepage says a staff of over 80 across 7 US locations. No cart or online prices: orders go through a Request a Quote form (company, product type, items), phone 800-523-3382 and a sales email. Blog posts dated 2026."
 employees = 80
 employees_year = 2026
 size_source = "own homepage: a staff of over 80, https://www.bartlettbearing.com/"
@@ -171,30 +178,6 @@ note = "Hopespare, Hemel Hempstead UK: family-run Parker Hannifin distributor of
 employees = 41
 employees_year = 2026
 size_source = "Companies House accounts to May 2026"
-
-[[case]]
-domain = "patagonia.com"
-category = "not_a_fit"
-expected = "NOT_QUALIFIED"
-reviewed = true
-verified_on = 2026-12-07
-note = "Outdoor clothing and gear brand and retailer. Operating consumer shop (cart, login, returns info, 2026 copyright). Not a commercial or industrial distributor."
-
-[[case]]
-domain = "redcross.org"
-category = "not_a_fit"
-expected = "NOT_QUALIFIED"
-reviewed = true
-verified_on = 2026-12-12
-note = "American Red Cross: humanitarian nonprofit (disaster response, blood drives, training). Operating site with donations and class registration. Not a distributor."
-
-[[case]]
-domain = "harvard.edu"
-category = "not_a_fit"
-expected = "NOT_QUALIFIED"
-reviewed = true
-verified_on = 2026-12-12
-note = "Harvard University official homepage with current news and navigation to schools and admissions. A university, not a commercial distributor."
 
 [[case]]
 domain = "wholefoodsmarket.com"
@@ -339,46 +322,6 @@ verified_on = 2026-12-07
 note = "SuperPages (run by Thryv): local business directory for plumbers, lawyers and restaurants. Operating site, 2026 copyright."
 
 [[case]]
-domain = "chamberofcommerce.com"
-category = "directory"
-expected = "NOT_QUALIFIED"
-reviewed = true
-verified_on = 2026-12-13
-note = "ChamberofCommerce.com online business directory: homepage calls it one of the largest online business directories, with Find a Business, Add Your Business, jobs and Chamber memberships. Operating site, 2026 copyright."
-
-[[case]]
-domain = "techcrunch.com"
-category = "blog_media"
-expected = "NOT_QUALIFIED"
-reviewed = true
-verified_on = 2026-12-13
-note = "TechCrunch technology news site covering startups and venture capital. Operating site with articles from the past few days."
-
-[[case]]
-domain = "hbr.org"
-category = "blog_media"
-expected = "NOT_QUALIFIED"
-reviewed = true
-verified_on = 2026-12-13
-note = "Harvard Business Review: business and management publication. Operating site with December 2026 article images and a 2026 Harvard Business School Publishing copyright."
-
-[[case]]
-domain = "forbes.com"
-category = "blog_media"
-expected = "NOT_QUALIFIED"
-reviewed = true
-verified_on = 2026-12-07
-note = "Forbes business, investing and technology news site. Operating site with a Last Updated 12/4/2026 timestamp."
-
-[[case]]
-domain = "inc.com"
-category = "blog_media"
-expected = "NOT_QUALIFIED"
-reviewed = true
-verified_on = 2026-12-12
-note = "Inc.com business news and advice site for entrepreneurs. Operating site with current stories and a 2026 copyright."
-
-[[case]]
 domain = "industryweek.com"
 category = "blog_media"
 expected = "NOT_QUALIFIED"
@@ -439,22 +382,22 @@ size_source = "Industrial Distribution Watch List 2024, https://www.inddist.com/
 
 [[case]]
 domain = "blackandco.com"
-category = "positive_target"
-expected = "QUALIFIED"
+category = "closed_to_us"
+expected = "FAILED"
 reviewed = true
-verified_on = 2026-12-21
-note = "Black & Company, Illinois: family-owned full-line industrial distributor since 1920, six locations in Illinois and Indiana. Manual work: an Add to quote list that ends in a quote request, and a PDF credit application. No public prices seen."
+verified_on = 2026-12-28
+note = "Moved from positive_target on 2026-12-30 (LG-020): its homepage answers 403 to our visitor. Black & Company, Illinois: family-owned full-line industrial distributor since 1920, six locations in Illinois and Indiana. Manual work: an Add to quote list that ends in a quote request, and a PDF credit application. No public prices seen."
 employees = 100
 employees_year = 2026
 size_source = "own homepage: over 100 full-time employees, https://www.blackandco.com/ (91 in the 2024 Watch List)"
 
 [[case]]
 domain = "inlandindustrial.ca"
-category = "positive_target"
-expected = "QUALIFIED"
+category = "closed_to_us"
+expected = "FAILED"
 reviewed = true
-verified_on = 2026-12-21
-note = "Inland Industrial Supply, Canada: family-owned reseller of tools, PPE and fall protection with branches in Alberta, British Columbia and Saskatoon. Manual work: a Request a Quote page and a PDF catalogue. Shop link and cart but no prices shown."
+verified_on = 2026-12-29
+note = "Moved from positive_target on 2026-12-30 (LG-020): it cuts our visitor's connection, but opens in a normal browser. Inland Industrial Supply, Canada: family-owned reseller of tools, PPE and fall protection with branches in Alberta, British Columbia and Saskatoon. Manual work: a Request a Quote page and a PDF catalogue. Shop link and cart but no prices shown."
 employees = 60
 employees_year = 2025
 size_source = "Construction in Focus, May 2025, https://constructioninfocus.com/?p=42557"
@@ -494,22 +437,22 @@ size_source = "Industrial Distribution Watch List 2024, https://www.inddist.com/
 
 [[case]]
 domain = "teamarg.com"
-category = "positive_target"
-expected = "QUALIFIED"
+category = "closed_to_us"
+expected = "FAILED"
 reviewed = true
-verified_on = 2026-12-21
-note = "ARG Industrial (formerly Alaska Rubber Group; alaskarubbergroup.com redirects here): employee-owned distributor of hose, fittings and rigging. Manual work: inside sales take orders by phone and email, and a Request a Quote page. HARD CASE: it also has an online store with prices."
+verified_on = 2026-12-28
+note = "Moved from positive_target on 2026-12-30 (LG-020): its homepage answers 403 to our visitor. ARG Industrial (formerly Alaska Rubber Group; alaskarubbergroup.com redirects here): employee-owned distributor of hose, fittings and rigging. Manual work: inside sales take orders by phone and email, and a Request a Quote page. HARD CASE: it also has an online store with prices."
 employees = 215
 employees_year = 2026
 size_source = "own page: 215 employee-owners, 13 branches, https://www.teamarg.com/history"
 
 [[case]]
 domain = "bolt.com.au"
-category = "positive_target"
-expected = "QUALIFIED"
+category = "closed_to_us"
+expected = "FAILED"
 reviewed = true
-verified_on = 2026-12-21
-note = "Bolts & Industrial Supplies, Australia: family-owned since 1973, seven branches, reseller of fasteners, cutting tools and abrasives. Manual work: staff place orders by phone, fax and email, and credit applications. HARD CASE: it also sells online with prices."
+verified_on = 2026-12-30
+note = "Moved from positive_target on 2026-12-30 (LG-020): it cut our visitor's connection on three visits in two days. Bolts & Industrial Supplies, Australia: family-owned since 1973, seven branches, reseller of fasteners, cutting tools and abrasives. Manual work: staff place orders by phone, fax and email, and credit applications. HARD CASE: it also sells online with prices."
 employees = 80
 employees_year = 2026
 size_source = "own page: over 80 staff (its footer says over 100), https://www.bolt.com.au/about-us/"
@@ -662,3 +605,49 @@ note = "Bolt Depot: family-owned online fastener seller with live per-piece and 
 employees = 30
 employees_year = 2016
 size_source = "New England Real Estate Journal, April 2016, https://nerej.com/print/33054"
+
+# --- LG-020: replaces the companies that moved to closed_to_us ---
+
+[[case]]
+domain = "spaenaur.com"
+category = "positive_target"
+expected = "QUALIFIED"
+reviewed = true
+verified_on = 2026-12-30
+note = "Spaenaur Inc., Kitchener, Canada: independent distributor of fasteners and industrial hardware, founded in 1936, one warehouse. Manual work: a Request a Quote page and a Submit a PO page. HARD CASE: registered customers can also buy online through a cart."
+employees = 110
+employees_year = 2026
+size_source = "Scott's Directories, https://scottsdirectories.com/canada-b2b-database/ontario/kitchener/naics416330-hardware-merchant-wholesalers (seen 2026-12-30)"
+
+[[case]]
+domain = "americanboltcorp.com"
+category = "positive_target"
+expected = "QUALIFIED"
+reviewed = true
+verified_on = 2026-12-30
+note = "American Bolt Corporation, New Berlin WI: family-owned distributor of fasteners and construction supplies, two locations. Manual work: Request A Quote, and an RFQ list that customers submit for a quote. The 2023 profile says it had no e-commerce but was looking into it; the site now also shows a cart link."
+employees = 80
+employees_year = 2023
+size_source = "Industrial Distribution Watch List 2023, https://www.inddist.com/operations/news/22711188/watch-list-2023-american-bolt"
+
+[[case]]
+domain = "riverhawkindustrialsupply.com"
+category = "positive_target"
+expected = "QUALIFIED"
+reviewed = true
+verified_on = 2026-12-30
+note = "Riverhawk Industrial Supply, Mulberry FL: distributor of industrial supplies and specialty tools, one location. Manual work: the homepage offers phone and email only, no cart, prices or login. The 2023 profile answers the e-commerce question with 'Not yet'. HARD CASE: the website says very little. Ownership not confirmed."
+employees = 33
+employees_year = 2023
+size_source = "Industrial Distribution Watch List 2023, https://www.inddist.com/operations/news/22684180/watch-list-2023-riverhawk-industrial-supply"
+
+[[case]]
+domain = "cfcdelivers.com"
+category = "positive_target"
+expected = "QUALIFIED"
+reviewed = true
+verified_on = 2026-12-30
+note = "CFC Supply (Connectors for Construction), West Haven UT: second-generation family-owned distributor of tools, fasteners, anchors and safety products, two locations. Manual work: product pages without cart or price ask customers to call or email; a credit application. The site answers over http only."
+employees = 25
+employees_year = 2026
+size_source = "Industrial Distribution Watch List 2026, https://www.inddist.com/operations/article/22960369/utah-tool-fastener-distributor-serves-contractors-across-the-west"

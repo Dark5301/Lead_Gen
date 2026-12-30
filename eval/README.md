@@ -232,7 +232,7 @@ Postgres or Qdrant writes. Only LLM tokens are spent, and they still count
 against the daily `llm` budget.
 
 **Record once.** A full recording costs at most 5 Tavily credits per case that
-passes the identity checks: 295 for the current 65 cases, of which 59 pass. It is
+passes the identity checks: 295 for the 65 cases before LG-020, of which 59 pass. It is
 usually much less: the 41 cases of LG-016 cost 57. The directory must exist;
 `--force` overwrites an existing file.
 
