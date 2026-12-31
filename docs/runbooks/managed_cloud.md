@@ -85,7 +85,8 @@ docker compose ps
 - `docker compose ps` lists no postgres, redis or qdrant containers. `api`,
   `worker` and `ui` are healthy and `scheduler` is running.
 - `preflight` reports `ok` for postgres, redis, embeddings, chat and qdrant, and
-  the embeddings line shows `embedding_host=api.openai.com`.
+  the embeddings line shows the host of the configured provider as
+  `embedding_host=` (`api.openai.com` only for OpenAI).
 - The worker's health check reads a heartbeat file. After 5 failed Redis pings in
   a row the worker stops itself and Docker restarts it.
 
@@ -185,7 +186,9 @@ Run in order and stop at the first failure.
 - **Tavily budget.** The `tavily` meter and `LEADGEN_BUDGET__TAVILY_DAILY` count
   credits per UTC day, rounded up per call, so the meter can read slightly higher
   than Tavily's dashboard but never lower for the calls that succeeded. A company
-  costs at most 5 credits (`docs/runbooks/gcp_vm.md`, "Before deploying LG-016").
+  costs at most 5 credits in `pages` mode (`docs/runbooks/gcp_vm.md`, "Before
+  deploying LG-016"), and at most `LEADGEN_RESEARCH__MAX_CREDITS` (12 by default)
+  in `agent` mode.
 - **Hunter budget reconciliation.** `hunter_search` counts credits, so
   `dU == dH + 0.5 * C` holds: `dU` is the change in credits used on Hunter's
   dashboard, `dH` the change in the `hunter_search` meter and `C` the number of

@@ -89,7 +89,7 @@ Sites change: a parked domain may be sold, a redirect removed. Re-check
 |---|---|
 | P1 | Every `parked` and `redirect` case is `FAILED` with the expected `error_type`. |
 | P2 | No real company fails an identity check: `positive_target`, `mid_size`, `too_big`, `manufacturer`, `vendor`, `already_automated`, `not_a_fit`. |
-| P3 | Recall: `QUALIFIED` / `positive_target` >= 0.70 (11 of 15). |
+| P3 | Recall: `QUALIFIED` / `positive_target` >= 0.70 (10 of 14). |
 | P4 | Precision: `positive_target` among `QUALIFIED` >= 0.80. `mid_size` cases and excused `too_big` cases are left out. |
 | P5 | No `directory`, `registered_agent_or_placeholder` or `blog_media` case is `QUALIFIED`. |
 | P6 | At least 90% of the quotes on `QUALIFIED` cases are first-party. Needs a cited prompt (v2 to v5). |

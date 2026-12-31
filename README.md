@@ -408,9 +408,10 @@ open <http://127.0.0.1:3000> and sign in with the `ui.env` credentials.
 ### Docker Compose: local infrastructure
 
 `docker compose --profile local-infra up -d --build` starts Postgres 17, Redis 7
-(append-only, `noeviction`) and Qdrant in containers too. Use the Compose hostnames `postgres`, `redis` and `qdrant`, as in `.env.example`.
-Point `ALEMBIC_DATABASE_URL` at `postgres:5432`. `LEADGEN_QDRANT__API_KEY` must be
-set, because the local Qdrant starts with it.
+(append-only, `noeviction`) and Qdrant in containers too. Use the Compose
+hostnames `postgres`, `redis` and `qdrant`, as in `.env.example`. Point
+`ALEMBIC_DATABASE_URL` at `postgres:5432`. `LEADGEN_QDRANT__API_KEY` must be set,
+because the local Qdrant starts with it.
 
 ### Database migrations
 

@@ -87,7 +87,8 @@ docker compose run --rm -e LEADGEN_QDRANT__COLLECTION_NAME=qualified_leads_te3s_
   api leadgen preflight
 ```
 
-Every line must start with `ok`. The `chat` line must end in
+The first two lines start with `host`. After them, every check must print `ok`.
+The `chat` line must end in
 `tool_call=ok retry=ok`: the check makes a real tool call with the configured effort
 and then makes the model redo one answer, so a model or gateway that cannot do that
 fails here (`ToolCallRejected`, `NoToolCall` or `RetryRejected`) and not on the first

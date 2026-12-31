@@ -102,7 +102,7 @@ answer. Do one sector run and check that it finishes as before.
    docker compose -p lead_gen run --rm --no-deps -T api leadgen preflight
    ```
 
-   Every line must start with `ok`.
+   The first two lines start with `host`. After them, every check must print `ok`.
 
 6. Do **one** sector run in the console, wait until it is finished, then read the log:
 
@@ -160,7 +160,8 @@ The work is done with a **copy** of `.env`, so exactly what was tested goes live
    APP_ENV_FILE=~/env.new docker compose -p lead_gen run --rm --no-deps -T api leadgen preflight
    ```
 
-   Every line must start with `ok`. The `embeddings` line shows
+   The first two lines start with `host`. After them, every check must print `ok`.
+   The `embeddings` line shows
    `model=gemini-embedding-2 dimension=1536`; the check also proves that Google
    returns the vectors in the order of the texts. The `qdrant` line says the collection
    is not created yet.
